@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lite Harness</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">Lite Harness <span id="ws" class="muted"></span></div>
+    <div id="providers" class="chips"></div>
+    <div class="sys"><span id="proc" class="muted"></span> <span id="conn" class="conn" title="koneksi live">●</span></div>
+  </header>
+
+  <main>
+    <section class="kpis" id="kpis"></section>
+
+    <div class="grid2">
+      <section class="panel">
+        <div class="panel-h"><h2>Goals</h2><button class="ghost" id="toggleGoalForm">+ Goal baru</button></div>
+        <form id="goalForm" class="form hidden">
+          <input name="title" placeholder="Judul goal (mis. Buat API todo dengan test)" required />
+          <textarea name="criteria" rows="3" placeholder="Kriteria selesai — apa buktinya goal tercapai?"></textarea>
+          <div class="row">
+            <input name="check_cmd" placeholder="Perintah cek opsional (mis. bun test)" />
+            <input name="budget_tokens" type="number" placeholder="Budget token (default 2.000.000)" />
+          </div>
+          <button type="submit">Mulai goal</button>
+        </form>
+        <div id="goals"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-h"><h2>Aktivitas live</h2><label class="muted small"><input type="checkbox" id="feedTools" checked /> tool call</label></div>
+        <ol id="feed" class="feed"></ol>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-h">
+        <h2>Kanban beads</h2>
+        <div class="row">
+          <select id="goalFilter"><option value="">Semua goal</option></select>
+          <span class="muted small">Seret kartu untuk mengubah status · <code>.beads/issues.jsonl</code></span>
+        </div>
+      </div>
+      <div id="board" class="board"></div>
+    </section>
+
+    <div class="grid2">
+      <section class="panel">
+        <div class="panel-h"><h2>Runs</h2><span class="muted small">klik untuk melihat transkrip</span></div>
+        <div class="tablewrap"><table id="runs"></table></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-h"><h2>Follow-up</h2></div>
+        <form id="fuForm" class="form inline">
+          <input name="note" placeholder="Catatan follow-up" required />
+          <input name="when" placeholder="30m / 2h / 1d" value="30m" size="6" />
+          <select name="goal_id" id="fuGoal"><option value="">tanpa goal</option></select>
+          <button type="submit">Jadwalkan</button>
+        </form>
+        <ul id="followups" class="list"></ul>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-h"><h2>Memori agen</h2><span class="muted small">memori berbatas + alokasi context window</span></div>
+      <div class="grid2 tight">
+        <div>
+          <div id="memBars"></div>
+          <form id="memForm" class="form inline">
+            <select name="target"><option value="memory">MEMORY</option><option value="user">USER</option></select>
+            <input name="text" placeholder="Tambah entri memori" required />
+            <button type="submit">Simpan</button>
+          </form>
+          <div id="memEntries"></div>
+        </div>
+        <div>
+          <h3>Alokasi context window</h3>
+          <div id="ctxBars"></div>
+          <p class="muted small" id="ctxNote"></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="runDlg">
+    <div class="panel-h"><h2 id="runTitle">Run</h2><div><button class="ghost" id="runStop">Stop</button> <button class="ghost" id="runClose">Tutup</button></div></div>
+    <div id="runBody" class="transcript"></div>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

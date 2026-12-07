@@ -1,0 +1,298 @@
+/**
+ * Goals: tujuan jangka panjang + kriteria selesai + budget token.
+ * Goal = epic bead; subtugas = child bead. Loop:
+ *   plan (pecah jadi bead) → kerjakan bead yang ready satu per satu → evaluasi kriteria
+ *   → selesai, atau buat bead baru untuk kekurangannya dan ulangi.
+ * Satu goal hanya dipegang satu proses (lease di SQLite), jadi CLI dan server tidak bentrok.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { runAgent, type RunResult } from "./agent/loop.ts";
+import { runShell } from "./agent/tools.ts";
+import type { Bead } from "./beads.ts";
+import { now, shortId } from "./db.ts";
+import type { Harness } from "./harness.ts";
+import { contextBudget, fitTokens } from "./memory.ts";
+
+export type GoalStatus = "active" | "waiting" | "paused" | "done" | "failed" | "budget_exhausted" | "needs_review";
+
+export interface Goal {
+  id: string;
+  title: string;
+  criteria: string;
+  check_cmd: string | null;
+  status: GoalStatus;
+  epic_id: string;
+  budget_tokens: number;
+  used_tokens: number;
+  evaluations: number;
+  owner: string | null;
+  lease_until: number;
+  result: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export class Goals {
+  private loops = new Map<string, Promise<void>>();
+  constructor(private h: Harness) {}
+
+  create(input: { title: string; criteria?: string; check_cmd?: string; budget_tokens?: number; status?: GoalStatus }): Goal {
+    const id = shortId("goal");
+    const criteria = input.criteria?.trim() || input.title;
+    const epic = this.h.beads.create({ title: input.title, description: `Goal ${id}\nKriteria selesai:\n${criteria}`, issue_type: "epic", priority: 1, labels: ["goal"] });
+    this.h.db
+      .query("INSERT INTO goals (id,title,criteria,check_cmd,status,epic_id,budget_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(id, input.title, criteria, input.check_cmd ?? null, input.status ?? "active", epic.id, input.budget_tokens ?? this.h.cfg.goal.defaultBudgetTokens, now(), now());
+    this.h.bus.emit("goal.created", { goal_id: id, bead_id: epic.id }, { title: input.title });
+    return this.get(id)!;
+  }
+
+  get(id: string) {
+    return this.h.db.query("SELECT * FROM goals WHERE id=?").get(id) as Goal | null;
+  }
+  list(): Goal[] {
+    return this.h.db.query("SELECT * FROM goals ORDER BY created_at DESC").all() as Goal[];
+  }
+  isRunningHere(id: string) {
+    return this.loops.has(id);
+  }
+
+  setStatus(id: string, status: GoalStatus, extra: { result?: string; last_error?: string | null } = {}) {
+    this.h.db
+      .query("UPDATE goals SET status=?, result=COALESCE(?,result), last_error=?, updated_at=? WHERE id=?")
+      .run(status, extra.result ?? null, extra.last_error ?? null, now(), id);
+    this.h.bus.emit("goal.status", { goal_id: id }, { status, ...extra });
+  }
+
+  pause(id: string) {
+    this.setStatus(id, "paused");
+    for (const r of this.h.db.query("SELECT id FROM runs WHERE goal_id=? AND status='running'").all(id) as any[]) this.h.aborts.get(r.id)?.abort("paused");
+  }
+
+  resume(id: string) {
+    const g = this.get(id);
+    if (!g) throw new Error(`goal ${id} tidak ada`);
+    if (g.status === "budget_exhausted") throw new Error("budget habis — naikkan budget dulu (harness goal budget <id> <token>)");
+    this.h.db.query("UPDATE goals SET evaluations=0 WHERE id=? AND status IN ('needs_review','failed')").run(id);
+    this.setStatus(id, "active");
+    return this.start(id);
+  }
+
+  setBudget(id: string, tokens: number) {
+    this.h.db.query("UPDATE goals SET budget_tokens=?, updated_at=? WHERE id=?").run(tokens, now(), id);
+    const g = this.get(id);
+    if (g?.status === "budget_exhausted" && g.used_tokens < tokens) this.setStatus(id, "paused");
+  }
+
+  private acquire(id: string) {
+    const t = Date.now();
+    const r = this.h.db
+      .query("UPDATE goals SET owner=?, lease_until=? WHERE id=? AND (owner IS NULL OR owner=? OR lease_until<?)")
+      .run(this.h.owner, t + this.h.cfg.watcher.leaseMs, id, this.h.owner, t);
+    return r.changes === 1;
+  }
+  private release(id: string) {
+    this.h.db.query("UPDATE goals SET owner=NULL, lease_until=0 WHERE id=? AND owner=?").run(id, this.h.owner);
+  }
+
+  /** Mulai (atau lanjutkan) loop goal di proses ini. Tidak melakukan apa-apa kalau dipegang proses lain. */
+  start(id: string): Promise<void> {
+    const existing = this.loops.get(id);
+    if (existing) return existing;
+    if (!this.acquire(id)) return Promise.resolve();
+    const lease = setInterval(() => this.acquire(id), Math.max(1000, this.h.cfg.watcher.leaseMs / 3));
+    const p = this.loop(id)
+      .catch((e) => this.setStatus(id, "failed", { last_error: e?.message ?? String(e) }))
+      .finally(() => {
+        clearInterval(lease);
+        this.release(id);
+        this.loops.delete(id);
+        this.h.bus.emit("goal.loop.exit", { goal_id: id }, { status: this.get(id)?.status });
+      });
+    this.loops.set(id, p);
+    return p;
+  }
+
+  private async loop(id: string) {
+    const h = this.h;
+    this.h.bus.emit("goal.loop.start", { goal_id: id });
+    while (true) {
+      const g = this.get(id);
+      if (!g || g.status !== "active") return;
+      if (g.used_tokens >= g.budget_tokens) return this.setStatus(id, "budget_exhausted", { last_error: `${g.used_tokens}/${g.budget_tokens} token terpakai` });
+      h.beads.reloadIfChanged();
+      const kids = h.beads.children(g.epic_id);
+
+      if (!kids.length) {
+        const r = await this.plan(g);
+        if (this.stop(g, r)) return;
+        if (!h.beads.children(g.epic_id).length) return this.setStatus(id, "needs_review", { last_error: "planner tidak membuat bead apa pun" });
+        continue;
+      }
+
+      const next = kids.find((b) => b.status === "in_progress") ?? h.beads.ready(g.epic_id)[0];
+      if (next) {
+        const r = await this.work(g, next);
+        if (r && this.stop(g, r)) return;
+        continue;
+      }
+
+      if (kids.every((b) => b.status === "closed")) {
+        const done = await this.evaluate(g);
+        if (done === "stop") return;
+        if (done) {
+          h.beads.close(g.epic_id, "goal tercapai");
+          return this.setStatus(id, "done", { result: done });
+        }
+        const evals = (h.db.query("UPDATE goals SET evaluations=evaluations+1 WHERE id=? RETURNING evaluations").get(id) as any).evaluations;
+        if (evals >= h.cfg.goal.maxEvaluations) return this.setStatus(id, "needs_review", { last_error: `kriteria belum terpenuhi setelah ${evals} evaluasi` });
+        continue;
+      }
+
+      // tidak ada yang ready: sisanya blocked
+      if (h.followups.pending(id).length) return this.setStatus(id, "waiting");
+      return this.setStatus(id, "needs_review", { last_error: "semua bead tersisa blocked dan tidak ada follow-up — perlu keputusan user" });
+    }
+  }
+
+  /** true kalau loop harus berhenti karena run diabort / provider tidak tersedia */
+  private stop(g: Goal, r: RunResult): boolean {
+    if (r.status === "aborted") return true; // pause / stop dari user
+    if (r.status === "failed" && /login|provider|HTTP 40[13]/i.test(r.error ?? "")) {
+      this.setStatus(g.id, "paused", { last_error: r.error });
+      return true;
+    }
+    return false;
+  }
+
+  private resumable(goalId: string, beadId: string | null, kind: string): string | undefined {
+    const r = this.h.db
+      .query(`SELECT id FROM runs WHERE goal_id=? AND ${beadId ? "bead_id=?" : "bead_id IS NULL"} AND kind=? AND status IN ('interrupted','stalled') ORDER BY started_at DESC LIMIT 1`)
+      .get(...([goalId, beadId, kind].filter((x) => x !== null) as string[])) as any;
+    return r?.id;
+  }
+
+  private async plan(g: Goal) {
+    return runAgent(this.h, {
+      kind: "plan",
+      toolset: "plan",
+      goalId: g.id,
+      epicId: g.epic_id,
+      system: this.system("plan", g),
+      resumeRunId: this.resumable(g.id, null, "plan"),
+      prompt:
+        "Pecah goal ini menjadi 2–8 bead konkret dengan bead_create. Setiap bead: judul jelas + deskripsi berisi kriteria selesai yang bisa diverifikasi. " +
+        "Atur urutan dengan blocked_by (pakai id dari hasil bead_create sebelumnya). Boleh baca file workspace untuk memahami konteks. JANGAN mengerjakan tugasnya sekarang. Akhiri dengan ringkasan rencana.",
+      maxSteps: 25,
+    });
+  }
+
+  private async work(g: Goal, bead: Bead): Promise<RunResult | undefined> {
+    const h = this.h;
+    const failures = (h.db.query("SELECT COUNT(*) n FROM runs WHERE bead_id=? AND kind='work' AND status IN ('failed','stalled')").get(bead.id) as any).n;
+    if (failures >= h.cfg.watcher.maxRetriesPerBead) {
+      h.beads.update(bead.id, { status: "blocked", note: `gagal/macet ${failures}x — butuh bantuan user` });
+      h.bus.emit("bead.gave_up", { goal_id: g.id, bead_id: bead.id }, { failures });
+      return;
+    }
+    if (bead.status !== "in_progress") h.beads.update(bead.id, { status: "in_progress", assignee: "agent" });
+    const resume = this.resumable(g.id, bead.id, "work");
+    const r = await runAgent(h, {
+      kind: "work",
+      toolset: "work",
+      goalId: g.id,
+      epicId: g.epic_id,
+      beadId: bead.id,
+      system: this.system("work", g, bead),
+      resumeRunId: resume,
+      prompt: resume
+        ? ""
+        : `Kerjakan bead ${bead.id}: "${bead.title}".\n${bead.description ?? ""}\n\n` +
+          "Kerjakan sampai selesai dan verifikasi hasilnya. Selesai → bead_close dengan ringkasan & bukti. " +
+          "Tidak bisa lanjut → bead_update status=blocked + alasan. Harus menunggu sesuatu → followup_schedule(block_bead=true). " +
+          "Kalau menemukan pekerjaan lain di luar bead ini, buat bead baru dengan discovered_from.",
+    });
+    const after = h.beads.get(bead.id);
+    if (r.status === "done" && after?.status === "in_progress") {
+      // agen berhenti tanpa menutup/memblok bead → dorong sekali
+      const n = await runAgent(h, {
+        kind: "work", toolset: "work", goalId: g.id, epicId: g.epic_id, beadId: bead.id, system: this.system("work", g, bead),
+        resumeRunId: r.runId, maxSteps: 10,
+        prompt: `[harness] Bead ${bead.id} masih in_progress. Kalau sudah selesai, panggil bead_close dengan bukti. Kalau belum, lanjutkan; kalau tidak bisa, bead_update status=blocked dengan alasan.`,
+      });
+      if (h.beads.get(bead.id)?.status === "in_progress" && n.status === "done")
+        h.beads.update(bead.id, { status: "blocked", note: `agen berhenti tanpa menutup bead: ${n.text.slice(0, 300)}` });
+      return n;
+    }
+    if (r.status === "failed") h.beads.update(bead.id, { note: `run ${r.runId} gagal: ${r.error}` });
+    return r;
+  }
+
+  /** return: ringkasan kalau goal tercapai, false kalau belum, "stop" kalau harus berhenti */
+  private async evaluate(g: Goal): Promise<string | false | "stop"> {
+    const h = this.h;
+    let check = "";
+    let checkOk = true;
+    if (g.check_cmd) {
+      const r = await runShell(g.check_cmd, h.cfg.workspace, h.cfg.tools.shellTimeoutMs);
+      checkOk = r.code === 0;
+      check = `Hasil perintah cek \`${g.check_cmd}\`: exit=${r.code}\n${r.out.slice(-3000)}`;
+      h.bus.emit("goal.check", { goal_id: g.id }, { ok: checkOk, code: r.code });
+    }
+    const before = h.beads.children(g.epic_id).length;
+    const r = await runAgent(h, {
+      kind: "review",
+      toolset: "review",
+      goalId: g.id,
+      epicId: g.epic_id,
+      system: this.system("review", g),
+      resumeRunId: this.resumable(g.id, null, "review"),
+      prompt:
+        `Semua bead goal ini sudah closed. Evaluasi apakah KRITERIA GOAL benar-benar terpenuhi (periksa file / jalankan perintah bila perlu).\n${check}\n\n` +
+        "Kalau belum terpenuhi: buat bead baru untuk setiap kekurangan, lalu goal_complete(met=false). Kalau terpenuhi: goal_complete(met=true) dengan bukti.",
+      maxSteps: 20,
+    });
+    if (this.stop(g, r)) return "stop";
+    const met = !!r.verdict?.met && checkOk;
+    if (met) return r.verdict!.reason;
+    if (h.beads.children(g.epic_id).length === before)
+      h.beads.create({
+        title: checkOk ? "Lengkapi kekurangan goal" : `Perbaiki sampai cek lulus: ${g.check_cmd}`,
+        description: r.verdict?.reason ?? r.error ?? check.slice(0, 1500),
+        parent: g.epic_id,
+        priority: 1,
+      });
+    return false;
+  }
+
+  /** System prompt dengan alokasi context: system / memori / brief. */
+  system(kind: "plan" | "work" | "review" | "followup", g?: Goal, bead?: Bead): string {
+    const h = this.h;
+    const b = contextBudget(h.cfg);
+    const agentsMd = join(h.cfg.workspace, "AGENTS.md");
+    const base = [
+      `Kamu agen otonom di Lite Harness. Mode: ${kind}. Workspace: ${h.cfg.workspace} (${process.platform}). Waktu: ${now()}.`,
+      "Aturan:",
+      "- Fokus pada satu bead. Catat progres penting dengan bead_update(note).",
+      "- Tutup bead hanya setelah hasilnya terverifikasi (jalankan/baca ulang).",
+      "- Simpan pengetahuan yang berguna untuk run berikutnya dengan memory_add (singkat). Memori berbatas: rangkum entri lama kalau penuh.",
+      "- Kalau harus menunggu (build, deploy, balasan orang), gunakan followup_schedule, jangan menunggu aktif.",
+      "- Jawab dan tulis catatan dalam bahasa Indonesia.",
+      existsSync(agentsMd) ? `\n# AGENTS.md\n${readFileSync(agentsMd, "utf8")}` : "",
+    ].join("\n");
+    let brief = "";
+    if (g) {
+      const kids = h.beads.children(g.epic_id);
+      const p = h.beads.progress(g.epic_id);
+      brief += `# GOAL ${g.id}: ${g.title}\nKriteria selesai:\n${g.criteria}\n${g.check_cmd ? `Perintah cek otomatis: ${g.check_cmd}\n` : ""}`;
+      brief += `Budget: ${g.used_tokens}/${g.budget_tokens} token. Progres: ${p.closed}/${p.total} bead closed.\n\n## Bead (epic ${g.epic_id})\n`;
+      brief += kids.map((k) => `- ${k.id} [${k.status}] p${k.priority} ${k.title}${h.beads.blockers(k).length ? ` (blocked by ${h.beads.blockers(k).map((x) => x.id).join(",")})` : ""}${k.close_reason ? ` → ${k.close_reason.slice(0, 160)}` : ""}`).join("\n") || "(belum ada)";
+      const fu = h.followups.pending(g.id);
+      if (fu.length) brief += `\n\n## Follow-up pending\n${fu.map((f) => `- ${f.id} ${new Date(f.due_at).toISOString()} ${f.note}`).join("\n")}`;
+    }
+    if (bead) brief += `\n\n## BEAD AKTIF ${bead.id}\n${bead.title}\n${bead.description ?? ""}${bead.notes ? `\nCatatan:\n${bead.notes.slice(-2000)}` : ""}`;
+    return `${fitTokens(base, b.system)}\n\n# MEMORI AGEN\n${fitTokens(h.memory.render(), b.memory)}\n\n${fitTokens(brief, b.brief)}`;
+  }
+}

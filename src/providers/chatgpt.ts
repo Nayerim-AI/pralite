@@ -1,0 +1,295 @@
+/**
+ * ChatGPT plan via "Sign in with ChatGPT" (token sharing untuk aplikasi open-source, preview).
+ * Docs: https://developers.openai.com/siwc/token-sharing-open-source
+ *
+ * - OAuth + PKCE dengan dynamic client registration: login pertama memakai
+ *   client_id=dynamic_agent_client, callback mengembalikan client_id milik kita yang disimpan.
+ * - Redirect loopback http://127.0.0.1:<port>/auth/callback (bukan "localhost").
+ * - Scope wajib `chatgpt.tokens.use.direct`.
+ * - Inferensi: POST https://api.openai.com/v1/responses, store:false, stream:true.
+ * Tidak memakai endpoint ChatGPT backend-api dan tidak memakai client id Codex.
+ */
+import type { AuthStore, ChatgptAuth } from "./auth-store.ts";
+import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Msg, type Provider, type ToolCall } from "./types.ts";
+
+const ISSUER = "https://auth.openai.com";
+const AUTHORIZE = `${ISSUER}/api/accounts/authorize`;
+const TOKEN = `${ISSUER}/api/accounts/oauth/token`;
+const RESOURCE = "https://api.openai.com/v1";
+const API = "https://api.openai.com/v1";
+const SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+const APP_NAME = "Lite Harness";
+
+const b64url = (buf: ArrayBuffer | Uint8Array) =>
+  Buffer.from(buf instanceof Uint8Array ? buf : new Uint8Array(buf)).toString("base64url");
+const randomStr = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
+
+function decodeJwt(t: string): { header: any; payload: any; signed: string; sig: Uint8Array<ArrayBuffer> } {
+  const [h, p, s] = t.split(".");
+  return {
+    header: JSON.parse(Buffer.from(h, "base64url").toString()),
+    payload: JSON.parse(Buffer.from(p, "base64url").toString()),
+    signed: `${h}.${p}`,
+    sig: Uint8Array.from(Buffer.from(s, "base64url")) as Uint8Array<ArrayBuffer>,
+  };
+}
+
+async function verifyIdToken(idToken: string, clientId: string, nonce: string) {
+  const { header, payload, signed, sig } = decodeJwt(idToken);
+  const disco = await (await fetch(`${ISSUER}/.well-known/openid-configuration`)).json();
+  const jwks = await (await fetch(disco.jwks_uri)).json();
+  const jwk = jwks.keys.find((k: any) => k.kid === header.kid) ?? jwks.keys[0];
+  if (header.alg !== "RS256") throw new Error(`alg id_token tidak didukung: ${header.alg}`);
+  const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+  const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, sig, new TextEncoder().encode(signed));
+  if (!ok) throw new Error("tanda tangan id_token tidak valid");
+  const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  if (payload.iss !== ISSUER && payload.iss !== `${ISSUER}/`) throw new Error("issuer id_token salah");
+  if (!aud.includes(clientId)) throw new Error("audience id_token salah");
+  if (payload.exp * 1000 < Date.now()) throw new Error("id_token kedaluwarsa");
+  if (payload.nonce !== nonce) throw new Error("nonce id_token salah");
+  return payload;
+}
+
+function openBrowser(url: string) {
+  const cmd =
+    process.platform === "win32" ? ["rundll32", "url.dll,FileProtocolHandler", url]
+    : process.platform === "darwin" ? ["open", url]
+    : ["xdg-open", url];
+  try { Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore" }); } catch {}
+}
+
+export async function loginChatgpt(store: AuthStore, log: (s: string) => void = console.log): Promise<ChatgptAuth> {
+  const hostId = store.hostId();
+  const saved = store.read().chatgpt;
+  const verifier = randomStr(48);
+  const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  const state = randomStr(16);
+  const nonce = randomStr(16);
+
+  // listener dulu, baru buka browser
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  let resolveCb!: (u: URL) => void;
+  const got = new Promise<URL>((r) => (resolveCb = r));
+  for (const port of [1455, 1456, 1457, 1458]) {
+    try {
+      server = Bun.serve({
+        hostname: "127.0.0.1",
+        port,
+        fetch(req) {
+          const u = new URL(req.url);
+          if (u.pathname !== "/auth/callback") return new Response("not found", { status: 404 });
+          resolveCb(u);
+          return new Response("<h3>Login selesai. Tab ini boleh ditutup.</h3>", { headers: { "content-type": "text/html" } });
+        },
+      });
+      break;
+    } catch {}
+  }
+  if (!server) throw new Error("port 1455-1458 terpakai semua");
+  const redirect = `http://127.0.0.1:${server.port}/auth/callback`;
+
+  const q = new URLSearchParams({
+    client_id: saved?.clientId ?? "dynamic_agent_client",
+    ...(saved?.clientId ? {} : { agent_name_hint: APP_NAME }),
+    ext_agent_host_id: hostId,
+    response_type: "code",
+    redirect_uri: redirect,
+    scope: SCOPE,
+    resource: RESOURCE,
+    state,
+    nonce,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    ...(saved?.idToken ? { id_token_hint: saved.idToken } : {}),
+  });
+  const url = `${AUTHORIZE}?${q}`;
+  log(`Buka URL ini untuk login ChatGPT (browser dibuka otomatis):\n${url}\n`);
+  openBrowser(url);
+
+  const timeout = new Promise<never>((_, rej) => setTimeout(() => rej(new Error("login timeout (5 menit)")), 300_000));
+  const cb = await Promise.race([got, timeout]).finally(() => setTimeout(() => server!.stop(true), 500));
+
+  if (cb.searchParams.get("error")) throw new Error(`login ditolak: ${cb.searchParams.get("error")} ${cb.searchParams.get("error_description") ?? ""}`);
+  if (cb.searchParams.get("state") !== state) throw new Error("state OAuth tidak cocok");
+  const code = cb.searchParams.get("code");
+  if (!code) throw new Error("callback tanpa code");
+  const clientId = cb.searchParams.get("client_id") ?? saved?.clientId;
+  if (!clientId || clientId === "dynamic_agent_client") throw new Error("callback tidak mengembalikan client_id hasil registrasi");
+  if (saved?.clientId && clientId !== saved.clientId) throw new Error("client_id callback berbeda dari yang tersimpan; login ditolak");
+
+  const tr = await fetch(TOKEN, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier, redirect_uri: redirect, resource: RESOURCE }),
+  });
+  const tok = await tr.json();
+  if (!tr.ok) throw new Error(`token exchange gagal: ${tr.status} ${tok.error ?? ""} ${tok.error_description ?? ""}`);
+  const scope: string = tok.scope ?? "";
+  if (!scope.split(" ").includes("chatgpt.tokens.use.direct"))
+    throw new Error("akun tidak memberi izin pemakaian ChatGPT plan (scope chatgpt.tokens.use.direct tidak ada)");
+  const claims = tok.id_token ? await verifyIdToken(tok.id_token, clientId, nonce) : {};
+
+  const auth: ChatgptAuth = {
+    clientId,
+    access: tok.access_token,
+    refresh: tok.refresh_token,
+    idToken: tok.id_token,
+    expiresAt: Date.now() + (tok.expires_in ?? 3600) * 1000,
+    scope,
+    sub: claims.sub,
+    email: claims.email,
+  };
+  try {
+    auth.model = (await listChatgptModels(auth.access))[0];
+  } catch {}
+  store.update((d) => (d.chatgpt = auth));
+  return auth;
+}
+
+export async function listChatgptModels(access: string): Promise<string[]> {
+  const r = await fetch(`${API}/models`, { headers: { Authorization: `Bearer ${access}` } });
+  if (!r.ok) throw new Error(`list models ${r.status}`);
+  const j = await r.json();
+  return (j.data ?? []).filter((m: any) => !m.visibility || m.visibility === "list").map((m: any) => m.slug ?? m.id);
+}
+
+export async function logoutChatgpt(store: AuthStore) {
+  const a = store.read().chatgpt;
+  if (!a) return;
+  try {
+    const disco = await (await fetch(`${ISSUER}/.well-known/openid-configuration`)).json();
+    if (disco.revocation_endpoint)
+      await fetch(disco.revocation_endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: a.refresh, token_type_hint: "refresh_token", client_id: a.clientId }),
+      });
+  } catch {}
+  store.update((d) => delete d.chatgpt);
+}
+
+export class ChatgptProvider implements Provider {
+  readonly name = "chatgpt";
+  private refreshing?: Promise<string>;
+  constructor(private store: AuthStore, private modelOverride?: string) {}
+
+  get model() {
+    return this.modelOverride ?? this.store.read().chatgpt?.model ?? "gpt-6.2-sol";
+  }
+  available() {
+    return !!this.store.read().chatgpt?.refresh;
+  }
+
+  /** Refresh diserialisasi: refresh token berotasi. */
+  private async token(): Promise<string> {
+    const a = this.store.read().chatgpt;
+    if (!a) throw new ProviderError("ChatGPT belum login (harness login chatgpt)", "auth", this.name);
+    if (a.expiresAt - 60_000 > Date.now()) return a.access;
+    this.refreshing ??= (async () => {
+      try {
+        const r = await fetch(TOKEN, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ grant_type: "refresh_token", client_id: a.clientId, refresh_token: a.refresh, resource: RESOURCE }),
+        });
+        const t = await r.json();
+        if (!r.ok) throw new ProviderError(`refresh token gagal: ${t.error ?? r.status} — jalankan ulang harness login chatgpt`, "auth", this.name);
+        this.store.update((d) => {
+          d.chatgpt = { ...a, access: t.access_token, refresh: t.refresh_token ?? a.refresh, idToken: t.id_token ?? a.idToken, expiresAt: Date.now() + (t.expires_in ?? 3600) * 1000, scope: t.scope ?? a.scope };
+        });
+        return t.access_token as string;
+      } finally {
+        this.refreshing = undefined;
+      }
+    })();
+    return this.refreshing;
+  }
+
+  static toInput(messages: Msg[]) {
+    const out: any[] = [];
+    for (const m of messages) {
+      if (m.role === "user") out.push({ role: "user", content: m.content });
+      else if (m.role === "assistant") {
+        if (m.content) out.push({ role: "assistant", content: m.content });
+        for (const c of m.toolCalls ?? []) out.push({ type: "function_call", call_id: c.id, name: c.name, arguments: c.args || "{}" });
+      } else out.push({ type: "function_call_output", call_id: m.toolCallId, output: m.content });
+    }
+    return out;
+  }
+
+  async chat(req: ChatRequest): Promise<ChatResponse> {
+    const access = await this.token();
+    let res: Response;
+    try {
+      res = await fetch(`${API}/responses`, {
+        method: "POST",
+        signal: req.signal,
+        headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json", Accept: "text/event-stream" },
+        body: JSON.stringify({
+          model: this.model,
+          instructions: req.system,
+          input: ChatgptProvider.toInput(req.messages),
+          ...(req.tools.length ? { tools: req.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters })) } : {}),
+          store: false,
+          stream: true,
+        }),
+      });
+    } catch (e: any) {
+      if (e?.name === "AbortError") throw e;
+      throw new ProviderError(`ChatGPT: ${e?.message ?? e}`, "transient", this.name);
+    }
+    if (!res.ok || !res.body) {
+      const t = await res.text();
+      throw new ProviderError(`ChatGPT HTTP ${res.status}: ${t.slice(0, 300)}`, classifyHttp(res.status), this.name);
+    }
+    return parseResponsesStream(res.body, req.onDelta, this.name);
+  }
+}
+
+/** Parser SSE Responses API. `response.completed` satu-satunya tanda sukses. */
+export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onDelta?: (t: string) => void, provider = "chatgpt"): Promise<ChatResponse> {
+  const dec = new TextDecoder();
+  let buf = "";
+  let text = "";
+  const calls: ToolCall[] = [];
+  let usage = { input: 0, output: 0 };
+  let completed = false;
+  const handle = (data: string) => {
+    if (!data || data === "[DONE]") return;
+    const e = JSON.parse(data);
+    switch (e.type) {
+      case "response.output_text.delta":
+        text += e.delta;
+        onDelta?.(e.delta);
+        break;
+      case "response.output_item.done":
+        if (e.item?.type === "function_call") calls.push({ id: e.item.call_id, name: e.item.name, args: e.item.arguments ?? "{}" });
+        break;
+      case "response.completed":
+        completed = true;
+        usage = { input: e.response?.usage?.input_tokens ?? 0, output: e.response?.usage?.output_tokens ?? 0 };
+        break;
+      case "response.failed":
+      case "response.incomplete":
+      case "error": {
+        const err = e.response?.error ?? e.error ?? e;
+        const code = String(err?.code ?? "");
+        const kind = /usage_limit|usage_unavailable|rate_limit/.test(code) ? "limit" : e.type === "error" ? "transient" : "fatal";
+        throw new ProviderError(`ChatGPT ${e.type}: ${code} ${err?.message ?? ""}`.trim(), kind, provider);
+      }
+    }
+  };
+  for await (const chunk of body as any as AsyncIterable<Uint8Array>) {
+    buf += dec.decode(chunk, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      const data = block.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n");
+      handle(data);
+    }
+  }
+  if (!completed) throw new ProviderError("stream ChatGPT berakhir tanpa response.completed", "transient", provider);
+  return { text, toolCalls: calls, usage };
+}

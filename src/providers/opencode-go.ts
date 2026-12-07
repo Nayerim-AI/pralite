@@ -1,0 +1,77 @@
+/**
+ * OpenCode Go — endpoint OpenAI Chat Completions.
+ * Base: https://opencode.ai/inference/go/openai/v1  (daftar model: https://opencode.ai/inference/go/v1/models)
+ * Aturan Go: kirim User-Agent sendiri + header `x-opencode-session` yang stabil per percakapan.
+ * Kunci: env OPENCODE_API_KEY atau `harness login opencode-go`.
+ */
+import type { AuthStore } from "./auth-store.ts";
+import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Msg, type Provider } from "./types.ts";
+
+export const USER_AGENT = "lite-harness/0.1";
+
+export class OpencodeGoProvider implements Provider {
+  readonly name = "opencode-go";
+  constructor(private store: AuthStore, readonly model: string, private baseUrl: string) {}
+
+  private key() {
+    return process.env.OPENCODE_API_KEY || this.store.read().opencodeGo?.key;
+  }
+  available() {
+    return !!this.key();
+  }
+
+  static toWire(system: string, messages: Msg[]) {
+    const out: any[] = [{ role: "system", content: system }];
+    for (const m of messages) {
+      if (m.role === "user") out.push({ role: "user", content: m.content });
+      else if (m.role === "assistant")
+        out.push({
+          role: "assistant",
+          content: m.content || null,
+          ...(m.toolCalls?.length
+            ? { tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args || "{}" } })) }
+            : {}),
+        });
+      else out.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content });
+    }
+    return out;
+  }
+
+  async chat(req: ChatRequest): Promise<ChatResponse> {
+    const key = this.key();
+    if (!key) throw new ProviderError("OpenCode Go belum login", "auth", this.name);
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl}/chat/completions`, {
+        method: "POST",
+        signal: req.signal,
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+          "User-Agent": USER_AGENT,
+          "x-opencode-session": `ses_${req.sessionId}`,
+        },
+        body: JSON.stringify({
+          model: this.model,
+          messages: OpencodeGoProvider.toWire(req.system, req.messages),
+          ...(req.tools.length
+            ? { tools: req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })), tool_choice: "auto" }
+            : {}),
+        }),
+      });
+    } catch (e: any) {
+      if (e?.name === "AbortError") throw e;
+      throw new ProviderError(`OpenCode Go: ${e?.message ?? e}`, "transient", this.name);
+    }
+    const text = await res.text();
+    if (!res.ok) throw new ProviderError(`OpenCode Go HTTP ${res.status}: ${text.slice(0, 300)}`, classifyHttp(res.status), this.name);
+    const j = JSON.parse(text);
+    const msg = j.choices?.[0]?.message ?? {};
+    if (msg.content) req.onDelta?.(msg.content);
+    return {
+      text: msg.content ?? "",
+      toolCalls: (msg.tool_calls ?? []).map((c: any) => ({ id: c.id, name: c.function?.name, args: c.function?.arguments ?? "{}" })),
+      usage: { input: j.usage?.prompt_tokens ?? 0, output: j.usage?.completion_tokens ?? 0 },
+    };
+  }
+}

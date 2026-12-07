@@ -1,0 +1,81 @@
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+
+export type ProviderName = "chatgpt" | "opencode-go" | "mock";
+
+export interface Config {
+  workspace: string;
+  dataDir: string; // <workspace>/.harness
+  authFile: string; // ~/.harness/auth.json (global, di luar repo)
+  port: number;
+  provider: {
+    /** urutan provider; yang pertama yang punya kredensial dipakai, sisanya failover */
+    order: ProviderName[];
+    chatgpt: { model?: string };
+    opencodeGo: { model: string; baseUrl: string };
+  };
+  memory: {
+    /** batas karakter memori agen (MEMORY.md) */
+    memoryChars: number;
+    /** batas karakter profil user (USER.md) */
+    userChars: number;
+    /** ukuran context window model (token) */
+    contextTokens: number;
+    /** alokasi context window per bagian (fraksi, total = 1) */
+    alloc: { system: number; memory: number; brief: number; history: number };
+    /** compaction jalan kalau history > compactAt * jatah history */
+    compactAt: number;
+    /** jumlah pesan terakhir yang selalu disimpan utuh saat compaction */
+    keepRecent: number;
+  };
+  watcher: { heartbeatMs: number; stallMs: number; tickMs: number; leaseMs: number; maxRetriesPerBead: number };
+  heartbeat: { everyMin: number };
+  goal: { maxStepsPerRun: number; maxEvaluations: number; defaultBudgetTokens: number };
+  tools: { shell: boolean; shellTimeoutMs: number };
+  beadsPrefix: string;
+}
+
+export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "authFile"> = {
+  port: 18790,
+  provider: {
+    order: ["chatgpt", "opencode-go"],
+    chatgpt: {},
+    opencodeGo: { model: "kimi-k3", baseUrl: "https://opencode.ai/inference/go/openai/v1" },
+  },
+  memory: {
+    memoryChars: 4000,
+    userChars: 2000,
+    contextTokens: 128_000,
+    alloc: { system: 0.1, memory: 0.05, brief: 0.15, history: 0.7 },
+    compactAt: 0.85,
+    keepRecent: 8,
+  },
+  watcher: { heartbeatMs: 5_000, stallMs: 180_000, tickMs: 5_000, leaseMs: 30_000, maxRetriesPerBead: 3 },
+  heartbeat: { everyMin: 0 },
+  goal: { maxStepsPerRun: 40, maxEvaluations: 3, defaultBudgetTokens: 2_000_000 },
+  tools: { shell: true, shellTimeoutMs: 120_000 },
+  beadsPrefix: "hx",
+};
+
+function deepMerge<T>(base: T, over: any): T {
+  if (!over || typeof over !== "object" || Array.isArray(over)) return (over ?? base) as T;
+  const out: any = Array.isArray(base) ? [...(base as any)] : { ...(base as any) };
+  for (const [k, v] of Object.entries(over)) {
+    const b = (base as any)?.[k];
+    out[k] = b && typeof b === "object" && !Array.isArray(b) ? deepMerge(b, v) : v;
+  }
+  return out;
+}
+
+export function loadConfig(workspace = process.cwd(), overrides: Partial<Config> = {}): Config {
+  const ws = resolve(workspace);
+  const file = join(ws, "harness.config.json");
+  const fromFile = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  const merged = deepMerge(deepMerge(DEFAULTS, fromFile), overrides) as Config;
+  merged.workspace = ws;
+  merged.dataDir = overrides.dataDir ?? join(ws, ".harness");
+  merged.authFile = overrides.authFile ?? process.env.HARNESS_AUTH_FILE ?? join(homedir(), ".harness", "auth.json");
+  mkdirSync(merged.dataDir, { recursive: true });
+  return merged;
+}
