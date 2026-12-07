@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-export type ProviderName = "chatgpt" | "opencode-go" | "mock";
+export type ProviderName = "chatgpt" | "opencode-go" | "claude" | "mock";
 
 export interface Config {
   workspace: string;
@@ -14,6 +14,7 @@ export interface Config {
     order: ProviderName[];
     chatgpt: { model?: string };
     opencodeGo: { model: string; baseUrl: string };
+    claude: { model: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; fallbacks: boolean };
   };
   memory: {
     /** batas karakter memori agen (MEMORY.md) */
@@ -39,9 +40,10 @@ export interface Config {
 export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "authFile"> = {
   port: 18790,
   provider: {
-    order: ["chatgpt", "opencode-go"],
+    order: ["chatgpt", "opencode-go", "claude"],
     chatgpt: {},
     opencodeGo: { model: "kimi-k3", baseUrl: "https://opencode.ai/inference/go/openai/v1" },
+    claude: { model: "claude-opus-5-5", effort: "high", fallbacks: true },
   },
   memory: {
     memoryChars: 4000,

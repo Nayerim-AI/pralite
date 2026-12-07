@@ -244,6 +244,25 @@ const goalCompleteTool: Tool = {
   },
 };
 
+/** Validasi argumen terhadap JSON Schema sederhana (required, tipe, enum, field tak dikenal). */
+export function validateArgs(schema: any, a: any): string | null {
+  if (typeof a !== "object" || a === null || Array.isArray(a)) return "argumen harus berupa object";
+  for (const r of schema?.required ?? []) if (a[r] === undefined || a[r] === null) return `field wajib '${r}' tidak ada`;
+  for (const [k, v] of Object.entries(a)) {
+    const p = schema?.properties?.[k];
+    if (!p) {
+      if (schema?.additionalProperties === false) return `field tidak dikenal '${k}'`;
+      continue;
+    }
+    if (v === undefined || v === null) continue;
+    const ok = p.type === "string" ? typeof v === "string" : p.type === "number" ? typeof v === "number" : p.type === "boolean" ? typeof v === "boolean"
+      : p.type === "array" ? Array.isArray(v) : p.type === "object" ? typeof v === "object" : true;
+    if (!ok) return `field '${k}' harus bertipe ${p.type}`;
+    if (p.enum && !p.enum.includes(v)) return `field '${k}' harus salah satu dari ${p.enum.join(", ")}`;
+  }
+  return null;
+}
+
 export type Toolset = "plan" | "work" | "review" | "followup";
 
 export function toolsFor(kind: Toolset, cfg: Config): Tool[] {

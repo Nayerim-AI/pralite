@@ -7,7 +7,7 @@ import { now, shortId } from "../db.ts";
 import type { Harness } from "../harness.ts";
 import { contextBudget, estimateTokens } from "../memory.ts";
 import type { Msg } from "../providers/types.ts";
-import { toolsFor, type ToolCtx, type Toolset } from "./tools.ts";
+import { toolsFor, validateArgs, type ToolCtx, type Toolset } from "./tools.ts";
 
 export interface RunSpec {
   kind: "plan" | "work" | "review" | "followup" | "heartbeat" | "chat";
@@ -132,7 +132,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
         .run(res.usage.input, res.usage.output, res.provider, res.model, step, Date.now(), runId);
       if (spec.goalId)
         h.db.query("UPDATE goals SET used_tokens=used_tokens+?, updated_at=? WHERE id=?").run(res.usage.input + res.usage.output, now(), spec.goalId);
-      addMessage(h, runId, { role: "assistant", content: res.text, ...(res.toolCalls.length ? { toolCalls: res.toolCalls } : {}) });
+      addMessage(h, runId, { role: "assistant", content: res.text, ...(res.toolCalls.length ? { toolCalls: res.toolCalls } : {}), ...(res.raw ? { raw: res.raw } : {}) });
       h.bus.emit("llm.response", ref, { step, text: res.text.slice(0, 600), tools: res.toolCalls.map((c) => c.name), usage: res.usage, provider: res.provider, model: res.model });
 
       if (!res.toolCalls.length) return finish("done", res.text);
@@ -145,6 +145,8 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
         try {
           if (!tool) throw new Error(`tool tidak dikenal: ${call.name}`);
           const args = call.args ? JSON.parse(call.args) : {};
+          const invalid = validateArgs(tool.def.parameters, args);
+          if (invalid) throw new Error(`argumen tidak valid: ${invalid}`);
           for (const hook of h.hooks.beforeTool) await hook({ ...ref, tool: call.name, args });
           out = await tool.run(args, ctx);
           for (const hook of h.hooks.afterTool) await hook({ ...ref, tool: call.name, args, result: out });

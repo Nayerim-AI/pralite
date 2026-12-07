@@ -8,6 +8,7 @@ import { serve } from "./gateway.ts";
 import { Harness } from "./harness.ts";
 import { AuthStore } from "./providers/auth-store.ts";
 import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chatgpt.ts";
+import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.ts";
 
 const HELP = `pralite — agent harness ringan
 
@@ -15,8 +16,10 @@ const HELP = `pralite — agent harness ringan
   pralite login chatgpt                     Sign in with ChatGPT (pakai ChatGPT plan)
   pralite login opencode-go [--key K]       simpan API key OpenCode Go (atau env OPENCODE_API_KEY)
            [--from-opencode]                ambil key dari ~/.local/share/opencode/auth.json
-  pralite logout chatgpt
-  pralite providers                         status provider & model
+  pralite login claude                      OAuth Claude Console (menjalankan: ant auth login)
+           [--key sk-ant-...]               atau simpan API key Anthropic
+  pralite logout chatgpt | claude
+  pralite providers                        status provider & model
 
   pralite goal add "<judul>" [--criteria ".."] [--check "<cmd>"] [--budget N] [--run]
   pralite goal run <id>                     jalankan goal di foreground (tanpa server)
@@ -72,8 +75,14 @@ async function main() {
       store.update((d) => (d.opencodeGo = { key: key! }));
       return console.log("✓ key OpenCode Go disimpan di", cfg.authFile);
     }
+    if (sub === "claude") return loginClaude();
   }
   if (cmd === "logout" && sub === "chatgpt") return (await logoutChatgpt(store), console.log("✓ logout"));
+  if (cmd === "logout" && sub === "claude") {
+    store.update((d) => delete d.claude);
+    if (Bun.which("ant")) await Bun.spawn(["ant", "auth", "logout"], { stdio: ["inherit", "inherit", "inherit"] }).exited;
+    return console.log("✓ logout claude");
+  }
 
   const h = new Harness(cfg);
 
@@ -141,6 +150,35 @@ async function main() {
     return;
   }
   console.log(HELP);
+}
+
+/** OAuth Claude Console via CLI resmi `ant` (token disimpan oleh ant, dibaca SDK). */
+async function loginClaude() {
+  if (o.key) {
+    store.update((d) => (d.claude = { apiKey: o.key }));
+    return console.log("✓ API key Anthropic disimpan di", cfg.authFile);
+  }
+  if (!Bun.which("ant")) {
+    console.log(
+      [
+        "CLI `ant` belum terpasang. Pasang salah satu:",
+        "  go install github.com/anthropics/anthropic-cli/v2/cmd/ant@latest   (Go 1.25+)",
+        "  brew install anthropics/tap/ant                                    (macOS)",
+        "  rilis biner: https://github.com/anthropics/anthropic-cli/releases",
+        "lalu jalankan lagi: pralite login claude",
+        "Alternatif: set ANTHROPIC_API_KEY, atau: pralite login claude --key <key>",
+      ].join("\n"),
+    );
+    process.exitCode = 1;
+    return;
+  }
+  const code = await Bun.spawn(["ant", "auth", "login"], { stdio: ["inherit", "inherit", "inherit"] }).exited;
+  if (code !== 0) throw new Error(`ant auth login gagal (exit ${code})`);
+  console.log(
+    hasAnthropicCredentials(store)
+      ? `✓ Claude siap (profil di ${anthropicConfigDir()}). Pemakaian ditagih ke organisasi Claude Console.`
+      : "! login selesai tapi kredensial tidak ditemukan — cek: ant auth status",
+  );
 }
 
 /** Goal di foreground: watcher + scheduler ikut jalan supaya follow-up & resume tetap bekerja. */

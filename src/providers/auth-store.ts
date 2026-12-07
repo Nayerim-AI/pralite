@@ -18,6 +18,8 @@ export interface AuthData {
   hostId?: string;
   chatgpt?: ChatgptAuth;
   opencodeGo?: { key: string };
+  /** opsional; default pakai profil OAuth `ant auth login` */
+  claude?: { apiKey?: string };
 }
 
 export class AuthStore {
