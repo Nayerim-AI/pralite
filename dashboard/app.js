@@ -31,6 +31,8 @@ let sel = localStorage.getItem("pralite.sel") || "";
 let tab = localStorage.getItem("pralite.tab") || "file";
 const openCells = new Set();
 const steps = new Map(); // beadId -> Step[]
+const hasil = new Map(); // goalId -> {final, draft, files}
+const view = new Map(); // goalId -> "hasil" | "proses"
 const showAll = new Set(); // beadId -> tampilkan semua langkah
 let insertAt = null; // beadId setelah mana form sisip muncul ("" = akhir)
 let selFile = null;
@@ -66,6 +68,33 @@ async function loadModels(refresh = false) {
     btn.disabled = false;
   }
   renderModelSelects();
+}
+
+let hasilT;
+function loadHasil(delay = 0) {
+  clearTimeout(hasilT);
+  hasilT = setTimeout(async () => {
+    const id = sel;
+    if (!id) return;
+    try { hasil.set(id, await get(`/api/goals/${id}/hasil`)); } catch {}
+    if (id === sel) renderNotebook();
+  }, delay);
+}
+
+async function preview(path) {
+  const r = await api(`/api/file?path=${encodeURIComponent(path)}`, undefined, "GET");
+  $("#prevTitle").textContent = r.path;
+  $("#prevBody").innerHTML = /\.(md|markdown|txt)$/i.test(r.path) ? md(r.content) : `<pre>${esc(r.content)}</pre>`;
+  $("#prevDlg").dataset.path = r.path;
+  $("#prevDlg").showModal();
+}
+async function download(path) {
+  const r = await api(`/api/file?path=${encodeURIComponent(path)}`, undefined, "GET");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([r.content], { type: "text/markdown" }));
+  a.download = r.path.split("/").pop();
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 async function loadSteps(id) {
@@ -129,43 +158,108 @@ function renderRail() {
     (fu ? `<span class="t">${when(fu.due_at)}</span>` : "");
 }
 
+// ---------- markdown kecil & aman (escape dulu, baru format) ----------
+function inline(s) {
+  return s
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+}
+function md(text) {
+  const lines = esc(text).split("\n");
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^```/.test(l)) {
+      const buf = [];
+      while (++i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i]);
+      out.push(`<pre>${buf.join("\n")}</pre>`);
+    } else if (/^\s*\|.*\|\s*$/.test(l)) {
+      const rows = [];
+      for (; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) rows.push(lines[i]);
+      i--;
+      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
+      const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r));
+      const [head, ...rest] = body;
+      out.push(`<div class="tbl"><table><thead><tr>${cells(head).map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rest.map((r) => `<tr>${cells(r).map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+    } else if (/^#{1,4}\s/.test(l)) {
+      const n = Math.min(4, l.match(/^#+/)[0].length + 1);
+      out.push(`<h${n}>${inline(l.replace(/^#+\s/, ""))}</h${n}>`);
+    } else if (/^\s*([-*]|\d+\.)\s/.test(l)) {
+      const ordered = /^\s*\d+\./.test(l);
+      const items = [];
+      for (; i < lines.length && /^\s*([-*]|\d+\.)\s/.test(lines[i]); i++) items.push(`<li>${inline(lines[i].replace(/^\s*([-*]|\d+\.)\s/, ""))}</li>`);
+      i--;
+      out.push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`);
+    } else if (l.trim()) {
+      const para = [l];
+      while (i + 1 < lines.length && lines[i + 1].trim() && !/^(```|#{1,4}\s|\s*\||\s*([-*]|\d+\.)\s)/.test(lines[i + 1])) para.push(lines[++i]);
+      out.push(`<p>${inline(para.join("<br>"))}</p>`);
+    }
+  }
+  return `<div class="md">${out.join("")}</div>`;
+}
+
 function stepHtml(s) {
   const k = { shell: "$", write: "✎", read: "›", tool: "·", user: "»", text: "" }[s.kind];
-  if (s.kind === "text") return `<div class="say">${esc(s.label)}</div>`;
-  if (s.kind === "user") return `<div class="say user">instruksi: ${esc(s.label)}</div>`;
+  if (s.kind === "text") return `<div class="say">${md(s.label)}</div>`;
+  if (s.kind === "user") return `<div class="say user">instruksi Anda: ${esc(s.label)}</div>`;
   const right = s.meta ?? (s.ok === false ? "error" : s.ok ? "ok" : "…");
   const body = s.detail ? `<details><summary>${esc(s.label)}</summary><pre>${esc(s.detail)}</pre></details>` : `<span>${esc(s.label)}</span>`;
   return `<div class="step ${s.kind} ${s.ok === false ? "bad" : ""}"><span class="k">${k}</span>${body}<span class="r">${esc(right)}</span></div>`;
 }
 
 function insertForm(after) {
-  return `<form class="ins" data-after="${after}"><label class="sr" for="ins-${after}">langkah baru</label><input id="ins-${after}" name="title" placeholder="judul langkah baru, mis. cek juga siaran pers" required autofocus /><button type="submit" class="primary">sisipkan</button><button type="button" data-ins-cancel>batal</button></form>`;
+  return `<form class="ins" data-after="${after}"><label class="sr" for="ins-${after}">langkah baru</label><input id="ins-${after}" name="title" placeholder="judul langkah baru, mis. cek juga siaran pers" required autofocus /><button type="submit" class="primary">tambah</button><button type="button" data-ins-cancel>batal</button></form>`;
 }
 
-function renderNotebook() {
-  const gl = goal();
-  const body = $("#nbBody");
-  $("#instr").classList.toggle("hidden", !gl);
-  if (!gl) {
-    body.innerHTML = `<div class="empty"><h1>belum ada sesi</h1><p>Sesi = satu goal. Agen memecahnya jadi langkah-langkah (bead) dan mengerjakannya satu per satu.</p><button class="primary" data-new>+ sesi baru</button></div>`;
-    return;
+/** Satu kalimat: apa yang terjadi sekarang. */
+function nowLine(gl, cs) {
+  const running = S.runs.find((r) => r.goal_id === gl.id && r.status === "running");
+  const idx = (id) => cs.findIndex((c) => c.id === id) + 1;
+  const fu = S.followups.filter((f) => f.status === "pending" && f.goal_id === gl.id).sort((a, b) => a.due_at - b.due_at)[0];
+  if (gl.status === "done") return { cls: "ok", text: "Selesai. Hasilnya ada di bawah." };
+  if (gl.status === "paused") return { cls: "", text: "Dijeda. Klik lanjutkan untuk meneruskan.", err: gl.last_error };
+  if (["failed", "needs_review", "budget_exhausted"].includes(gl.status)) return { cls: "err", text: `${LABEL[gl.status]}: butuh keputusan Anda. Beri instruksi di bawah atau klik lanjutkan.`, err: gl.last_error };
+  if (gl.status === "waiting")
+    return fu
+      ? { cls: "warn", text: `Menunggu — agen lanjut sendiri ${when(fu.due_at)}.`, why: fu.note, fu: fu.id }
+      : { cls: "warn", text: "Menunggu — ada langkah yang blocked. Beri instruksi di bawah untuk melanjutkan." };
+  if (running?.kind === "plan") return { cls: "run", text: "Agen sedang menyusun rencana langkah…" };
+  if (running?.kind === "review") return { cls: "run", text: "Agen sedang memeriksa apakah goal sudah tercapai dan menulis hasil akhir…" };
+  if (running?.bead_id) {
+    const b = cs.find((c) => c.id === running.bead_id);
+    return { cls: "run", text: `Agen sedang mengerjakan langkah ${idx(running.bead_id)}: ${b?.title ?? running.bead_id}` };
   }
-  const keepScroll = body.scrollTop;
-  const focused = document.activeElement?.closest?.(".ins") ? document.activeElement.value : null;
-  const cs = cellsOf(gl);
+  return { cls: "run", text: "Agen aktif…" };
+}
+
+function hasilHtml(gl, cs) {
+  const H = hasil.get(gl.id);
+  if (!H) return `<p class="muted">memuat hasil…</p>`;
+  let main;
+  if (H.final)
+    main = `<article class="res final"><div class="res-h"><span class="tag ok">hasil akhir</span><span class="muted">${esc(H.final.path)}</span><span class="right"><button data-preview="${esc(H.final.path)}">buka</button> <button data-download="${esc(H.final.path)}">unduh .md</button></span></div>${md(H.final.content)}</article>`;
+  else if (H.draft) {
+    const n = cs.findIndex((c) => c.id === H.draft.bead_id) + 1;
+    main = `<article class="res draft"><div class="res-h"><span class="tag">draf sementara</span><span class="muted">laporan terakhir agen${n ? ` dari langkah ${n}` : ""} · ${tm(H.draft.at)}</span></div>${md(H.draft.text)}<p class="muted small">Hasil akhir ditulis ke <code>hasil/${esc(gl.id)}.md</code> setelah semua langkah selesai dan diperiksa.</p></article>`;
+  } else main = `<div class="res empty-res"><p>Belum ada hasil.</p><p class="muted">Agen menulis laporan di sini setelah mengerjakan langkah pertama. Hasil akhir disimpan sebagai <code>hasil/${esc(gl.id)}.md</code> di folder kerja.</p></div>`;
+
+  const done = cs.filter((b) => b.status === "closed").length;
+  const list = cs
+    .map((b, i) => `<li>${g(b.status)}<span class="n">${i + 1}.</span><span class="t">${esc(b.title)}${b.close_reason ? `<span class="o">${esc(b.close_reason.slice(0, 220))}</span>` : b.status === "blocked" ? `<span class="o warn">tertahan${b.notes ? ": " + esc(b.notes.split("\n").pop().replace(/^\[[^\]]+\]\s*/, "").slice(0, 180)) : ""}</span>` : ""}</span></li>`)
+    .join("");
+  const files = H.files.length
+    ? `<h3 class="sub">File yang dibuat agen</h3><ul class="outfiles">${H.files.map((f) => `<li><button data-preview="${esc(f.path)}">${esc(f.path)}</button></li>`).join("")}</ul>`
+    : "";
+  return `${main}<h3 class="sub">Langkah (${done}/${cs.length} selesai)</h3><ol class="checklist">${list || `<li class="muted">agen sedang menyusun rencana…</li>`}</ol>${files}`;
+}
+
+function prosesHtml(gl, cs) {
   const runsOf = (id) => S.runs.filter((r) => r.bead_id === id);
   const running = new Set(S.runs.filter((r) => r.status === "running").map((r) => r.bead_id));
-  const fu = S.followups.filter((f) => f.status === "pending" && f.goal_id === gl.id).sort((a, b) => a.due_at - b.due_at)[0];
-  const canPause = gl.status === "active" || gl.status === "waiting";
-
-  let notice = "";
-  if (gl.status === "waiting")
-    notice = fu
-      ? `<div class="notice"><span class="w">lanjut otomatis ${when(fu.due_at)}</span><span class="why">${esc(fu.note.slice(0, 240))}</span><button class="warn" data-fu-now="${fu.id}">jalankan sekarang</button></div>`
-      : `<div class="notice"><span class="w">tidak ada langkah yang bisa dikerjakan</span><span class="why">ada langkah yang blocked — buka sel-nya lalu set ke "antre", atau beri instruksi di bawah.</span></div>`;
-  if (gl.last_error) notice += `<div class="notice err"><span class="w">${LABEL[gl.status] ?? gl.status}</span><span class="why">${esc(gl.last_error)}</span></div>`;
-  if (gl.result && gl.status === "done") notice += `<div class="notice ok"><span class="w">hasil</span><span class="why">${esc(gl.result)}</span></div>`;
-
   const cells = cs
     .map((b, i) => {
       const rs = runsOf(b.id);
@@ -173,43 +267,67 @@ function renderNotebook() {
       const stepN = rs.reduce((s, r) => s + r.step, 0);
       const open = openCells.has(b.id);
       const waitFor = (b.dependencies ?? []).filter((d) => d.type === "blocks").map((d) => cs.findIndex((c) => c.id === d.depends_on_id) + 1).filter((n) => n > 0 && cs[n - 1].status !== "closed");
-      const meta = b.status === "open" && waitFor.length ? `menunggu [${waitFor.join("],[")}]` : [LABEL[b.status], stepN ? `${stepN} langkah` : "", tok ? `${short(tok)} tok` : ""].filter(Boolean).join(" · ");
+      const meta = b.status === "open" && waitFor.length ? `menunggu langkah ${waitFor.join(", ")}` : [LABEL[b.status], stepN ? `${stepN} aksi` : "", tok ? `${short(tok)} tok` : ""].filter(Boolean).join(" · ");
       let inner = "";
       if (open) {
         const st = steps.get(b.id);
         const list = st ? (showAll.has(b.id) ? st : st.slice(-12)) : null;
         inner = `<div class="cell-b">
           ${b.description ? `<div class="desc">${esc(b.description)}</div>` : ""}
-          ${!st ? `<span class="muted">memuat…</span>` : !st.length ? `<span class="muted">belum ada langkah agen</span>` : ""}
-          ${st && st.length > list.length ? `<button class="link more" data-all="${b.id}">▸ ${st.length - list.length} langkah sebelumnya</button>` : ""}
+          ${!st ? `<span class="muted">memuat…</span>` : !st.length ? `<span class="muted">belum ada aksi agen</span>` : ""}
+          ${st && st.length > list.length ? `<button class="link more" data-all="${b.id}">▸ ${st.length - list.length} aksi sebelumnya</button>` : ""}
           ${list ? list.map(stepHtml).join("") : ""}
-          ${b.notes ? `<details><summary class="muted">catatan bead</summary><div class="desc">${esc(b.notes)}</div></details>` : ""}
-          ${b.close_reason ? `<div class="say">${esc(b.close_reason)}</div>` : ""}
           <div class="cell-foot">
             <label for="st-${b.id}" class="muted">status</label>
             <select id="st-${b.id}" data-status="${b.id}">${["open", "in_progress", "blocked", "closed"].map((s) => `<option value="${s}" ${s === b.status ? "selected" : ""}>${LABEL[s]}</option>`).join("")}</select>
-            <button data-insert="${b.id}">+ sisipkan setelah ini</button>
-            ${rs[0] ? `<button class="link right" data-run="${rs[0].id}">transkrip ${rs[0].id}</button>` : ""}
+            <button data-insert="${b.id}">+ langkah setelah ini</button>
+            ${rs[0] ? `<button class="link right" data-run="${rs[0].id}">transkrip lengkap</button>` : ""}
           </div>
         </div>`;
       }
       return `<section class="cell ${open ? "expanded" : ""} ${b.status} ${running.has(b.id) ? "running" : ""}" data-cell="${b.id}">
-        <button class="cell-h" data-toggle="${b.id}" aria-expanded="${open}"><span class="ix">[${i + 1}]</span>${g(running.has(b.id) ? "running" : b.status)}<span class="t">${esc(b.title)}</span><span class="m">${esc(meta)}</span></button>
+        <button class="cell-h" data-toggle="${b.id}" aria-expanded="${open}"><span class="ix">${i + 1}</span>${g(running.has(b.id) ? "running" : b.status)}<span class="t">${esc(b.title)}</span><span class="m">${esc(meta)}</span></button>
         ${inner}
       </section>${insertAt === b.id ? insertForm(b.id) : ""}`;
     })
     .join("");
+  return `<p class="muted small hint">Rincian kerja agen per langkah: perintah yang dijalankan, file yang ditulis, dan catatannya. Klik langkah untuk membuka.</p>
+    <div class="cells">${cells || `<p class="muted">agen sedang menyusun rencana…</p>`}</div>
+    ${insertAt === "" ? insertForm("") : `<button class="dashed add" data-insert="">+ tambah langkah</button>`}`;
+}
+
+function renderNotebook() {
+  const gl = goal();
+  const body = $("#nbBody");
+  $("#instr").classList.toggle("hidden", !gl);
+  if (!gl) {
+    body.innerHTML = `<div class="empty"><h1>belum ada sesi</h1><p>Tulis tugas untuk agen. Agen memecahnya jadi beberapa langkah, mengerjakannya, lalu menaruh hasilnya di tab <b>Hasil</b>.</p><button class="primary" data-new>+ sesi baru</button></div>`;
+    return;
+  }
+  const keepScroll = body.scrollTop;
+  const focused = document.activeElement?.closest?.(".ins") ? document.activeElement.value : null;
+  const cs = cellsOf(gl);
+  const canPause = gl.status === "active" || gl.status === "waiting";
+  const now = nowLine(gl, cs);
+  const v = view.get(gl.id) ?? "hasil";
+  const done = cs.filter((b) => b.status === "closed").length;
 
   body.innerHTML = `
     <div class="gh">
       <h1>${esc(gl.title)}</h1>
-      <span class="gstat">${g(gl.status)} ${LABEL[gl.status] ?? gl.status}</span>
       <span class="actions">${canPause ? `<button data-act="pause">jeda</button>` : gl.status !== "done" ? `<button data-act="resume">lanjutkan</button>` : ""}</span>
     </div>
-    <p class="gmeta">kriteria: ${esc(gl.criteria)}${gl.check_cmd ? ` · cek: <code>${esc(gl.check_cmd)}</code>` : ""} · ${fmt.format(gl.used_tokens)} / ${fmt.format(gl.budget_tokens)} token${gl.model ? ` · model ${esc(gl.model)}` : ""}</p>
-    ${notice}
-    <div class="cells">${cells || `<p class="muted">agen sedang menyusun rencana…</p>`}</div>
-    ${insertAt === "" ? insertForm("") : `<button class="dashed add" data-insert="">+ sisipkan langkah</button>`}`;
+    <p class="gmeta">${done}/${cs.length} langkah · ${short(gl.used_tokens)} dari ${short(gl.budget_tokens)} token · ${esc(gl.model ?? "model default")}<span class="crit" title="${esc(gl.criteria)}"> · target: ${esc(gl.criteria.slice(0, 120))}</span></p>
+    <div class="now ${now.cls}">
+      <span class="dot" aria-hidden="true"></span>
+      <div class="txt">${esc(now.text)}${now.why ? `<div class="why">${esc(now.why.slice(0, 240))}</div>` : ""}${now.err ? `<div class="why">${esc(now.err)}</div>` : ""}</div>
+      ${now.fu ? `<button class="warn" data-fu-now="${now.fu}">lanjutkan sekarang</button>` : ""}
+    </div>
+    <div class="vtabs" role="tablist">
+      <button role="tab" data-view="hasil" aria-selected="${v === "hasil"}">Hasil</button>
+      <button role="tab" data-view="proses" aria-selected="${v === "proses"}">Proses <span class="muted">${cs.length} langkah</span></button>
+    </div>
+    <div class="view">${v === "hasil" ? hasilHtml(gl, cs) : prosesHtml(gl, cs)}</div>`;
   body.scrollTop = keepScroll;
   const f = $(".ins input", body);
   if (f) { if (focused != null) f.value = focused; f.focus(); }
@@ -326,6 +444,7 @@ function connect() {
     if (e.type === "tool.end" && tab === "file" && /write_file|shell/.test(e.data?.name ?? "")) loadFiles();
     if (e.type === "model.changed") loadModels();
     if (e.type !== "tool.start") soon();
+    if (e.goal_id === sel && /^(tool\.end|llm\.response|goal\.status|run\.done|beads\.changed)$/.test(e.type)) loadHasil(800);
   };
 }
 
@@ -340,6 +459,15 @@ function selectGoal(id) {
   if (gl) for (const b of cellsOf(gl)) if (b.status === "in_progress" || b.status === "blocked") { openCells.add(b.id); loadSteps(b.id); }
   render();
   renderModelSelects();
+  loadHasil();
+}
+
+function togglePanel(force) {
+  const on = force ?? document.body.classList.contains("noinsp");
+  document.body.classList.toggle("noinsp", !on);
+  localStorage.setItem("pralite.panel", on ? "1" : "0");
+  $("#panelToggle").setAttribute("aria-pressed", String(on));
+  if (on && tab === "file") loadFiles();
 }
 
 document.addEventListener("click", async (ev) => {
@@ -362,6 +490,12 @@ document.addEventListener("click", async (ev) => {
     if (d.file) return showDiff(d.file);
     if (d.memRm) { await api("/api/memory", { op: "remove", target: d.memRm, old: d.text }); return soon(0); }
     if (d.tab) return setTab(d.tab);
+    if (d.view) { view.set(sel, d.view); if (d.view === "hasil") loadHasil(); return renderNotebook(); }
+    if (d.preview) return preview(d.preview);
+    if (d.download) return download(d.download);
+    if (t.id === "prevClose") return $("#prevDlg").close();
+    if (t.id === "prevDownload") return download($("#prevDlg").dataset.path);
+    if (t.id === "panelToggle") return togglePanel();
     if (t.id === "modelRefresh") return loadModels(true);
     if (d.run) return openRun(d.run);
     if (t.hasAttribute("data-new") || t.id === "newSession") return openNew();
@@ -399,7 +533,7 @@ $("#instr").onsubmit = async (ev) => {
     inp.value = "";
     inp.placeholder = r.mode === "inject" ? "terkirim ke agen yang sedang jalan" : `jadi langkah baru ${r.bead}, goal dilanjutkan`;
     soon(0);
-  } catch (e) { toast(e); }
+  } catch (e) { toast(e); inp.placeholder = `gagal: ${e.message}`; }
 };
 
 $("#memForm").onsubmit = async (ev) => {
@@ -457,13 +591,15 @@ document.addEventListener("keydown", (ev) => {
   else if (ev.key === "k" && ids.length) selectGoal(ids[Math.max(0, i - 1)]);
   else if (ev.key === "/") { ev.preventDefault(); $("#instrText").focus(); }
   else if (ev.key === "n") { ev.preventDefault(); openNew(); }
-  else if ("1234".includes(ev.key)) setTab(["file", "memori", "runs", "log"][Number(ev.key) - 1]);
+  else if ("1234".includes(ev.key)) { togglePanel(true); setTab(["file", "memori", "runs", "log"][Number(ev.key) - 1]); }
+  else if (ev.key === "h") { if (sel) { view.set(sel, "hasil"); loadHasil(); renderNotebook(); } }
+  else if (ev.key === "p") { if (sel) { view.set(sel, "proses"); renderNotebook(); } }
+  else if (ev.key === "\\") togglePanel();
   else return;
 });
 
 function toast(e) {
   feed({ ts: new Date().toISOString(), type: "ui.error", data: { error: e.message ?? String(e) } });
-  $("#instrText").placeholder = `error: ${e.message ?? e}`;
 }
 
 const clock = () => ($("#slClock").textContent = new Date().toLocaleString("id-ID", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }));
@@ -476,6 +612,8 @@ await refresh();
   if (gl) for (const b of cellsOf(gl)) if (b.status === "in_progress" || b.status === "blocked") { openCells.add(b.id); loadSteps(b.id); }
 }
 setTab(tab);
+togglePanel(localStorage.getItem("pralite.panel") === "1");
+loadHasil();
 loadModels();
 connect();
 setInterval(() => soon(), 15_000);

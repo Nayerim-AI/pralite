@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runAgent, type RunResult } from "./agent/loop.ts";
 import { runShell } from "./agent/tools.ts";
+import { hasilPath } from "./notebook.ts";
 import type { Bead } from "./beads.ts";
 import { now, shortId } from "./db.ts";
 import type { Harness } from "./harness.ts";
@@ -297,7 +298,9 @@ export class Goals {
       resumeRunId: this.resumable(g.id, null, "review"),
       prompt:
         `Semua bead goal ini sudah closed. Evaluasi apakah KRITERIA GOAL benar-benar terpenuhi (periksa file / jalankan perintah bila perlu).\n${check}\n\n` +
-        "Kalau belum terpenuhi: buat bead baru untuk setiap kekurangan, lalu goal_complete(met=false). Kalau terpenuhi: goal_complete(met=true) dengan bukti.",
+        "Kalau belum terpenuhi: buat bead baru untuk setiap kekurangan, lalu goal_complete(met=false).\n" +
+        `Kalau terpenuhi: TULIS HASIL AKHIR untuk user ke file \`${hasilPath(g.id)}\` dengan write_file — markdown, langsung menjawab goal ` +
+        "(jawaban/temuan utama di atas, lalu rincian, sumber/bukti dan lokasi file hasil kerja lain). Baca ulang filenya, lalu goal_complete(met=true) dengan ringkasan 1–2 kalimat.",
       maxSteps: 20,
     });
     if (this.stop(g, r)) return "stop";

@@ -101,3 +101,44 @@ export function fileDiff(h: Harness, path: string): string {
   const body = readFileSync(abs, "utf8");
   return cut(body.split("\n").map((l) => "+ " + l).join("\n"), 40_000);
 }
+
+/** Lokasi laporan akhir goal di workspace. */
+export const hasilPath = (goalId: string) => `hasil/${goalId}.md`;
+
+/**
+ * "Hasil" sebuah goal untuk user:
+ * - final: laporan akhir (hasil/<goal>.md) kalau sudah ditulis agen
+ * - draft: laporan terakhir agen (teks terpanjang yang terbaru) selama goal belum selesai
+ * - files: file yang ditulis agen untuk goal ini
+ */
+export function goalHasil(h: Harness, goalId: string) {
+  const ws = h.cfg.workspace;
+  const fp = join(ws, hasilPath(goalId));
+  const final = existsSync(fp) ? { path: hasilPath(goalId), content: cut(readFileSync(fp, "utf8"), 60_000) } : null;
+
+  const rows = h.db
+    .query("SELECT m.body, m.created_at, r.bead_id, r.kind FROM messages m JOIN runs r ON r.id=m.run_id WHERE r.goal_id=? AND m.role='assistant' AND r.kind IN ('work','review') ORDER BY m.id DESC LIMIT 400")
+    .all(goalId) as { body: string; created_at: string; bead_id: string | null; kind: string }[];
+  let draft: { text: string; bead_id: string | null; at: string } | null = null;
+  const files = new Map<string, string | null>();
+  for (const r of rows) {
+    const m = JSON.parse(r.body) as Extract<Msg, { role: "assistant" }>;
+    if (!draft && m.content.trim().length >= 160) draft = { text: m.content.trim(), bead_id: r.bead_id, at: r.created_at };
+    for (const c of m.toolCalls ?? [])
+      if (c.name === "write_file") {
+        try {
+          const p = String(JSON.parse(c.args).path ?? "");
+          if (p && !files.has(p) && existsSync(isAbsolute(p) ? p : join(ws, p))) files.set(p, r.bead_id);
+        } catch {}
+      }
+  }
+  if (final) files.delete(final.path);
+  return { final, draft, files: [...files].map(([path, bead_id]) => ({ path, bead_id })) };
+}
+
+/** Isi file workspace (untuk pratinjau di dashboard). */
+export function readWorkspaceFile(h: Harness, path: string) {
+  const { abs, rel } = safePath(h, path);
+  if (!existsSync(abs) || statSync(abs).isDirectory()) throw new Error("file tidak ada");
+  return { path: rel, content: cut(readFileSync(abs, "utf8"), 80_000) };
+}
