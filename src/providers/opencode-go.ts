@@ -13,6 +13,13 @@ export class OpencodeGoProvider implements Provider {
   readonly name = "opencode-go";
   constructor(private store: AuthStore, readonly model: string, private baseUrl: string) {}
 
+  async listModels() {
+    const r = await fetch(this.baseUrl.replace("/openai/v1", "/v1") + "/models", { headers: { "User-Agent": USER_AGENT } });
+    if (!r.ok) throw new Error(`list models ${r.status}`);
+    const j: any = await r.json();
+    return (j.data ?? []).map((m: any) => m.id as string);
+  }
+
   private key() {
     return process.env.OPENCODE_API_KEY || this.store.read().opencodeGo?.key;
   }
@@ -52,7 +59,7 @@ export class OpencodeGoProvider implements Provider {
           "x-opencode-session": `ses_${req.sessionId}`,
         },
         body: JSON.stringify({
-          model: this.model,
+          model: req.model ?? this.model,
           messages: OpencodeGoProvider.toWire(req.system, req.messages),
           ...(req.tools.length
             ? { tools: req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })), tool_choice: "auto" }

@@ -77,6 +77,10 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
   const db = new Database(file === ":memory:" ? ":memory:" : join(dataDir, file), { create: true });
   db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;");
   db.exec(SCHEMA);
+  // migrasi kolom baru (idempoten)
+  for (const sql of ["ALTER TABLE goals ADD COLUMN model TEXT"]) {
+    try { db.exec(sql); } catch {}
+  }
   return db;
 }
 

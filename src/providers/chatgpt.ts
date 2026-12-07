@@ -181,6 +181,10 @@ export class ChatgptProvider implements Provider {
     return !!this.store.read().chatgpt?.refresh;
   }
 
+  async listModels() {
+    return listChatgptModels(await this.token());
+  }
+
   /** Refresh diserialisasi: refresh token berotasi. */
   private async token(): Promise<string> {
     const a = this.store.read().chatgpt;
@@ -227,7 +231,7 @@ export class ChatgptProvider implements Provider {
         signal: req.signal,
         headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json", Accept: "text/event-stream" },
         body: JSON.stringify({
-          model: this.model,
+          model: req.model ?? this.model,
           instructions: req.system,
           input: ChatgptProvider.toInput(req.messages),
           ...(req.tools.length ? { tools: req.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters })) } : {}),

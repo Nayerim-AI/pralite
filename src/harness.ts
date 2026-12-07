@@ -1,4 +1,6 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import { Beads } from "./beads.ts";
 import type { Config, ProviderName } from "./config.ts";
 import { openDb, type DB } from "./db.ts";
@@ -6,7 +8,7 @@ import { Bus } from "./events.ts";
 import { Followups } from "./followups.ts";
 import { Goals } from "./goals.ts";
 import { AgentMemory, contextBudget } from "./memory.ts";
-import { buildProvider, type FailoverProvider, type Provider } from "./providers/index.ts";
+import { buildProvider, parsePick, pickToString, type FailoverProvider, type ModelPick, type Provider } from "./providers/index.ts";
 import { Scheduler } from "./scheduler.ts";
 import { Watcher } from "./watcher.ts";
 
@@ -23,6 +25,8 @@ export class Harness {
   readonly watcher: Watcher;
   readonly scheduler: Scheduler;
   readonly aborts = new Map<string, AbortController>();
+  /** instruksi user yang menunggu dibaca run goal yang sedang jalan */
+  readonly inbox = new Map<string, string[]>();
   readonly hooks: { beforeTool: Hook[]; afterTool: Hook[] } = { beforeTool: [], afterTool: [] };
   readonly owner = `${hostname()}:${process.pid}:${crypto.randomUUID().slice(0, 6)}`;
   readonly startedAt = Date.now();
@@ -38,6 +42,31 @@ export class Harness {
     this.goals = new Goals(this);
     this.watcher = new Watcher(this);
     this.scheduler = new Scheduler(this);
+    try { this.provider.setPreferred(parsePick(this.settings().model)); } catch {}
+  }
+
+  private settingsFile() {
+    return join(this.cfg.dataDir, "settings.json");
+  }
+  settings(): { model?: string } {
+    const f = this.settingsFile();
+    try { return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {}; } catch { return {}; }
+  }
+  /** ganti model default (disimpan di .pralite/settings.json) */
+  setModel(pick?: ModelPick) {
+    this.provider.setPreferred(pick);
+    writeFileSync(this.settingsFile(), JSON.stringify({ ...this.settings(), model: pickToString(pick) ?? undefined }, null, 2));
+    this.bus.emit("model.changed", {}, { model: pickToString(pick) });
+  }
+  /** ikuti perubahan settings.json dari proses lain (mis. `pralite model` saat server jalan) */
+  syncSettings() {
+    const want = this.settings().model ?? null;
+    if (want !== pickToString(this.provider.preferred)) {
+      try {
+        this.provider.setPreferred(parsePick(want));
+        this.bus.emit("model.changed", {}, { model: want });
+      } catch {}
+    }
   }
 
   start() {
@@ -61,6 +90,7 @@ export class Harness {
       uptimeSec: Math.round((Date.now() - this.startedAt) / 1000),
       workspace: this.cfg.workspace,
       providers: this.provider.status(),
+      model: pickToString(this.provider.preferred),
       goals,
       beads: this.beads.all(),
       runs,

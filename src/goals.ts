@@ -30,6 +30,8 @@ export interface Goal {
   lease_until: number;
   result: string | null;
   last_error: string | null;
+  /** override model goal ini: "provider/model" */
+  model: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -78,6 +80,50 @@ export class Goals {
     this.h.db.query("UPDATE goals SET evaluations=0 WHERE id=? AND status IN ('needs_review','failed')").run(id);
     this.setStatus(id, "active");
     return this.start(id);
+  }
+
+  setModel(id: string, model: string | null) {
+    this.h.db.query("UPDATE goals SET model=?, updated_at=? WHERE id=?").run(model || null, now(), id);
+    this.h.bus.emit("goal.model", { goal_id: id }, { model });
+  }
+
+  /**
+   * Instruksi user ke goal. Kalau ada run yang jalan → dibaca di langkah berikutnya.
+   * Kalau tidak → jadi bead prioritas tinggi lalu goal dibangunkan.
+   */
+  instruct(id: string, text: string) {
+    const g = this.get(id);
+    if (!g) throw new Error(`goal ${id} tidak ada`);
+    this.h.beads.update(g.epic_id, { note: `instruksi user: ${text}` });
+    const running = this.h.db.query("SELECT id FROM runs WHERE goal_id=? AND status='running'").get(id) as any;
+    if (running && this.h.aborts.has(running.id)) {
+      this.h.inbox.set(id, [...(this.h.inbox.get(id) ?? []), text]);
+      this.h.bus.emit("goal.instruct", { goal_id: id, run_id: running.id }, { text, mode: "inject" });
+      return { mode: "inject" as const };
+    }
+    const b = this.h.beads.create({ title: `Instruksi: ${text.slice(0, 80)}`, description: text, parent: g.epic_id, priority: 0, labels: ["instruksi"] });
+    this.h.bus.emit("goal.instruct", { goal_id: id, bead_id: b.id }, { text, mode: "bead" });
+    if (["waiting", "needs_review", "done", "failed"].includes(g.status)) {
+      this.h.db.query("UPDATE goals SET evaluations=0 WHERE id=?").run(id);
+      this.setStatus(id, "active");
+    }
+    if (this.get(id)!.status === "active") void this.start(id);
+    return { mode: "bead" as const, bead: b.id };
+  }
+
+  /** Sisipkan langkah (bead) setelah bead `after`; bead yang tadinya menunggu `after` kini menunggu langkah baru. */
+  insertStep(id: string, title: string, after?: string) {
+    const g = this.get(id);
+    if (!g) throw new Error(`goal ${id} tidak ada`);
+    const b = this.h.beads.create({ title, parent: g.epic_id, blocked_by: after ? [after] : [], labels: ["user"] });
+    if (after)
+      for (const k of this.h.beads.children(g.epic_id))
+        if (k.id !== b.id && k.status !== "closed" && k.dependencies?.some((d) => d.type === "blocks" && d.depends_on_id === after)) {
+          this.h.beads.removeDep(k.id, after);
+          this.h.beads.addDep(k.id, b.id);
+        }
+    if (g.status === "waiting" || g.status === "done") { this.setStatus(id, "active"); void this.start(id); }
+    return b;
   }
 
   setBudget(id: string, tokens: number) {

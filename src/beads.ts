@@ -200,6 +200,13 @@ export class Beads {
     this.save();
   }
 
+  removeDep(id: string, dependsOn: string, type: DepType = "blocks") {
+    const b = this.must(id);
+    b.dependencies = (b.dependencies ?? []).filter((d) => !(d.depends_on_id === dependsOn && d.type === type));
+    b.updated_at = iso();
+    this.save();
+  }
+
   private reaches(from: string, to: string, seen = new Set<string>()): boolean {
     if (from === to) return true;
     if (seen.has(from)) return false;

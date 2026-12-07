@@ -72,6 +72,7 @@ export class Watcher {
         void h.goals.start(g.id);
       }
     }
+    h.syncSettings();
     // 4. bead berubah dari luar
     if (h.beads.reloadIfChanged()) {
       h.bus.emit("beads.changed", {}, { source: "external" });

@@ -68,6 +68,10 @@ export class ClaudeProvider implements Provider {
     return hasAnthropicCredentials(this.store);
   }
 
+  async listModels() {
+    return ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
+  }
+
   private api() {
     const key = !process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN ? this.store.read().claude?.apiKey : undefined;
     return (this.client ??= key ? new Anthropic({ apiKey: key }) : new Anthropic());
@@ -105,7 +109,7 @@ export class ClaudeProvider implements Provider {
     try {
       const stream = this.api().beta.messages.stream(
         {
-          model: this.model,
+          model: req.model ?? this.model,
           max_tokens: 64_000,
           betas: BETAS,
           system: req.system,

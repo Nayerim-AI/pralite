@@ -63,3 +63,13 @@ API juga menerima `Authorization: Bearer <token>`. Request yang mengubah data wa
 
 Perintah (di channel itu atau DM ke bot, awali `!` atau mention bot):
 `!goal <judul> | <kriteria>` · `!status` · `!pause <id>` · `!resume <id>` · `!fu` · `!fu now <fu_id>` · `!help`
+
+## Dashboard (ADE notebook)
+
+Satu goal = satu **sesi**. Tampilan tengah seperti notebook: tiap langkah (bead) jadi sel berisi perintah shell (dengan exit code), file yang ditulis, dan jawaban agen.
+
+- **Kolom instruksi** di bawah: arahan dikirim ke run yang sedang jalan; kalau agen sedang menunggu, arahan jadi langkah baru dan goal dilanjutkan.
+- **+ sisipkan langkah** di antara sel: bead baru, langkah sesudahnya otomatis menunggu langkah baru itu.
+- **Ganti model**: dropdown kanan atas (default semua goal) dan di kolom instruksi (khusus goal ini). Juga `pralite model opencode-go/kimi-k3`, `pralite model goal <id> chatgpt/gpt-6.2-sol`, atau `!model ...` di Discord.
+- Panel kanan: file yang berubah + diff (`git status`), memori, runs/transkrip, log live.
+- Keyboard: `j`/`k` pindah sesi, `/` instruksi, `n` sesi baru, `1`–`4` tab kanan, `ctrl+k` cari sesi.

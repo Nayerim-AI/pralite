@@ -14,6 +14,8 @@ import { timingSafeEqual } from "node:crypto";
 import type { BeadStatus } from "./beads.ts";
 import { parseWhen } from "./followups.ts";
 import type { Harness } from "./harness.ts";
+import { beadSteps, changedFiles, fileDiff } from "./notebook.ts";
+import { parsePick } from "./providers/index.ts";
 
 const DASH = join(import.meta.dir, "..", "dashboard");
 const COOKIE = "pralite_token";
@@ -107,9 +109,30 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if (p === "/api/goals" && m === "POST") {
       if (!body.title) return json({ error: "title wajib" }, 400);
       const g = h.goals.create({ title: body.title, criteria: body.criteria, check_cmd: body.check_cmd || undefined, budget_tokens: body.budget_tokens ? Number(body.budget_tokens) : undefined });
+      if (body.model) h.goals.setModel(g.id, body.model);
       void h.goals.start(g.id);
       return json(g, 201);
     }
+    if (p === "/api/models") return json({ current: h.state().model, providers: await h.provider.models() });
+    if (p === "/api/model" && m === "POST") {
+      h.setModel(parsePick(body.model));
+      return json({ model: body.model ?? null });
+    }
+    if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(model|instruct|steps)$/)) && m === "POST") {
+      const [, id, act] = r;
+      if (!h.goals.get(id)) return json({ error: "goal tidak ada" }, 404);
+      if (act === "model") {
+        h.goals.setModel(id, body.model || null);
+        return json(h.goals.get(id));
+      }
+      const text = String(body.text ?? body.title ?? "").trim();
+      if (!text) return json({ error: "teks wajib" }, 400);
+      if (act === "instruct") return json(h.goals.instruct(id, text));
+      return json(h.goals.insertStep(id, text, body.after || undefined), 201);
+    }
+    if ((r = p.match(/^\/api\/beads\/([\w.-]+)\/steps$/))) return json(beadSteps(h, r[1]));
+    if (p === "/api/files") return json(changedFiles(h));
+    if (p === "/api/files/diff") return json({ diff: fileDiff(h, url.searchParams.get("path") ?? "") });
     if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(pause|resume|budget)$/)) && m === "POST") {
       const [, id, act] = r;
       if (act === "pause") h.goals.pause(id);

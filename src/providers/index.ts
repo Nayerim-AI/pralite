@@ -12,40 +12,84 @@ export * from "./types.ts";
  * (mis. limit 5 jam ChatGPT habis), pindah ke provider berikutnya.
  * Error transient di-retry dengan backoff.
  */
+/** Pilihan model: "provider/model" (mis. "chatgpt/gpt-6.2-sol", "opencode-go/kimi-k3"). */
+export interface ModelPick {
+  provider: string;
+  model?: string;
+}
+export function parsePick(s?: string | null): ModelPick | undefined {
+  if (!s) return undefined;
+  const i = s.indexOf("/");
+  return i < 0 ? { provider: s } : { provider: s.slice(0, i), model: s.slice(i + 1) || undefined };
+}
+export const pickToString = (p?: ModelPick) => (p ? `${p.provider}${p.model ? "/" + p.model : ""}` : null);
+
 export class FailoverProvider implements Provider {
   readonly name = "failover";
   private cooldown = new Map<string, number>();
+  /** pilihan default global (dashboard / CLI / Discord) */
+  preferred?: ModelPick;
+  private modelCache = new Map<string, { at: number; list: string[] }>();
   constructor(private chain: Provider[], private retries = 3, private cooldownMs = 15 * 60_000) {}
 
-  private usable(): Provider[] {
+  private usable(prefer = this.preferred): Provider[] {
     const avail = this.chain.filter((p) => p.available());
     const fresh = avail.filter((p) => (this.cooldown.get(p.name) ?? 0) < Date.now());
-    return fresh.length ? fresh : avail;
+    const list = fresh.length ? fresh : avail;
+    const i = prefer ? list.findIndex((p) => p.name === prefer.provider) : -1;
+    return i > 0 ? [list[i], ...list.slice(0, i), ...list.slice(i + 1)] : list;
+  }
+  /** model yang dipakai provider p untuk pilihan ini */
+  modelFor(p: Provider, prefer = this.preferred) {
+    return prefer?.provider === p.name && prefer.model ? prefer.model : p.model;
+  }
+  setPreferred(pick?: ModelPick) {
+    if (pick && !this.chain.some((p) => p.name === pick.provider)) throw new Error(`provider tidak dikenal: ${pick.provider}`);
+    this.preferred = pick;
+  }
+  /** daftar model per provider yang login (cache 10 menit) */
+  async models() {
+    const out: { provider: string; available: boolean; models: string[]; error?: string }[] = [];
+    for (const p of this.chain) {
+      if (!p.available()) { out.push({ provider: p.name, available: false, models: [] }); continue; }
+      const c = this.modelCache.get(p.name);
+      let models = c && Date.now() - c.at < 600_000 ? c.list : undefined;
+      let error: string | undefined;
+      if (!models) {
+        try { models = (await p.listModels?.()) ?? []; this.modelCache.set(p.name, { at: Date.now(), list: models }); }
+        catch (e: any) { error = e?.message ?? String(e); models = []; }
+      }
+      const cur = this.modelFor(p);
+      out.push({ provider: p.name, available: true, models: models.includes(cur) ? models : [cur, ...models], error });
+    }
+    return out;
   }
   get active(): Provider | undefined {
     return this.usable()[0];
   }
   get model() {
-    return this.active?.model ?? "-";
+    const a = this.active;
+    return a ? this.modelFor(a) : "-";
   }
   available() {
     return this.chain.some((p) => p.available());
   }
   status() {
     const a = this.active;
-    return this.chain.map((p) => ({ name: p.name, model: p.model, available: p.available(), active: p === a, cooldownUntil: this.cooldown.get(p.name) ?? 0 }));
+    return this.chain.map((p) => ({ name: p.name, model: this.modelFor(p), available: p.available(), active: p === a, cooldownUntil: this.cooldown.get(p.name) ?? 0 }));
   }
 
-  async chat(req: ChatRequest): Promise<ChatResponse & { provider: string; model: string }> {
-    const list = this.usable();
+  async chat(req: ChatRequest, prefer: ModelPick | undefined = this.preferred): Promise<ChatResponse & { provider: string; model: string }> {
+    const list = this.usable(prefer);
     if (!list.length) throw new ProviderError("Tidak ada provider yang login. Jalankan: pralite login chatgpt | opencode-go | claude", "auth");
     let lastErr: unknown;
     for (const p of list) {
       const retries = p.handlesRetries ? 0 : this.retries;
       for (let attempt = 0; attempt <= retries; attempt++) {
         try {
-          const r = await p.chat(req);
-          return { ...r, provider: p.name, model: p.model };
+          const model = this.modelFor(p, prefer);
+          const r = await p.chat(model === p.model ? req : { ...req, model });
+          return { ...r, provider: p.name, model };
         } catch (e: any) {
           if (e?.name === "AbortError" || req.signal?.aborted) throw e;
           lastErr = e;
