@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 function ws(over: any = {}): Config {
-  const d = mkdtempSync(join(tmpdir(), "harness-test-"));
+  const d = mkdtempSync(join(tmpdir(), "pralite-test-"));
   dirs.push(d);
   return loadConfig(d, {
     authFile: join(d, "auth.json"),

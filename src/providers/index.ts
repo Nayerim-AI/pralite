@@ -37,7 +37,7 @@ export class FailoverProvider implements Provider {
 
   async chat(req: ChatRequest): Promise<ChatResponse & { provider: string; model: string }> {
     const list = this.usable();
-    if (!list.length) throw new ProviderError("Tidak ada provider yang login. Jalankan: harness login chatgpt  atau  harness login opencode-go", "auth");
+    if (!list.length) throw new ProviderError("Tidak ada provider yang login. Jalankan: pralite login chatgpt  atau  pralite login opencode-go", "auth");
     let lastErr: unknown;
     for (const p of list) {
       for (let attempt = 0; attempt <= this.retries; attempt++) {

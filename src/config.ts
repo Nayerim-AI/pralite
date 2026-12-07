@@ -6,8 +6,8 @@ export type ProviderName = "chatgpt" | "opencode-go" | "mock";
 
 export interface Config {
   workspace: string;
-  dataDir: string; // <workspace>/.harness
-  authFile: string; // ~/.harness/auth.json (global, di luar repo)
+  dataDir: string; // <workspace>/.pralite
+  authFile: string; // ~/.pralite/auth.json (global, di luar repo)
   port: number;
   provider: {
     /** urutan provider; yang pertama yang punya kredensial dipakai, sisanya failover */
@@ -70,12 +70,12 @@ function deepMerge<T>(base: T, over: any): T {
 
 export function loadConfig(workspace = process.cwd(), overrides: Partial<Config> = {}): Config {
   const ws = resolve(workspace);
-  const file = join(ws, "harness.config.json");
+  const file = join(ws, "pralite.config.json");
   const fromFile = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
   const merged = deepMerge(deepMerge(DEFAULTS, fromFile), overrides) as Config;
   merged.workspace = ws;
-  merged.dataDir = overrides.dataDir ?? join(ws, ".harness");
-  merged.authFile = overrides.authFile ?? process.env.HARNESS_AUTH_FILE ?? join(homedir(), ".harness", "auth.json");
+  merged.dataDir = overrides.dataDir ?? join(ws, ".pralite");
+  merged.authFile = overrides.authFile ?? process.env.PRALITE_AUTH_FILE ?? join(homedir(), ".pralite", "auth.json");
   mkdirSync(merged.dataDir, { recursive: true });
   return merged;
 }

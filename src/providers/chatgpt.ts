@@ -18,7 +18,7 @@ const TOKEN = `${ISSUER}/api/accounts/oauth/token`;
 const RESOURCE = "https://api.openai.com/v1";
 const API = "https://api.openai.com/v1";
 const SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
-const APP_NAME = "Lite Harness";
+const APP_NAME = "Pralite";
 
 const b64url = (buf: ArrayBuffer | Uint8Array) =>
   Buffer.from(buf instanceof Uint8Array ? buf : new Uint8Array(buf)).toString("base64url");
@@ -184,7 +184,7 @@ export class ChatgptProvider implements Provider {
   /** Refresh diserialisasi: refresh token berotasi. */
   private async token(): Promise<string> {
     const a = this.store.read().chatgpt;
-    if (!a) throw new ProviderError("ChatGPT belum login (harness login chatgpt)", "auth", this.name);
+    if (!a) throw new ProviderError("ChatGPT belum login (pralite login chatgpt)", "auth", this.name);
     if (a.expiresAt - 60_000 > Date.now()) return a.access;
     this.refreshing ??= (async () => {
       try {
@@ -194,7 +194,7 @@ export class ChatgptProvider implements Provider {
           body: new URLSearchParams({ grant_type: "refresh_token", client_id: a.clientId, refresh_token: a.refresh, resource: RESOURCE }),
         });
         const t = await r.json();
-        if (!r.ok) throw new ProviderError(`refresh token gagal: ${t.error ?? r.status} — jalankan ulang harness login chatgpt`, "auth", this.name);
+        if (!r.ok) throw new ProviderError(`refresh token gagal: ${t.error ?? r.status} — jalankan ulang pralite login chatgpt`, "auth", this.name);
         this.store.update((d) => {
           d.chatgpt = { ...a, access: t.access_token, refresh: t.refresh_token ?? a.refresh, idToken: t.id_token ?? a.idToken, expiresAt: Date.now() + (t.expires_in ?? 3600) * 1000, scope: t.scope ?? a.scope };
         });

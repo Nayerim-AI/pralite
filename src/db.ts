@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS followups (
 
 export type DB = Database;
 
-export function openDb(dataDir: string, file = "harness.db"): DB {
+export function openDb(dataDir: string, file = "pralite.db"): DB {
   const db = new Database(file === ":memory:" ? ":memory:" : join(dataDir, file), { create: true });
   db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;");
   db.exec(SCHEMA);

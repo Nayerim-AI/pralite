@@ -35,7 +35,7 @@ function inWorkspace(ctx: ToolCtx, p: string) {
   const full = resolve(ctx.cfg.workspace, p);
   const rel = relative(ctx.cfg.workspace, full);
   if (rel.startsWith("..") || resolve(rel) === rel) throw new Error(`path di luar workspace: ${p}`);
-  if (/^\.harness([\\/]|$)/.test(rel)) throw new Error("folder .harness dikelola harness, gunakan tool memory_*");
+  if (/^\.pralite([\\/]|$)/.test(rel)) throw new Error("folder .pralite dikelola harness, gunakan tool memory_*");
   return full;
 }
 
@@ -201,7 +201,7 @@ const fsTools: Tool[] = [
       const p = inWorkspace(ctx, a.path || ".");
       if (!existsSync(p)) return "tidak ada";
       return readdirSync(p)
-        .filter((n) => n !== ".harness" && n !== "node_modules" && n !== ".git")
+        .filter((n) => n !== ".pralite" && n !== "node_modules" && n !== ".git")
         .map((n) => (statSync(resolve(p, n)).isDirectory() ? n + "/" : n))
         .join("\n");
     },

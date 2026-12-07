@@ -1,4 +1,4 @@
-// Lite Harness dashboard — vanilla JS, data dari /api/state + live SSE /api/events
+// Pralite dashboard — vanilla JS, data dari /api/state + live SSE /api/events
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const fmt = new Intl.NumberFormat("id-ID");

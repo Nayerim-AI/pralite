@@ -53,7 +53,7 @@ export class Beads {
   private lastMtime = 0;
   onChange?: (reason: "local" | "external") => void;
 
-  constructor(workspace: string, private prefix = "hx", private actor = "harness") {
+  constructor(workspace: string, private prefix = "hx", private actor = "pralite") {
     this.dir = join(workspace, ".beads");
     this.file = join(this.dir, "issues.jsonl");
     mkdirSync(this.dir, { recursive: true });

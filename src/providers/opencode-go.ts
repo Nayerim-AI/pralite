@@ -2,12 +2,12 @@
  * OpenCode Go — endpoint OpenAI Chat Completions.
  * Base: https://opencode.ai/inference/go/openai/v1  (daftar model: https://opencode.ai/inference/go/v1/models)
  * Aturan Go: kirim User-Agent sendiri + header `x-opencode-session` yang stabil per percakapan.
- * Kunci: env OPENCODE_API_KEY atau `harness login opencode-go`.
+ * Kunci: env OPENCODE_API_KEY atau `pralite login opencode-go`.
  */
 import type { AuthStore } from "./auth-store.ts";
 import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Msg, type Provider } from "./types.ts";
 
-export const USER_AGENT = "lite-harness/0.1";
+export const USER_AGENT = "pralite/0.1";
 
 export class OpencodeGoProvider implements Provider {
   readonly name = "opencode-go";

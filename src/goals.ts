@@ -74,7 +74,7 @@ export class Goals {
   resume(id: string) {
     const g = this.get(id);
     if (!g) throw new Error(`goal ${id} tidak ada`);
-    if (g.status === "budget_exhausted") throw new Error("budget habis — naikkan budget dulu (harness goal budget <id> <token>)");
+    if (g.status === "budget_exhausted") throw new Error("budget habis — naikkan budget dulu (pralite goal budget <id> <token>)");
     this.h.db.query("UPDATE goals SET evaluations=0 WHERE id=? AND status IN ('needs_review','failed')").run(id);
     this.setStatus(id, "active");
     return this.start(id);
@@ -273,7 +273,7 @@ export class Goals {
     const b = contextBudget(h.cfg);
     const agentsMd = join(h.cfg.workspace, "AGENTS.md");
     const base = [
-      `Kamu agen otonom di Lite Harness. Mode: ${kind}. Workspace: ${h.cfg.workspace} (${process.platform}). Waktu: ${now()}.`,
+      `Kamu agen otonom di Pralite. Mode: ${kind}. Workspace: ${h.cfg.workspace} (${process.platform}). Waktu: ${now()}.`,
       "Aturan:",
       "- Fokus pada satu bead. Catat progres penting dengan bead_update(note).",
       "- Tutup bead hanya setelah hasilnya terverifikasi (jalankan/baca ulang).",

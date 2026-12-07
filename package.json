@@ -1,16 +1,16 @@
 {
-  "name": "lite-harness",
+  "name": "pralite",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "bin": {
-    "harness": "src/cli.ts"
+    "pralite": "src/cli.ts"
   },
   "scripts": {
     "serve": "bun run src/cli.ts serve",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "build": "bun build src/cli.ts --compile --outfile dist/harness",
+    "build": "bun build src/cli.ts --compile --outfile dist/pralite",
     "demo": "bun run scripts/demo.ts"
   },
   "devDependencies": {

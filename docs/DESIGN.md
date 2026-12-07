@@ -1,4 +1,4 @@
-# Harness Ringan — Catatan Referensi & Rancangan
+# Pralite — Catatan Referensi & Rancangan
 
 Status: MVP terimplementasi (lihat README.md). Dokumen ini = catatan desain.
 Tanggal: 2026-12-07

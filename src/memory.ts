@@ -1,7 +1,7 @@
 /**
  * Memori agen + alokasi context window.
  *
- * 1. Memori persisten berbatas (gaya Hermes): dua file di .harness/memory
+ * 1. Memori persisten berbatas (gaya Hermes): dua file di .pralite/memory
  *    - MEMORY.md : catatan agen (fakta proyek, konvensi, pelajaran) — batas memoryChars
  *    - USER.md   : profil & preferensi user                          — batas userChars
  *    Entri dipisah "§". Kalau penuh, tool menolak dan meminta agen merangkum/menghapus

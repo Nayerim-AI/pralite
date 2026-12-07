@@ -48,7 +48,7 @@ class DemoProvider implements Provider {
   }
 }
 
-const dir = mkdtempSync(join(tmpdir(), "harness-demo-"));
+const dir = mkdtempSync(join(tmpdir(), "pralite-demo-"));
 const cfg = loadConfig(dir, { provider: { order: ["mock"] } as any, port: 18799 });
 const h = new Harness(cfg, { providers: { mock: new DemoProvider() } });
 h.memory.add("user", "User lebih suka jawaban singkat dalam bahasa Indonesia");

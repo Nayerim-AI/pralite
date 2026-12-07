@@ -1,4 +1,4 @@
-/** Penyimpanan kredensial global: ~/.harness/auth.json (izin 0600, di luar repo). */
+/** Penyimpanan kredensial global: ~/.pralite/auth.json (izin 0600, di luar repo). */
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 

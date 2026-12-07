@@ -9,23 +9,23 @@ import { Harness } from "./harness.ts";
 import { AuthStore } from "./providers/auth-store.ts";
 import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chatgpt.ts";
 
-const HELP = `lite-harness — agent harness ringan
+const HELP = `pralite — agent harness ringan
 
-  harness serve [--port 18790]              gateway + dashboard + watcher + scheduler
-  harness login chatgpt                     Sign in with ChatGPT (pakai ChatGPT plan)
-  harness login opencode-go [--key K]       simpan API key OpenCode Go (atau env OPENCODE_API_KEY)
+  pralite serve [--port 18790]              gateway + dashboard + watcher + scheduler
+  pralite login chatgpt                     Sign in with ChatGPT (pakai ChatGPT plan)
+  pralite login opencode-go [--key K]       simpan API key OpenCode Go (atau env OPENCODE_API_KEY)
            [--from-opencode]                ambil key dari ~/.local/share/opencode/auth.json
-  harness logout chatgpt
-  harness providers                         status provider & model
+  pralite logout chatgpt
+  pralite providers                         status provider & model
 
-  harness goal add "<judul>" [--criteria ".."] [--check "<cmd>"] [--budget N] [--run]
-  harness goal run <id>                     jalankan goal di foreground (tanpa server)
-  harness goal list | pause <id> | resume <id> | budget <id> <token>
+  pralite goal add "<judul>" [--criteria ".."] [--check "<cmd>"] [--budget N] [--run]
+  pralite goal run <id>                     jalankan goal di foreground (tanpa server)
+  pralite goal list | pause <id> | resume <id> | budget <id> <token>
 
-  harness bead list [--status s] | ready | show <id>
-  harness followup add "<catatan>" --in 30m [--goal <id>] [--bead <id>]
-  harness memory [add <memory|user> "<teks>"]
-  harness status
+  pralite bead list [--status s] | ready | show <id>
+  pralite followup add "<catatan>" --in 30m [--goal <id>] [--bead <id>]
+  pralite memory [add <memory|user> "<teks>"]
+  pralite status
 
 Opsi global: --workspace <dir> (default: folder sekarang)`;
 
@@ -89,7 +89,7 @@ async function main() {
   if (cmd === "serve") {
     h.start();
     const s = serve(h, o.port ? Number(o.port) : cfg.port);
-    console.log(`lite-harness jalan → http://${s.hostname}:${s.port}  (workspace ${cfg.workspace})`);
+    console.log(`pralite jalan → http://${s.hostname}:${s.port}  (workspace ${cfg.workspace})`);
     console.log(`provider: ${h.provider.status().map((p) => `${p.name}${p.available ? "✓" : "✗"}`).join(" ")}`);
     const bye = () => { h.stop(); s.stop(); process.exit(0); };
     process.on("SIGINT", bye);
@@ -100,11 +100,11 @@ async function main() {
   if (cmd === "goal") {
     if (sub === "add") {
       const title = rest.join(" ");
-      if (!title) throw new Error('judul wajib: harness goal add "..."');
+      if (!title) throw new Error('judul wajib: pralite goal add "..."');
       const g = h.goals.create({ title, criteria: o.criteria, check_cmd: o.check, budget_tokens: o.budget ? Number(o.budget) : undefined });
       console.log(`✓ goal ${g.id} (epic ${g.epic_id}) dibuat.`);
       if (o.run) return runForeground(h, g.id);
-      return console.log("Server (harness serve) akan mengambilnya otomatis, atau: harness goal run", g.id);
+      return console.log("Server (pralite serve) akan mengambilnya otomatis, atau: pralite goal run", g.id);
     }
     if (sub === "run") return runForeground(h, rest[0]);
     if (sub === "pause") return (h.goals.pause(rest[0]), console.log("paused"));
