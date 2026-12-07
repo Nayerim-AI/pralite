@@ -90,6 +90,8 @@ button.mini { padding: 3px 8px; font-size: 12px; }
 .goal-t { font-weight: 600; }
 .goal .meta { display: grid; grid-template-columns: 90px 1fr auto; gap: 6px 10px; align-items: center; margin-top: 8px; font-size: 12px; }
 .goal .err { color: var(--critical); font-size: 12px; margin-top: 6px; }
+.goal .wait { font-size: 12px; margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--warning) 12%, transparent); line-height: 1.5; }
+.goal .wait button { margin-left: 6px; }
 .goal .res { font-size: 12px; margin-top: 6px; color: var(--text-secondary); }
 .goal .actions { display: flex; gap: 6px; }
 

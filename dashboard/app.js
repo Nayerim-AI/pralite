@@ -59,6 +59,13 @@ function render() {
   renderMemory();
 }
 
+/** Kenapa goal menunggu + kapan lanjut (sebelumnya tidak terlihat di dashboard) */
+function waitInfo(g) {
+  const fu = S.followups.filter((f) => f.status === "pending" && f.goal_id === g.id).sort((a, b) => a.due_at - b.due_at)[0];
+  if (!fu) return `<div class="wait">⏳ Tidak ada bead yang bisa dikerjakan. Cek kanban: pindahkan kartu Blocked ke Open untuk melanjutkan.</div>`;
+  return `<div class="wait">⏳ Lanjut otomatis <b>${new Date(fu.due_at).toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" })}</b>: ${esc(fu.note.slice(0, 220))}${fu.note.length > 220 ? "…" : ""} <button class="ghost mini" data-fu-now="${fu.id}">Jalankan sekarang</button></div>`;
+}
+
 function renderGoals() {
   const opts = `<option value="">Semua goal</option>` + S.goals.map((g) => `<option value="${g.epic_id}" ${g.epic_id === goalFilter ? "selected" : ""}>${esc(g.title)}</option>`).join("");
   $("#goalFilter").innerHTML = opts;
@@ -75,6 +82,7 @@ function renderGoals() {
           <span class="muted">Progres</span>${bar(p.closed, p.total)}<span class="num">${p.closed}/${p.total} bead${p.blocked ? ` · ${p.blocked} blocked` : ""}</span>
           <span class="muted">Budget</span>${bar(g.used_tokens, g.budget_tokens, g.used_tokens / g.budget_tokens > 0.8)}<span class="num">${fmt.format(g.used_tokens)} / ${fmt.format(g.budget_tokens)}</span>
         </div>
+        ${g.status === "waiting" ? waitInfo(g) : ""}
         ${g.last_error ? `<div class="err">⚠ ${esc(g.last_error)}</div>` : ""}
         ${g.result ? `<div class="res">✓ ${esc(g.result)}</div>` : ""}
       </div>`;
@@ -118,7 +126,7 @@ function renderFollowups() {
   $("#followups").innerHTML =
     S.followups
       .slice(0, 20)
-      .map((f) => `<li><div><div>${esc(f.note)}</div><div class="muted small">${f.id} · ${new Date(f.due_at).toLocaleString("id-ID")}${f.bead_id ? ` · bead ${f.bead_id}` : ""} · oleh ${f.created_by}</div></div><div class="row">${st(f.status)}${f.status === "pending" ? `<button class="ghost mini" data-fu="${f.id}">Batal</button>` : ""}</div></li>`)
+      .map((f) => `<li><div><div>${esc(f.note)}</div><div class="muted small">${f.id} · ${new Date(f.due_at).toLocaleString("id-ID")}${f.bead_id ? ` · bead ${f.bead_id}` : ""} · oleh ${f.created_by}</div></div><div class="row">${st(f.status)}${f.status === "pending" ? `<button class="ghost mini" data-fu-now="${f.id}">Sekarang</button><button class="ghost mini" data-fu="${f.id}">Batal</button>` : ""}</div></li>`)
       .join("") || `<li class="muted">Belum ada follow-up.</li>`;
 }
 
@@ -197,6 +205,13 @@ $("#fuForm").onsubmit = async (ev) => {
   ev.preventDefault();
   try { await api("/api/followups", Object.fromEntries(new FormData(ev.target))); ev.target.note.value = ""; } catch (e) { alertBox(e); }
 };
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-fu-now]");
+  if (!b) return;
+  b.disabled = true;
+  try { await api(`/api/followups/${b.dataset.fuNow}/fire`); } catch (e) { alertBox(e); }
+  soon();
+});
 $("#followups").onclick = async (ev) => { const b = ev.target.closest("button[data-fu]"); if (b) await api(`/api/followups/${b.dataset.fu}/cancel`); soon(); };
 $("#memForm").onsubmit = async (ev) => {
   ev.preventDefault();

@@ -336,3 +336,66 @@ describe("provider claude", () => {
     expect(validateArgs(s, { id: "a", st: "closed" })).toMatch(/salah satu/);
   });
 });
+
+describe("gateway keamanan", () => {
+  test("bind non-loopback wajib token; CSRF & host dicek", async () => {
+    const { serve } = await import("../src/gateway.ts");
+    const h = new Harness(ws());
+    hs.push(h);
+    const s = serve(h, 0, "0.0.0.0");
+    try {
+      expect(s.token).toBeTruthy();
+      const base = `http://127.0.0.1:${s.port}`;
+      expect((await fetch(`${base}/api/state`)).status).toBe(401);
+      const auth = { authorization: `Bearer ${s.token}` };
+      expect((await fetch(`${base}/api/state`, { headers: auth })).status).toBe(200);
+      // login via ?token= → cookie
+      const r = await fetch(`${base}/?token=${s.token}`, { redirect: "manual" });
+      expect(r.status).toBe(302);
+      expect(r.headers.get("set-cookie")).toContain("HttpOnly");
+      // form lintas situs (text/plain, tanpa preflight) ditolak
+      const csrf = await fetch(`${base}/api/goals`, { method: "POST", headers: { ...auth, "content-type": "text/plain" }, body: '{"title":"x"}' });
+      expect(csrf.status).toBe(403);
+      const evil = await fetch(`${base}/api/goals`, { method: "POST", headers: { ...auth, "content-type": "application/json", origin: "http://evil.example" }, body: '{"title":"x"}' });
+      expect(evil.status).toBe(403);
+      expect(h.goals.list().length).toBe(0);
+    } finally {
+      s.stop(true);
+    }
+  });
+
+  test("loopback tanpa token menolak Host asing (DNS rebinding)", async () => {
+    const { serve } = await import("../src/gateway.ts");
+    const h = new Harness(ws());
+    hs.push(h);
+    const s = serve(h, 0, "127.0.0.1");
+    try {
+      expect(s.token).toBeUndefined();
+      expect((await fetch(`http://127.0.0.1:${s.port}/api/state`)).status).toBe(200);
+      expect((await fetch(`http://127.0.0.1:${s.port}/api/state`, { headers: { host: "evil.example" } })).status).toBe(403);
+    } finally {
+      s.stop(true);
+    }
+  });
+});
+
+describe("discord", () => {
+  test("perintah: izin user, goal, status, follow-up sekarang", async () => {
+    const { Discord } = await import("../src/integrations/discord.ts");
+    const h = new Harness(ws({ discord: { allowUsers: ["42"], notify: true, channelId: "c1" } }), { providers: { mock: new Mock() } as any });
+    hs.push(h);
+    const d = new Discord(h, "x");
+    expect(await d.handle("status", "99")).toContain("Belum diizinkan");
+    const g = h.goals.create({ title: "Riset A", criteria: "ada laporan" });
+    h.goals.setStatus(g.id, "waiting");
+    const f = h.followups.schedule({ dueAt: Date.now() + 864e5, note: "cek lagi besok", goalId: g.id });
+    const st = await d.handle("status", "42");
+    expect(st).toContain(g.id);
+    expect(st).toContain(f.id);
+    expect(d.format({ ts: "", type: "goal.status", goal_id: g.id, data: { status: "waiting" } })).toContain(`!fu now ${f.id}`);
+    expect(d.format({ ts: "", type: "llm.response", data: {} })).toBeUndefined();
+    expect(await d.handle(`fu now ${f.id}`, "42")).toContain("dijalankan");
+    expect(h.followups.get(f.id)!.status).toBe("fired");
+    h.goals.pause(g.id);
+  });
+});
