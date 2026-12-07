@@ -155,8 +155,18 @@ export async function listChatgptModels(access: string): Promise<string[]> {
     try { msg = JSON.parse(t).error?.message ?? t; } catch {}
     throw new Error(`HTTP ${r.status}${msg ? `: ${msg.slice(0, 160)}` : ""}`);
   }
-  const j = await r.json();
-  return (j.data ?? []).filter((m: any) => !m.visibility || m.visibility === "list").map((m: any) => m.slug ?? m.id);
+  const j: any = await r.json();
+  return parseChatgptModels(j);
+}
+
+/** Bentuk respons bisa `{data:[...]}` atau `{models:[...]}`, entri berupa string atau objek. */
+export function parseChatgptModels(j: any): string[] {
+  const raw: any[] = Array.isArray(j) ? j : (j?.data ?? j?.models ?? []);
+  const id = (m: any) => (typeof m === "string" ? m : (m?.slug ?? m?.id ?? m?.name));
+  const listed = raw.filter((m) => typeof m === "string" || !m?.visibility || m.visibility === "list");
+  const ids = [...new Set((listed.length ? listed : raw).map(id).filter((x): x is string => typeof x === "string" && !!x))];
+  if (!ids.length) throw new Error(`respons /models tanpa model (kunci: ${Object.keys(j ?? {}).join(", ") || "-"}, ${raw.length} entri)`);
+  return ids;
 }
 
 export async function logoutChatgpt(store: AuthStore) {
