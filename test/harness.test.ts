@@ -484,3 +484,26 @@ test("parse daftar model ChatGPT dari berbagai bentuk respons", async () => {
   expect(parseChatgptModels({ data: ["m1", "m2"] })).toEqual(["m1", "m2"]);
   expect(() => parseChatgptModels({ object: "list", data: [] })).toThrow(/kunci: object, data/);
 });
+
+test("hasil goal: draf dari laporan terakhir, file output, dan hasil akhir", async () => {
+  const { goalHasil, readWorkspaceFile } = await import("../src/notebook.ts");
+  const { writeFileSync, mkdirSync } = await import("node:fs");
+  const h = new Harness(ws(), { providers: { mock: new Mock() } as any });
+  hs.push(h);
+  const g = h.goals.create({ title: "riset", status: "paused" });
+  h.db.query("INSERT INTO runs (id,goal_id,bead_id,kind,status,started_at,heartbeat_at,progress_at) VALUES ('r1',?,'hx-1','work','done','t',0,0)").run(g.id);
+  const add = (m: any) => h.db.query("INSERT INTO messages (run_id,role,body,created_at) VALUES ('r1',?,?,'t')").run(m.role, JSON.stringify(m));
+  writeFileSync(join(h.cfg.workspace, "catatan.md"), "isi");
+  add({ role: "assistant", content: "pendek", toolCalls: [{ id: "1", name: "write_file", args: JSON.stringify({ path: "catatan.md", content: "isi" }) }] });
+  add({ role: "assistant", content: "Laporan: " + "x".repeat(200) });
+  let r = goalHasil(h, g.id);
+  expect(r.final).toBeNull();
+  expect(r.draft!.text.startsWith("Laporan")).toBe(true);
+  expect(r.files).toEqual([{ path: "catatan.md", bead_id: "hx-1" }]);
+  mkdirSync(join(h.cfg.workspace, "hasil"), { recursive: true });
+  writeFileSync(join(h.cfg.workspace, "hasil", `${g.id}.md`), "# Jawaban");
+  r = goalHasil(h, g.id);
+  expect(r.final!.content).toBe("# Jawaban");
+  expect(readWorkspaceFile(h, "catatan.md").content).toBe("isi");
+  expect(() => readWorkspaceFile(h, "../luar.txt")).toThrow();
+});

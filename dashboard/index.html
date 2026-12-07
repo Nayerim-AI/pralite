@@ -14,6 +14,7 @@
     <label class="sr" for="globalModel">model default</label>
     <select id="globalModel" title="model default semua goal"></select>
     <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+    <button id="panelToggle" aria-pressed="false" title="panel detail: file, memori, runs, log  (\)">panel</button>
     <span id="conn" class="conn" title="koneksi live">● live</span>
   </header>
 
@@ -28,8 +29,9 @@
       <ul id="fus" class="fus"></ul>
       <div class="keys muted">
         <div><kbd>j</kbd><kbd>k</kbd> pindah sesi</div>
+        <div><kbd>h</kbd> hasil · <kbd>p</kbd> proses</div>
         <div><kbd>/</kbd> instruksi</div>
-        <div><kbd>1</kbd>–<kbd>4</kbd> tab kanan</div>
+        <div><kbd>\</kbd> panel detail</div>
         <div><kbd>ctrl</kbd>+<kbd>k</kbd> cari</div>
       </div>
     </nav>
@@ -101,6 +103,11 @@
         <button type="submit" class="primary" value="ok">mulai</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="prevDlg">
+    <div class="dlg-h"><strong id="prevTitle">file</strong><span class="right"><button id="prevDownload">unduh</button> <button id="prevClose">tutup</button></span></div>
+    <div id="prevBody" class="transcript"></div>
   </dialog>
 
   <dialog id="runDlg">

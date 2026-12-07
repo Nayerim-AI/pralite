@@ -14,7 +14,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { BeadStatus } from "./beads.ts";
 import { parseWhen } from "./followups.ts";
 import type { Harness } from "./harness.ts";
-import { beadSteps, changedFiles, fileDiff } from "./notebook.ts";
+import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
 import { parsePick } from "./providers/index.ts";
 
 const DASH = join(import.meta.dir, "..", "dashboard");
@@ -131,6 +131,8 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       return json(h.goals.insertStep(id, text, body.after || undefined), 201);
     }
     if ((r = p.match(/^\/api\/beads\/([\w.-]+)\/steps$/))) return json(beadSteps(h, r[1]));
+    if ((r = p.match(/^\/api\/goals\/([\w-]+)\/hasil$/))) return json(goalHasil(h, r[1]));
+    if (p === "/api/file") return json(readWorkspaceFile(h, url.searchParams.get("path") ?? ""));
     if (p === "/api/files") return json(changedFiles(h));
     if (p === "/api/files/diff") return json({ diff: fileDiff(h, url.searchParams.get("path") ?? "") });
     if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(pause|resume|budget)$/)) && m === "POST") {
