@@ -44,8 +44,27 @@ async function refresh() {
 let pend;
 const soon = (ms = 250) => { clearTimeout(pend); pend = setTimeout(refresh, ms); };
 
-async function loadModels() {
-  try { models = await get("/api/models"); } catch {}
+async function loadModels(refresh = false) {
+  const btn = $("#modelRefresh");
+  btn.disabled = true;
+  btn.title = "mengambil daftar model…";
+  try {
+    const r = await fetch(`/api/models${refresh ? "?refresh=1" : ""}`);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !Array.isArray(j.providers)) throw new Error(j.error || `HTTP ${r.status}`);
+    models = j;
+    const errs = j.providers.filter((p) => p.error).map((p) => `${p.provider}: ${p.error}`);
+    const none = !j.providers.some((p) => p.available);
+    btn.title = none ? "belum ada provider yang login" : errs.length ? `gagal ambil sebagian model —\n${errs.join("\n")}` : "muat ulang daftar model";
+    btn.classList.toggle("bad", none || errs.length > 0);
+    if (errs.length) toast(new Error(`daftar model: ${errs.join(" · ")}`));
+  } catch (e) {
+    btn.title = `gagal: ${e.message}`;
+    btn.classList.add("bad");
+    toast(new Error(`daftar model: ${e.message}`));
+  } finally {
+    btn.disabled = false;
+  }
   renderModelSelects();
 }
 
@@ -200,8 +219,11 @@ function renderNotebook() {
 function modelOptions(firstLabel, current) {
   let h = `<option value="">${firstLabel}</option>`;
   for (const p of models.providers) {
-    if (!p.available) continue;
-    h += `<optgroup label="${esc(p.provider)}">${p.models.map((m) => `<option value="${esc(p.provider + "/" + m)}">${esc(m)}</option>`).join("")}</optgroup>`;
+    if (!p.available) {
+      h += `<optgroup label="${esc(p.provider)} · belum login"><option disabled>pralite login ${esc(p.provider)}</option></optgroup>`;
+      continue;
+    }
+    h += `<optgroup label="${esc(p.provider)}${p.error ? " · daftar gagal dimuat" : ""}">${p.models.map((m) => `<option value="${esc(p.provider + "/" + m)}">${esc(m)}</option>`).join("")}${p.error ? `<option disabled>⚠ ${esc(p.error.slice(0, 80))}</option>` : ""}</optgroup>`;
   }
   if (current && !models.providers.some((p) => p.models.some((m) => `${p.provider}/${m}` === current))) h += `<option value="${esc(current)}">${esc(current)}</option>`;
   return h;
@@ -340,6 +362,7 @@ document.addEventListener("click", async (ev) => {
     if (d.file) return showDiff(d.file);
     if (d.memRm) { await api("/api/memory", { op: "remove", target: d.memRm, old: d.text }); return soon(0); }
     if (d.tab) return setTab(d.tab);
+    if (t.id === "modelRefresh") return loadModels(true);
     if (d.run) return openRun(d.run);
     if (t.hasAttribute("data-new") || t.id === "newSession") return openNew();
   } catch (e) { toast(e); }

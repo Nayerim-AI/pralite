@@ -148,8 +148,13 @@ export async function loginChatgpt(store: AuthStore, log: (s: string) => void = 
 }
 
 export async function listChatgptModels(access: string): Promise<string[]> {
-  const r = await fetch(`${API}/models`, { headers: { Authorization: `Bearer ${access}` } });
-  if (!r.ok) throw new Error(`list models ${r.status}`);
+  const r = await fetch(`${API}/models`, { headers: { Authorization: `Bearer ${access}` }, signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) {
+    const t = await r.text().catch(() => "");
+    let msg = t;
+    try { msg = JSON.parse(t).error?.message ?? t; } catch {}
+    throw new Error(`HTTP ${r.status}${msg ? `: ${msg.slice(0, 160)}` : ""}`);
+  }
   const j = await r.json();
   return (j.data ?? []).filter((m: any) => !m.visibility || m.visibility === "list").map((m: any) => m.slug ?? m.id);
 }
