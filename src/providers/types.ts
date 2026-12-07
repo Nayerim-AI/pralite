@@ -7,8 +7,14 @@ export interface ToolCall {
 
 export type Msg =
   | { role: "user"; content: string }
-  | { role: "assistant"; content: string; toolCalls?: ToolCall[] }
+  | { role: "assistant"; content: string; toolCalls?: ToolCall[]; raw?: RawContent }
   | { role: "tool"; toolCallId: string; name: string; content: string };
+
+/** Blok konten asli provider (mis. thinking block Claude) untuk diputar ulang tanpa diubah ke provider yang sama. */
+export interface RawContent {
+  provider: string;
+  content: unknown[];
+}
 
 export interface ToolDef {
   name: string;
@@ -29,11 +35,14 @@ export interface ChatResponse {
   text: string;
   toolCalls: ToolCall[];
   usage: { input: number; output: number };
+  raw?: RawContent;
 }
 
 export interface Provider {
   readonly name: string;
   readonly model: string;
+  /** provider sudah melakukan retry sendiri (failover tidak perlu retry lagi) */
+  readonly handlesRetries?: boolean;
   /** apakah kredensial tersedia */
   available(): boolean;
   chat(req: ChatRequest): Promise<ChatResponse>;

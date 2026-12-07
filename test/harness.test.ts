@@ -249,3 +249,90 @@ test("bead_update dengan field undefined tidak menghapus status/prioritas", () =
   b.update(x.id, { status: undefined, priority: undefined, note: "progres" });
   expect(b.get(x.id)).toMatchObject({ status: "open", priority: 1 });
 });
+
+describe("provider claude", () => {
+  test("konversi pesan: tool_result digabung, raw diputar ulang apa adanya", async () => {
+    const { ClaudeProvider } = await import("../src/providers/claude.ts");
+    const thinking = { type: "thinking", thinking: "", signature: "sig" };
+    const out = ClaudeProvider.toMessages([
+      { role: "user", content: "mulai" },
+      { role: "assistant", content: "", toolCalls: [{ id: "t1", name: "a", args: "{}" }, { id: "t2", name: "b", args: "{}" }], raw: { provider: "claude", content: [thinking, { type: "tool_use", id: "t1", name: "a", input: {} }, { type: "tool_use", id: "t2", name: "b", input: {} }] } },
+      { role: "tool", toolCallId: "t1", name: "a", content: "ok" },
+      { role: "tool", toolCallId: "t2", name: "b", content: "ERROR: gagal" },
+      { role: "user", content: "[harness] lanjut" },
+      { role: "assistant", content: "dari provider lain", toolCalls: [{ id: "x", name: "c", args: '{"p":1}' }] },
+    ]);
+    expect(out.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect((out[1].content as any[])[0]).toEqual(thinking);
+    const u = out[2].content as any[];
+    expect(u.map((b) => b.type)).toEqual(["tool_result", "tool_result", "text"]);
+    expect(u[1].is_error).toBe(true);
+    expect((out[3].content as any[])[1]).toEqual({ type: "tool_use", id: "x", name: "c", input: { p: 1 } });
+  });
+
+  test("echo setelah fallback: thinking/tool_use sebelum blok fallback dibuang", async () => {
+    const { echoContent } = await import("../src/providers/claude.ts");
+    const r = echoContent([
+      { type: "thinking", thinking: "", signature: "a" },
+      { type: "text", text: "sebagian" },
+      { type: "tool_use", id: "z", name: "x", input: {} },
+      { type: "fallback", from: { model: "m1" }, to: { model: "m2" } },
+      { type: "thinking", thinking: "", signature: "b" },
+      { type: "text", text: "lanjut" },
+    ]);
+    expect(r.map((b: any) => b.type)).toEqual(["text", "fallback", "thinking", "text"]);
+  });
+
+  test("request ke API: beta, thinking adaptif + drop_block, fallbacks, tool_use diparse", async () => {
+    const Anthropic = (await import("@anthropic-ai/sdk")).default;
+    const { ClaudeProvider } = await import("../src/providers/claude.ts");
+    const { AuthStore } = await import("../src/providers/auth-store.ts");
+    let sent: any;
+    let headers: Headers | undefined;
+    const sse = (evs: any[]) => evs.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+    const fakeFetch = async (_url: any, init: any) => {
+      sent = JSON.parse(init.body);
+      headers = new Headers(init.headers);
+      return new Response(
+        sse([
+          { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 5 } } },
+          { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+          { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig" } },
+          { type: "content_block_stop", index: 0 },
+          { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+          { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Cek dulu." } },
+          { type: "content_block_stop", index: 1 },
+          { type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "tu1", name: "list_dir", input: {} } },
+          { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: '{"path":"."}' } },
+          { type: "content_block_stop", index: 2 },
+          { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 7 } },
+          { type: "message_stop" },
+        ]),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    };
+    const client = new Anthropic({ apiKey: "test", fetch: fakeFetch as any, maxRetries: 0 });
+    const p = new ClaudeProvider(new AuthStore(join(ws().dataDir, "auth.json")), "claude-opus-5-5", "high", true, client);
+    const r = await p.chat({ system: "sys", messages: [{ role: "user", content: "hai" }], tools: [{ name: "list_dir", description: "d", parameters: { type: "object", properties: { path: { type: "string" } } } }], sessionId: "s" });
+    expect(sent.model).toBe("claude-opus-5-5");
+    expect(sent.thinking).toEqual({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
+    expect(sent.output_config).toEqual({ effort: "high" });
+    expect(sent.fallbacks).toBe("default");
+    expect(sent.tools[0]).toMatchObject({ name: "list_dir", eager_input_streaming: true });
+    expect(headers!.get("anthropic-beta")).toContain("thinking-binding-controls-2026-08-01");
+    expect(r.text).toBe("Cek dulu.");
+    expect(r.toolCalls).toEqual([{ id: "tu1", name: "list_dir", args: '{"path":"."}' }]);
+    expect(r.usage).toEqual({ input: 15, output: 7 });
+    expect((r.raw!.content as any[])[0]).toMatchObject({ type: "thinking", signature: "sig" });
+  });
+
+  test("validasi argumen tool", async () => {
+    const { validateArgs } = await import("../src/agent/tools.ts");
+    const s = { type: "object", properties: { id: { type: "string" }, n: { type: "number" }, st: { type: "string", enum: ["open"] } }, required: ["id"], additionalProperties: false };
+    expect(validateArgs(s, { id: "a" })).toBeNull();
+    expect(validateArgs(s, {})).toMatch(/wajib/);
+    expect(validateArgs(s, { id: 1 })).toMatch(/string/);
+    expect(validateArgs(s, { id: "a", x: 1 })).toMatch(/tidak dikenal/);
+    expect(validateArgs(s, { id: "a", st: "closed" })).toMatch(/salah satu/);
+  });
+});

@@ -1,6 +1,7 @@
 import type { Config, ProviderName } from "../config.ts";
 import { AuthStore } from "./auth-store.ts";
 import { ChatgptProvider } from "./chatgpt.ts";
+import { ClaudeProvider } from "./claude.ts";
 import { OpencodeGoProvider } from "./opencode-go.ts";
 import { ProviderError, type ChatRequest, type ChatResponse, type Provider } from "./types.ts";
 
@@ -37,17 +38,18 @@ export class FailoverProvider implements Provider {
 
   async chat(req: ChatRequest): Promise<ChatResponse & { provider: string; model: string }> {
     const list = this.usable();
-    if (!list.length) throw new ProviderError("Tidak ada provider yang login. Jalankan: pralite login chatgpt  atau  pralite login opencode-go", "auth");
+    if (!list.length) throw new ProviderError("Tidak ada provider yang login. Jalankan: pralite login chatgpt | opencode-go | claude", "auth");
     let lastErr: unknown;
     for (const p of list) {
-      for (let attempt = 0; attempt <= this.retries; attempt++) {
+      const retries = p.handlesRetries ? 0 : this.retries;
+      for (let attempt = 0; attempt <= retries; attempt++) {
         try {
           const r = await p.chat(req);
           return { ...r, provider: p.name, model: p.model };
         } catch (e: any) {
-          if (e?.name === "AbortError") throw e;
+          if (e?.name === "AbortError" || req.signal?.aborted) throw e;
           lastErr = e;
-          if (e instanceof ProviderError && e.kind === "transient" && attempt < this.retries) {
+          if (e instanceof ProviderError && e.kind === "transient" && attempt < retries) {
             await Bun.sleep(1000 * 2 ** attempt);
             continue;
           }
@@ -67,6 +69,7 @@ export function buildProvider(cfg: Config, extra: Partial<Record<ProviderName, P
   const make: Record<ProviderName, () => Provider | undefined> = {
     chatgpt: () => new ChatgptProvider(store, cfg.provider.chatgpt.model),
     "opencode-go": () => new OpencodeGoProvider(store, cfg.provider.opencodeGo.model, cfg.provider.opencodeGo.baseUrl),
+    claude: () => new ClaudeProvider(store, cfg.provider.claude.model, cfg.provider.claude.effort, cfg.provider.claude.fallbacks),
     mock: () => extra.mock,
   };
   const chain = cfg.provider.order.map((n) => extra[n] ?? make[n]?.()).filter((p): p is Provider => !!p);

@@ -9,9 +9,10 @@ goals, watcher, follow-up, `.beads` bawaan + kanban, memori agen berbatas, dan d
 bun install
 bun run demo                      # demo tanpa API key → http://127.0.0.1:18799
 
-# provider (urutan default: chatgpt → opencode-go, failover otomatis)
+# provider (urutan default: chatgpt → opencode-go → claude, failover otomatis)
 bun src/cli.ts login chatgpt      # Sign in with ChatGPT (pakai ChatGPT plan)
 bun src/cli.ts login opencode-go  # API key OpenCode Go (atau --from-opencode / env OPENCODE_API_KEY)
+bun src/cli.ts login claude       # OAuth Claude Console via `ant auth login` (atau --key / env ANTHROPIC_API_KEY)
 bun src/cli.ts providers
 
 # jalankan di workspace proyek yang mau dikerjakan agen
@@ -29,6 +30,8 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **.beads + Kanban** | `.beads/issues.jsonl` format ekspor `bd` (id `hx-abc`, anak `hx-abc.1`, dependency `blocks/parent-child/discovered-from/related`). Kanban drag-and-drop di dashboard. |
 | **Memori agen** | `MEMORY.md` (catatan agen) & `USER.md` (profil user) di `.pralite/memory`, berbatas karakter; agen harus merangkum kalau penuh. Context window dialokasikan: system 10% · memori 5% · brief 15% · history 70%; history diringkas otomatis dengan lineage. |
 | **Dashboard** | KPI, goals (progres & budget), aktivitas live (SSE), kanban, runs + transkrip, follow-up, memori & alokasi context. |
+
+**Catatan Claude:** login memakai OAuth Claude Console (CLI resmi `ant`), ditagih ke organisasi Console per token — bukan ke langganan claude.ai Pro/Max. Default model `claude-opus-5-5`, effort `high`, thinking adaptif, server-side fallback saat ditolak classifier. Atur di `provider.claude` pada config.
 
 Konfigurasi: `pralite.config.json` di workspace (lihat `DEFAULTS` di `src/config.ts`).
 Kredensial: `~/.pralite/auth.json` (di luar repo). Data run: `<workspace>/.pralite/pralite.db`.
