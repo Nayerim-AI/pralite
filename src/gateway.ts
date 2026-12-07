@@ -113,7 +113,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       void h.goals.start(g.id);
       return json(g, 201);
     }
-    if (p === "/api/models") return json({ current: h.state().model, providers: await h.provider.models() });
+    if (p === "/api/models") return json({ current: h.state().model, providers: await h.provider.models(url.searchParams.has("refresh")) });
     if (p === "/api/model" && m === "POST") {
       h.setModel(parsePick(body.model));
       return json({ model: body.model ?? null });

@@ -458,3 +458,21 @@ describe("ADE notebook", () => {
     expect(s[2]).toMatchObject({ label: "a.md", meta: "+2", ok: true });
   });
 });
+
+describe("daftar model", () => {
+  test("provider yang gagal/lambat tidak memblokir yang lain; error ditampilkan", async () => {
+    const { FailoverProvider } = await import("../src/providers/index.ts");
+    const base = { available: () => true, chat: async () => ({ text: "", toolCalls: [], usage: { input: 0, output: 0 } }) };
+    const f = new FailoverProvider([
+      { ...base, name: "ok", model: "m1", listModels: async () => ["m1", "m2"] },
+      { ...base, name: "rusak", model: "x1", listModels: async () => { throw new Error("HTTP 403: scope"); } },
+      { ...base, name: "kosong", model: "k1", listModels: async () => [] },
+      { ...base, name: "off", model: "o1", available: () => false },
+    ] as Provider[]);
+    const r = await f.models();
+    expect(r.find((p) => p.provider === "ok")).toMatchObject({ models: ["m1", "m2"] });
+    expect(r.find((p) => p.provider === "rusak")).toMatchObject({ models: ["x1"], error: "HTTP 403: scope" });
+    expect(r.find((p) => p.provider === "kosong")!.error).toContain("kosong");
+    expect(r.find((p) => p.provider === "off")).toMatchObject({ available: false });
+  });
+});

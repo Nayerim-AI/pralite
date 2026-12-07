@@ -48,21 +48,30 @@ export class FailoverProvider implements Provider {
     this.preferred = pick;
   }
   /** daftar model per provider yang login (cache 10 menit) */
-  async models() {
-    const out: { provider: string; available: boolean; models: string[]; error?: string }[] = [];
-    for (const p of this.chain) {
-      if (!p.available()) { out.push({ provider: p.name, available: false, models: [] }); continue; }
-      const c = this.modelCache.get(p.name);
-      let models = c && Date.now() - c.at < 600_000 ? c.list : undefined;
-      let error: string | undefined;
-      if (!models) {
-        try { models = (await p.listModels?.()) ?? []; this.modelCache.set(p.name, { at: Date.now(), list: models }); }
-        catch (e: any) { error = e?.message ?? String(e); models = []; }
-      }
-      const cur = this.modelFor(p);
-      out.push({ provider: p.name, available: true, models: models.includes(cur) ? models : [cur, ...models], error });
-    }
-    return out;
+  async models(refresh = false) {
+    const timeout = <T,>(p: Promise<T>, ms: number) =>
+      Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`timeout ${ms / 1000} dtk`)), ms))]);
+    return Promise.all(
+      this.chain.map(async (p) => {
+        if (!p.available()) return { provider: p.name, available: false, models: [] as string[] };
+        const c = this.modelCache.get(p.name);
+        let models = !refresh && c && Date.now() - c.at < 600_000 ? c.list : undefined;
+        let error: string | undefined;
+        if (!models) {
+          try {
+            if (!p.listModels) throw new Error("provider tidak punya daftar model");
+            models = await timeout(p.listModels(), 10_000);
+            if (!models.length) throw new Error("daftar model kosong");
+            this.modelCache.set(p.name, { at: Date.now(), list: models });
+          } catch (e: any) {
+            error = e?.message ?? String(e);
+            models = [];
+          }
+        }
+        const cur = this.modelFor(p);
+        return { provider: p.name, available: true, models: models.includes(cur) ? models : [cur, ...models], error };
+      }),
+    );
   }
   get active(): Provider | undefined {
     return this.usable()[0];
