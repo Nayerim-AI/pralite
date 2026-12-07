@@ -26,6 +26,10 @@ const bar = (v, max, warn = false) => `<div class="bar ${warn ? "warn" : ""}"><i
 let S = null;
 let goalFilter = "";
 
+const clock = () => ($("#slClock").textContent = new Date().toLocaleString("id-ID", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+clock();
+setInterval(clock, 1000);
+
 async function refresh() {
   S = await fetch("/api/state").then((r) => r.json());
   render();
@@ -51,6 +55,10 @@ function render() {
     [S.followups.filter((f) => f.status === "pending").length, "Follow-up pending"],
   ];
   $("#kpis").innerHTML = kpis.map(([v, l]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+
+  const act = S.providers.find((p) => p.active);
+  const running = S.runs.filter((r) => r.status === "running").length;
+  $("#slInfo").textContent = ` ${act ? `${act.name}/${act.model}` : "tanpa provider"} │ ${running} run │ ${S.goals.length} goal │ ${S.owner}`;
 
   renderGoals();
   renderBoard();
