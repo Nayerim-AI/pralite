@@ -476,3 +476,11 @@ describe("daftar model", () => {
     expect(r.find((p) => p.provider === "off")).toMatchObject({ available: false });
   });
 });
+
+test("parse daftar model ChatGPT dari berbagai bentuk respons", async () => {
+  const { parseChatgptModels } = await import("../src/providers/chatgpt.ts");
+  expect(parseChatgptModels({ data: [{ id: "a" }, { id: "b", visibility: "hide" }] })).toEqual(["a"]);
+  expect(parseChatgptModels({ models: [{ slug: "x", visibility: "hidden" }, { slug: "y", visibility: "hidden" }] })).toEqual(["x", "y"]);
+  expect(parseChatgptModels({ data: ["m1", "m2"] })).toEqual(["m1", "m2"]);
+  expect(() => parseChatgptModels({ object: "list", data: [] })).toThrow(/kunci: object, data/);
+});
