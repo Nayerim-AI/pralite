@@ -1,15 +1,80 @@
-/** Gateway: HTTP API + SSE + dashboard statis. Default hanya bind 127.0.0.1. */
-import { existsSync } from "node:fs";
+/**
+ * Gateway: HTTP API + SSE + dashboard statis.
+ *
+ * Keamanan (dashboard bisa menyuruh agen menjalankan shell, jadi API = akses eksekusi kode):
+ * - Default bind 127.0.0.1. Bind ke alamat lain WAJIB token (dibuat otomatis kalau belum ada).
+ * - Token: buka /?token=XXX sekali → cookie HttpOnly SameSite=Strict; atau header Authorization: Bearer.
+ * - Anti CSRF: request yang mengubah data wajib Content-Type application/json dan Origin (kalau ada)
+ *   harus sama dengan host dashboard.
+ * - Anti DNS rebinding: tanpa token, header Host harus loopback / host yang diizinkan.
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
+import { timingSafeEqual } from "node:crypto";
 import type { BeadStatus } from "./beads.ts";
 import { parseWhen } from "./followups.ts";
 import type { Harness } from "./harness.ts";
 
 const DASH = join(import.meta.dir, "..", "dashboard");
+const COOKIE = "pralite_token";
 const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json" } });
 
-export function serve(h: Harness, port = h.cfg.port, hostname = "127.0.0.1") {
+export const isLoopback = (host: string) => ["127.0.0.1", "localhost", "::1", "[::1]"].includes(host.toLowerCase());
+
+/** Token gateway: config / env / file; dibuat otomatis kalau bind non-loopback. */
+export function gatewayToken(h: Harness, host: string): string | undefined {
+  const t = h.cfg.gateway.token ?? process.env.PRALITE_TOKEN;
+  if (t) return t;
+  const f = join(h.cfg.dataDir, "gateway-token");
+  if (existsSync(f)) return readFileSync(f, "utf8").trim();
+  if (isLoopback(host)) return undefined;
+  const nt = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url");
+  mkdirSync(h.cfg.dataDir, { recursive: true });
+  writeFileSync(f, nt, { mode: 0o600 });
+  return nt;
+}
+
+const same = (a: string, b: string) => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
+function cookie(req: Request, name: string) {
+  for (const part of (req.headers.get("cookie") ?? "").split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === name) return decodeURIComponent(v.join("="));
+  }
+}
+
+export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.host) {
   const enc = new TextEncoder();
+  const token = gatewayToken(h, hostname);
+  const allowedHosts = new Set([hostname, ...h.cfg.gateway.allowedHosts].map((x) => x.toLowerCase()));
+
+  const authed = (req: Request) => {
+    if (!token) return true;
+    const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+    const c = cookie(req, COOKIE);
+    return (!!bearer && same(bearer, token)) || (!!c && same(c, token));
+  };
+  const hostOk = (req: Request) => {
+    if (token) return true; // dengan token, DNS rebinding tidak punya cookie/token
+    const host = (req.headers.get("host") ?? "").replace(/:\d+$/, "").toLowerCase();
+    return isLoopback(host) || allowedHosts.has(host);
+  };
+  /** Anti CSRF untuk request yang mengubah data */
+  const csrfOk = (req: Request) => {
+    if (req.method === "GET" || req.method === "HEAD") return true;
+    if (!(req.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return false;
+    const origin = req.headers.get("origin");
+    if (!origin) return true; // klien non-browser (curl, CLI)
+    try {
+      return new URL(origin).host.toLowerCase() === (req.headers.get("host") ?? "").toLowerCase();
+    } catch {
+      return false;
+    }
+  };
 
   const sse = () => {
     let off: (() => void) | undefined;
@@ -73,8 +138,12 @@ export function serve(h: Harness, port = h.cfg.port, hostname = "127.0.0.1") {
       const f = h.followups.schedule({ dueAt: parseWhen(body.when ?? "15m"), note: body.note, goalId: body.goal_id || null, beadId: body.bead_id || null, by: "user" });
       return json(f, 201);
     }
-    if ((r = p.match(/^\/api\/followups\/([\w-]+)\/cancel$/)) && m === "POST") {
-      h.followups.cancel(r[1]);
+    if ((r = p.match(/^\/api\/followups\/([\w-]+)\/(cancel|fire)$/)) && m === "POST") {
+      if (r[2] === "cancel") h.followups.cancel(r[1]);
+      else {
+        h.followups.dueNow(r[1]);
+        await h.scheduler.tick();
+      }
       return json({ ok: true });
     }
 
@@ -92,7 +161,27 @@ export function serve(h: Harness, port = h.cfg.port, hostname = "127.0.0.1") {
     idleTimeout: 0,
     async fetch(req) {
       const url = new URL(req.url);
+      if (!hostOk(req)) return new Response("host tidak diizinkan", { status: 403 });
+
+      // login sekali lewat ?token=
+      const qt = url.searchParams.get("token");
+      if (token && qt) {
+        if (!same(qt, token)) return new Response("token salah", { status: 401 });
+        return new Response(null, {
+          status: 302,
+          headers: { location: "/", "set-cookie": `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` },
+        });
+      }
+      if (!authed(req)) {
+        if (url.pathname.startsWith("/api/")) return json({ error: "butuh token" }, 401);
+        return new Response("<h3>Pralite: butuh token.</h3><p>Buka URL yang dicetak saat <code>pralite serve</code> (berisi <code>?token=</code>).</p>", {
+          status: 401,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+
       if (url.pathname.startsWith("/api/")) {
+        if (!csrfOk(req)) return json({ error: "request ditolak (CSRF)" }, 403);
         try {
           return await api(req, url);
         } catch (e: any) {
@@ -105,5 +194,5 @@ export function serve(h: Harness, port = h.cfg.port, hostname = "127.0.0.1") {
       return existsSync(f) ? new Response(Bun.file(f)) : new Response("not found", { status: 404 });
     },
   });
-  return server;
+  return Object.assign(server, { token });
 }

@@ -9,16 +9,19 @@ import { Harness } from "./harness.ts";
 import { AuthStore } from "./providers/auth-store.ts";
 import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chatgpt.ts";
 import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.ts";
+import { Discord } from "./integrations/discord.ts";
 
 const HELP = `pralite — agent harness ringan
 
-  pralite serve [--port 18790]              gateway + dashboard + watcher + scheduler
+  pralite serve [--port 18790] [--host H]   gateway + dashboard + watcher + scheduler (+ bot Discord)
+                                            --host selain 127.0.0.1 otomatis pakai token
   pralite login chatgpt                     Sign in with ChatGPT (pakai ChatGPT plan)
   pralite login opencode-go [--key K]       simpan API key OpenCode Go (atau env OPENCODE_API_KEY)
            [--from-opencode]                ambil key dari ~/.local/share/opencode/auth.json
   pralite login claude                      OAuth Claude Console (menjalankan: ant auth login)
            [--key sk-ant-...]               atau simpan API key Anthropic
-  pralite logout chatgpt | claude
+  pralite login discord --key <bot-token>   bot Discord (atau env DISCORD_BOT_TOKEN)
+  pralite logout chatgpt | claude | discord
   pralite providers                        status provider & model
 
   pralite goal add "<judul>" [--criteria ".."] [--check "<cmd>"] [--budget N] [--run]
@@ -37,6 +40,7 @@ const { values: o, positionals: a } = parseArgs({
   options: {
     workspace: { type: "string", short: "w" },
     port: { type: "string" },
+    host: { type: "string" },
     key: { type: "string" },
     "from-opencode": { type: "boolean" },
     criteria: { type: "string" },
@@ -76,8 +80,15 @@ async function main() {
       return console.log("✓ key OpenCode Go disimpan di", cfg.authFile);
     }
     if (sub === "claude") return loginClaude();
+    if (sub === "discord") {
+      const token = o.key ?? prompt("Token bot Discord:") ?? "";
+      if (!token) throw new Error("token kosong");
+      store.update((d) => (d.discord = { token }));
+      return console.log("✓ token bot Discord disimpan. Set discord.channelId & discord.allowUsers di pralite.config.json");
+    }
   }
   if (cmd === "logout" && sub === "chatgpt") return (await logoutChatgpt(store), console.log("✓ logout"));
+  if (cmd === "logout" && sub === "discord") return (store.update((d) => delete d.discord), console.log("✓ logout discord"));
   if (cmd === "logout" && sub === "claude") {
     store.update((d) => delete d.claude);
     if (Bun.which("ant")) await Bun.spawn(["ant", "auth", "logout"], { stdio: ["inherit", "inherit", "inherit"] }).exited;
@@ -97,10 +108,19 @@ async function main() {
 
   if (cmd === "serve") {
     h.start();
-    const s = serve(h, o.port ? Number(o.port) : cfg.port);
-    console.log(`pralite jalan → http://${s.hostname}:${s.port}  (workspace ${cfg.workspace})`);
+    const s = serve(h, o.port ? Number(o.port) : cfg.port, o.host ?? cfg.gateway.host);
+    const shown = s.hostname === "0.0.0.0" || s.hostname === "::" ? "<ip-mesin>" : s.hostname;
+    console.log(`pralite jalan → http://${shown}:${s.port}/${s.token ? `?token=${s.token}` : ""}  (workspace ${cfg.workspace})`);
+    if (s.token) console.log("  dashboard butuh token (buka URL di atas sekali; tersimpan sebagai cookie). Token: " + join(cfg.dataDir, "gateway-token"));
+    const dtoken = process.env.DISCORD_BOT_TOKEN ?? store.read().discord?.token;
+    let discord: Discord | undefined;
+    if (dtoken) {
+      discord = new Discord(h, dtoken);
+      discord.start();
+      console.log(`discord: aktif${cfg.discord.channelId ? ` (channel ${cfg.discord.channelId})` : " (belum ada channelId → hanya DM)"}${cfg.discord.allowUsers.length ? "" : " — PERINGATAN: discord.allowUsers kosong, semua perintah ditolak"}`);
+    }
     console.log(`provider: ${h.provider.status().map((p) => `${p.name}${p.available ? "✓" : "✗"}`).join(" ")}`);
-    const bye = () => { h.stop(); s.stop(); process.exit(0); };
+    const bye = () => { discord?.stop(); h.stop(); s.stop(); process.exit(0); };
     process.on("SIGINT", bye);
     process.on("SIGTERM", bye);
     return new Promise(() => {});

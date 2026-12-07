@@ -40,6 +40,10 @@ export class Followups {
   markFired(id: string) {
     this.db.query("UPDATE followups SET status='fired', fired_at=? WHERE id=?").run(now(), id);
   }
+  /** jadikan jatuh tempo sekarang (tombol "Jalankan sekarang") */
+  dueNow(id: string) {
+    this.db.query("UPDATE followups SET due_at=? WHERE id=? AND status='pending'").run(Date.now(), id);
+  }
   cancel(id: string) {
     this.db.query("UPDATE followups SET status='cancelled' WHERE id=? AND status='pending'").run(id);
   }

@@ -9,6 +9,23 @@ export interface Config {
   dataDir: string; // <workspace>/.pralite
   authFile: string; // ~/.pralite/auth.json (global, di luar repo)
   port: number;
+  gateway: {
+    /** alamat bind; selain loopback wajib token (dibuat otomatis) */
+    host: string;
+    /** token dashboard/API (atau env PRALITE_TOKEN) */
+    token?: string;
+    /** nama host tambahan yang diizinkan tanpa token (anti DNS rebinding) */
+    allowedHosts: string[];
+  };
+  /** bot Discord: token dari env DISCORD_BOT_TOKEN atau `pralite login discord` */
+  discord: {
+    /** channel untuk notifikasi & perintah (DM ke bot juga diterima) */
+    channelId?: string;
+    /** ID user Discord yang boleh memberi perintah (wajib; perintah = akses agen) */
+    allowUsers: string[];
+    /** kirim notifikasi status goal ke channel */
+    notify: boolean;
+  };
   provider: {
     /** urutan provider; yang pertama yang punya kredensial dipakai, sisanya failover */
     order: ProviderName[];
@@ -39,6 +56,8 @@ export interface Config {
 
 export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "authFile"> = {
   port: 18790,
+  gateway: { host: "127.0.0.1", allowedHosts: [] },
+  discord: { allowUsers: [], notify: true },
   provider: {
     order: ["chatgpt", "opencode-go", "claude"],
     chatgpt: {},

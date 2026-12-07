@@ -20,6 +20,7 @@ export interface AuthData {
   opencodeGo?: { key: string };
   /** opsional; default pakai profil OAuth `ant auth login` */
   claude?: { apiKey?: string };
+  discord?: { token: string };
 }
 
 export class AuthStore {
