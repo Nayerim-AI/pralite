@@ -399,3 +399,62 @@ describe("discord", () => {
     h.goals.pause(g.id);
   });
 });
+
+describe("ADE notebook", () => {
+  test("ganti model: default global, per goal, dan failover memakai model pilihan", async () => {
+    const { FailoverProvider } = await import("../src/providers/index.ts");
+    const seen: (string | undefined)[] = [];
+    const mk = (name: string): Provider => ({ name, model: `${name}-1`, available: () => true, chat: async (r) => (seen.push(`${name}:${r.model ?? "-"}`), { text: "ok", toolCalls: [], usage: { input: 1, output: 1 } }) });
+    const f = new FailoverProvider([mk("a"), mk("b")]);
+    let r = await f.chat({ system: "", messages: [], tools: [], sessionId: "s" });
+    expect(r.provider).toBe("a");
+    f.setPreferred({ provider: "b", model: "b-pro" });
+    r = await f.chat({ system: "", messages: [], tools: [], sessionId: "s" });
+    expect([r.provider, r.model]).toEqual(["b", "b-pro"]);
+    r = await f.chat({ system: "", messages: [], tools: [], sessionId: "s" }, { provider: "a", model: "a-mini" });
+    expect([r.provider, r.model]).toEqual(["a", "a-mini"]);
+    expect(seen).toEqual(["a:-", "b:b-pro", "a:a-mini"]);
+    expect(() => f.setPreferred({ provider: "x" })).toThrow();
+
+    const h = new Harness(ws(), { providers: { mock: new Mock() } as any });
+    hs.push(h);
+    h.setModel({ provider: "mock", model: "mock-2" });
+    expect(h.state().model).toBe("mock/mock-2");
+    const h2 = new Harness(h.cfg, { providers: { mock: new Mock() } as any, dbFile: "b.db" });
+    hs.push(h2);
+    expect(h2.state().model).toBe("mock/mock-2"); // tersimpan di settings.json
+  });
+
+  test("sisipkan langkah memindahkan dependency; instruksi tanpa run jadi bead", async () => {
+    const h = new Harness(ws(), { providers: { mock: new Mock() } as any });
+    hs.push(h);
+    const g = h.goals.create({ title: "x", status: "paused" });
+    const a = h.beads.create({ title: "a", parent: g.epic_id });
+    const b = h.beads.create({ title: "b", parent: g.epic_id, blocked_by: [a.id] });
+    const n = h.goals.insertStep(g.id, "baru", a.id);
+    expect(h.beads.blockers(h.beads.get(b.id)!).map((x) => x.id)).toEqual([n.id]);
+    expect(h.beads.blockers(n).map((x) => x.id)).toEqual([a.id]);
+    const r = h.goals.instruct(g.id, "pakai sumber resmi");
+    expect(r.mode).toBe("bead");
+    expect(h.beads.get((r as any).bead)!.priority).toBe(0);
+    expect(h.beads.get(g.epic_id)!.notes).toContain("pakai sumber resmi");
+    expect(h.goals.get(g.id)!.status).toBe("paused"); // goal yang dijeda tidak dibangunkan
+  });
+
+  test("langkah per bead dari transkrip", async () => {
+    const { beadSteps } = await import("../src/notebook.ts");
+    const h = new Harness(ws(), { providers: { mock: new Mock() } as any });
+    hs.push(h);
+    h.db.query("INSERT INTO runs (id,bead_id,kind,status,started_at,heartbeat_at,progress_at) VALUES ('r1','hx-1','work','done','t',0,0)").run();
+    const add = (m: any) => h.db.query("INSERT INTO messages (run_id,role,body,created_at) VALUES ('r1',?,?,'t')").run(m.role, JSON.stringify(m));
+    add({ role: "user", content: "kerjakan" });
+    add({ role: "assistant", content: "cek dulu", toolCalls: [{ id: "1", name: "shell", args: '{"command":"ls"}' }, { id: "2", name: "write_file", args: JSON.stringify({ path: "a.md", content: "x\ny" }) }] });
+    add({ role: "tool", toolCallId: "1", name: "shell", content: "exit=2\nnope" });
+    add({ role: "tool", toolCallId: "2", name: "write_file", content: "ditulis" });
+    add({ role: "user", content: "[instruksi user] fokus" });
+    const s = beadSteps(h, "hx-1");
+    expect(s.map((x) => x.kind)).toEqual(["text", "shell", "write", "user"]);
+    expect(s[1]).toMatchObject({ label: "ls", meta: "exit 2", ok: false });
+    expect(s[2]).toMatchObject({ label: "a.md", meta: "+2", ok: true });
+  });
+});

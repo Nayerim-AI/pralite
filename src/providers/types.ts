@@ -27,6 +27,8 @@ export interface ChatRequest {
   messages: Msg[];
   tools: ToolDef[];
   sessionId: string;
+  /** ganti model untuk request ini (default: model provider) */
+  model?: string;
   signal?: AbortSignal;
   onDelta?: (text: string) => void;
 }
@@ -46,6 +48,8 @@ export interface Provider {
   /** apakah kredensial tersedia */
   available(): boolean;
   chat(req: ChatRequest): Promise<ChatResponse>;
+  /** daftar model yang bisa dipilih */
+  listModels?(): Promise<string[]>;
 }
 
 export type ProviderErrorKind = "auth" | "limit" | "transient" | "fatal";

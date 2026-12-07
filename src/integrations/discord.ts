@@ -159,6 +159,27 @@ export class Discord {
         if (!h.goals.get(args[0] ?? "")) return "goal tidak ditemukan";
         void h.goals.resume(args[0]);
         return `▶ \`${args[0]}\` dilanjutkan`;
+      case "model": {
+        const { parsePick } = await import("../providers/index.ts");
+        if (args[0] === "goal" && args[1]) {
+          if (!h.goals.get(args[1])) return "goal tidak ditemukan";
+          h.goals.setModel(args[1], args[2] && args[2] !== "default" ? args[2] : null);
+          return `🔀 model \`${args[1]}\`: ${args[2] && args[2] !== "default" ? args[2] : "ikut default"}`;
+        }
+        if (args[0]) {
+          h.setModel(args[0] === "auto" ? undefined : parsePick(args[0]));
+          return `🔀 model default: ${args[0] === "auto" ? "otomatis" : args[0]}`;
+        }
+        const list = await h.provider.models();
+        return `default: \`${h.state().model ?? "otomatis"}\`\n` + list.map((p) => `${p.available ? "✓" : "✗"} **${p.provider}**: ${p.models.slice(0, 12).join(", ") || "belum login"}`).join("\n");
+      }
+      case "instruksi":
+      case "i": {
+        const [id, ...t] = args;
+        if (!id || !t.length) return "Pakai: `!i <goal_id> <instruksi>`";
+        const r = h.goals.instruct(id, t.join(" "));
+        return r.mode === "inject" ? "📨 instruksi dikirim ke run yang sedang jalan" : `📨 instruksi jadi bead \`${r.bead}\`, goal dilanjutkan`;
+      }
       case "fu":
       case "followup": {
         if (args[0] === "now") {
@@ -178,6 +199,8 @@ export class Discord {
           "`!status` — status semua goal",
           "`!pause <id>` / `!resume <id>`",
           "`!fu` — follow-up pending · `!fu now <fu_id>` — jalankan sekarang",
+          "`!i <goal_id> <instruksi>` — beri arahan ke goal",
+          "`!model` — daftar · `!model <provider/model>` · `!model goal <id> <provider/model|default>`",
         ].join("\n");
     }
   }

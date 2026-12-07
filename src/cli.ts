@@ -22,7 +22,9 @@ const HELP = `pralite — agent harness ringan
            [--key sk-ant-...]               atau simpan API key Anthropic
   pralite login discord --key <bot-token>   bot Discord (atau env DISCORD_BOT_TOKEN)
   pralite logout chatgpt | claude | discord
-  pralite providers                        status provider & model
+  pralite model [provider/model | auto]     lihat / ganti model default (mis. opencode-go/kimi-k3)
+  pralite model goal <id> <provider/model|default>
+  pralite providers                       status provider & model
 
   pralite goal add "<judul>" [--criteria ".."] [--check "<cmd>"] [--budget N] [--run]
   pralite goal run <id>                     jalankan goal di foreground (tanpa server)
@@ -103,6 +105,22 @@ async function main() {
     if (c) {
       try { console.log("Model ChatGPT tersedia:", (await listChatgptModels(c.access)).join(", ")); } catch {}
     }
+    return;
+  }
+
+  if (cmd === "model") {
+    const { parsePick } = await import("./providers/index.ts");
+    if (sub === "goal") {
+      h.goals.setModel(rest[0], rest[1] && rest[1] !== "default" ? rest[1] : null);
+      return console.log(`✓ model goal ${rest[0]}: ${rest[1] && rest[1] !== "default" ? rest[1] : "(ikut default)"}`);
+    }
+    if (sub) {
+      h.setModel(sub === "auto" ? undefined : parsePick(sub));
+      return console.log(`✓ model default: ${sub === "auto" ? "otomatis (urutan failover)" : sub}`);
+    }
+    console.log(`default: ${h.state().model ?? "otomatis"}`);
+    for (const p of await h.provider.models())
+      console.log(`${p.available ? "✓" : "✗"} ${p.provider}: ${p.models.join(", ") || "(belum login)"}${p.error ? `  [${p.error}]` : ""}`);
     return;
   }
 

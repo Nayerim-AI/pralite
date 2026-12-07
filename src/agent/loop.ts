@@ -6,6 +6,7 @@
 import { now, shortId } from "../db.ts";
 import type { Harness } from "../harness.ts";
 import { contextBudget, estimateTokens } from "../memory.ts";
+import { parsePick } from "../providers/index.ts";
 import type { Msg } from "../providers/types.ts";
 import { toolsFor, validateArgs, type ToolCtx, type Toolset } from "./tools.ts";
 
@@ -120,13 +121,20 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     while (step < maxSteps) {
       if (controller.signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
       await maybeCompact(h, runId, spec.system, controller.signal);
+      // instruksi user yang masuk saat run berjalan
+      const notes = spec.goalId ? h.inbox.get(spec.goalId) : undefined;
+      if (notes?.length) {
+        h.inbox.delete(spec.goalId!);
+        for (const t of notes) addMessage(h, runId, { role: "user", content: `[instruksi user] ${t}` });
+      }
+      const goalModel = spec.goalId ? (h.db.query("SELECT model FROM goals WHERE id=?").get(spec.goalId) as any)?.model : null;
       const res = await h.provider.chat({
         system: spec.system,
         messages: loadMessages(h, runId),
         tools: tools.map((t) => t.def),
         sessionId: runId,
         signal: controller.signal,
-      });
+      }, parsePick(goalModel) ?? h.provider.preferred);
       step++;
       h.db.query("UPDATE runs SET tokens_in=tokens_in+?, tokens_out=tokens_out+?, provider=?, model=?, step=?, progress_at=? WHERE id=?")
         .run(res.usage.input, res.usage.output, res.provider, res.model, step, Date.now(), runId);
