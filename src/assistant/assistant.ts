@@ -75,6 +75,7 @@ const NOTIFY_STATUS: Record<string, string> = {
   budget_exhausted: "💸 budget habis",
   waiting: "⏳ menunggu follow-up",
   paused: "⏸ dijeda",
+  cancelled: "🚫 dibatalkan",
 };
 /** status yang kabarnya dirangkum asisten (LLM); sisanya cukup satu baris */
 const DIGEST_STATUS = new Set(["done", "failed", "needs_review", "budget_exhausted"]);

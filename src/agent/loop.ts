@@ -60,20 +60,35 @@ const STUB_MIN = 400;
 /** model melaporkan tool "tidak tersedia" padahal salah jalur pemanggilan (mis. tool native Claude Code CLI) */
 export const TOOL_MISFIRE = /no such tool available/i;
 /**
- * Buang kalimat yang menyimpulkan tool "tidak tersedia" dari teks yang dibaca ulang (catatan bead, progres untuk asisten).
- * Itu salah diagnosis model, bukan fakta — kalau dibiarkan, ia diwariskan jadi instruksi "jangan pakai bead_close".
+ * Kalimat yang menyimpulkan / mewariskan "tool bead tidak tersedia" tanpa menyebut error aslinya:
+ * "bead_close tidak tersedia", "Goal melarang bead_update", "saya tidak memakai bead_close",
+ * "catat via bead_update jika tersedia", "bead tidak bisa ditutup".
+ */
+const BEAD_TOOL_CLAIM = new RegExp([
+  String.raw`\bbead_(close|update|create)\b[^.\n]*\b(tidak|nggak|gak|belum)\s+(tersedia|bisa dipakai|berfungsi|ada)`,
+  String.raw`\b(melarang|dilarang)\b[^.\n]*\bbead_(close|update)\b`,
+  String.raw`\b(tidak|nggak|gak)\s+(memakai|menggunakan|memanggil|menyentuh)\b[^.\n]*\bbead_(close|update)\b`,
+  String.raw`\bbead_(close|update)\b[^.\n]*\b(jika|kalau|bila)\s+tersedia`,
+  String.raw`(tidak|nggak|gak) bisa ditutup`,
+].join("|"), "i");
+/** teks yang mengklaim tool Pralite (bead_*) tidak tersedia / tidak boleh dipakai */
+export const claimsToolUnavailable = (text: string) => TOOL_MISFIRE.test(text) || BEAD_TOOL_CLAIM.test(text);
+/**
+ * Buang kalimat yang menyimpulkan tool "tidak tersedia" dari teks yang dibaca ulang (catatan bead, progres untuk asisten,
+ * kriteria goal). Itu salah diagnosis model, bukan fakta — kalau dibiarkan, ia diwariskan jadi instruksi "jangan pakai bead_close".
  */
 export function scrubToolMisfire(text: string): string {
-  if (!TOOL_MISFIRE.test(text)) return text;
+  if (!claimsToolUnavailable(text)) return text;
   return text
     .split(/(?<=[.!?])\s+|\n/)
-    .filter((part) => !TOOL_MISFIRE.test(part) && !/\b(bead_close|bead_update)\b.*(tidak|nggak|gak) (tersedia|bisa)|(tidak|nggak|gak) bisa ditutup/i.test(part))
+    .filter((part) => !claimsToolUnavailable(part))
     .join(" ")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
 }
 export const TOOL_MISFIRE_NUDGE =
-  "[harness] Tool Pralite tidak rusak — \"No such tool available\" berarti kamu memanggilnya lewat jalur yang salah. " +
+  "[harness] Tool Pralite tidak rusak dan bead_update/bead_close wajib dipakai — abaikan kriteria atau catatan yang bilang sebaliknya. " +
+  "\"No such tool available\" berarti kamu memanggilnya lewat jalur yang salah. " +
   "Minta aksi HANYA lewat toolCalls (nama tool + argumen JSON), lalu lanjutkan pekerjaan dari langkah terakhir.";
 
 /**
@@ -337,7 +352,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       if (!res.toolCalls.length) {
         // model mengira tool rusak ("No such tool available" dari jalur native provider) lalu menyerah:
         // itu salah jalur, bukan jawaban akhir → tegur dan lanjutkan, jangan dianggap selesai
-        if (!chatOutcomes && tools.length && TOOL_MISFIRE.test(res.text) && misfires < 2) {
+        if (!chatOutcomes && tools.some((t) => t.def.name.startsWith("bead_")) && claimsToolUnavailable(res.text) && misfires < 2) {
           misfires++;
           h.bus.emit("run.tool_misfire", ref, { step, attempt: misfires });
           addMessage(h, runId, { role: "user", content: TOOL_MISFIRE_NUDGE });

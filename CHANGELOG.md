@@ -8,6 +8,31 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ### Ditambahkan
 - **Workspace Inspector & Live Code Editor** di halaman goal dan chat: file explorer (tree, search nama/isi, CRUD/upload/download, badge Git), editor kode CodeMirror 6 langsung edit dengan autosave, deteksi konflik disk (SHA-256), toolbar & split preview Markdown, diff viewer Unified/Split (`Working Tree` & `vs Branch`), dan browser riwayat `Commits`. Tab `Memori`, `Runs`, dan `Log` tetap tergabung dalam tab bar scrollable, serta panel dapat di-dock, di-resize, dan di-expand penuh.
+- **Batalkan goal** dari dashboard (tombol "batalkan" di header goal, dengan alasan opsional), `POST /api/goals/:id/cancel`,
+  dan `pralite goal cancel <id> [alasan]`. Run yang jalan dihentikan, bead tersisa dan epic ditutup, follow-up pending
+  dibatalkan. Goal berstatus `cancelled` keluar dari "Butuh perhatian", tidak dibangunkan lagi oleh watcher/follow-up,
+  dan tidak bisa dilanjutkan — buat goal baru kalau perlu.
+
+### Diperbaiki
+- Worker tidak lagi berhenti tanpa menutup bead saat menolak `bead_update`/`bead_close` dengan alasan "dilarang" atau
+  "tidak tersedia" tanpa menyebut error aslinya: klaim itu kini ikut memicu teguran harness. Larangan tool bead warisan
+  run lama juga dibuang dari kriteria goal baru, kriteria yang dibaca worker, dan deskripsi bead.
+
+## [0.7.0] — 2026-12-08
+
+Asisten bisa mempelajari preferensi eksplisit dari percakapan, serta mencari, membaca, mengubah, dan menghapus catatan.
+
+### Ditambahkan
+- **Pembelajaran preferensi dari chat**: preferensi eksplisit dan koreksi bahasa sehari-hari dapat disimpan; koreksi
+  menggantikan nilai lama dan permintaan sekali pakai tidak mengubah preferensi. (#32)
+- **Pencarian memori sesuai kebutuhan** dengan `memory.promptMode: "search"`. Default tetap `full`. Aturan tetap
+  dapat dipin secara terpisah lewat `pralite memory pin`. (#32)
+- **Kelola catatan dari chat**: cocokkan kata kunci di judul, isi, atau tag, baca catatan lengkap, edit di tempat,
+  dan hapus tanpa mengganggu catatan lain. Asisten meminta klarifikasi kalau target belum jelas. (#32)
+
+### Diperbaiki
+- Asisten membedakan pencarian kosong dari kegagalan tool dan mengoreksi klaim kegagalan yang tidak tercatat
+  tanpa mengulang penulisan yang sudah berhasil. (#32)
 
 ## [0.6.3] — 2026-12-08
 
@@ -202,7 +227,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.6.3...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Nayerim-AI/pralite/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/Nayerim-AI/pralite/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Nayerim-AI/pralite/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Nayerim-AI/pralite/compare/v0.6.0...v0.6.1

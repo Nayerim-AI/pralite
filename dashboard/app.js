@@ -24,9 +24,9 @@ const get = (path) =>
     return r.json();
   });
 
-const GLYPH = { running: "▶", open: "○", in_progress: "▶", blocked: "■", closed: "✓", active: "▶", waiting: "■", paused: "‖", done: "✓", failed: "✗", budget_exhausted: "✗", needs_review: "!" };
+const GLYPH = { running: "▶", open: "○", in_progress: "▶", blocked: "■", closed: "✓", active: "▶", waiting: "■", paused: "‖", done: "✓", failed: "✗", budget_exhausted: "✗", needs_review: "!", cancelled: "⊘" };
 const LABEL = {
-  active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review",
+  active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review", cancelled: "dibatalkan",
   open: "antre", in_progress: "dikerjakan", blocked: "blocked", closed: "selesai",
 };
 const g = (s) => `<span class="g ${s}" aria-hidden="true">${GLYPH[s] ?? "·"}</span>`;
@@ -394,6 +394,7 @@ function nowLine(gl, cs) {
   const idx = (id) => cs.findIndex((c) => c.id === id) + 1;
   const fu = S.followups.filter((f) => f.status === "pending" && f.goal_id === gl.id).sort((a, b) => a.due_at - b.due_at)[0];
   if (gl.status === "done") return { cls: "ok", text: "Selesai. Hasilnya ada di bawah." };
+  if (gl.status === "cancelled") return { cls: "", text: "Dibatalkan. Goal ini tidak dilanjutkan; buat sesi baru kalau perlu.", err: gl.last_error };
   if (gl.status === "paused") return { cls: "", text: "Dijeda. Klik lanjutkan untuk meneruskan.", err: gl.last_error };
   if (["failed", "needs_review", "budget_exhausted"].includes(gl.status)) return { cls: "err", text: `${LABEL[gl.status]}: butuh keputusan Anda. Beri instruksi di bawah atau klik lanjutkan.`, err: gl.last_error };
   if (gl.status === "waiting")
@@ -472,7 +473,7 @@ function prosesHtml(gl, cs) {
 function renderNotebook() {
   const gl = goal();
   const body = $("#nbBody");
-  $("#instr").classList.toggle("hidden", !gl);
+  $("#instr").classList.toggle("hidden", !gl || gl.status === "cancelled");
   if (!gl) {
     body.innerHTML = `<div class="empty"><h1>belum ada sesi</h1><p>Tulis tugas untuk agen. Agen memecahnya jadi beberapa langkah, mengerjakannya, lalu menaruh hasilnya di tab <b>Hasil</b>.</p><button class="primary" data-new>+ sesi baru</button></div>`;
     return;
@@ -488,7 +489,7 @@ function renderNotebook() {
   body.innerHTML = `
     <div class="gh">
       <h1>${esc(gl.title)}</h1>
-      <span class="actions">${canPause ? `<button data-act="pause">jeda</button>` : gl.status !== "done" ? `<button data-act="resume">lanjutkan</button>` : ""}</span>
+      <span class="actions">${canPause ? `<button data-act="pause">jeda</button>` : !["done", "cancelled"].includes(gl.status) ? `<button data-act="resume">lanjutkan</button>` : ""}${!["done", "cancelled"].includes(gl.status) ? `<button class="danger" data-act="cancel" title="hentikan agen, tutup langkah tersisa, keluarkan dari daftar perhatian">batalkan</button>` : ""}</span>
     </div>
     <p class="gmeta">${done}/${cs.length} langkah · ${short(gl.used_tokens)} dari ${short(gl.budget_tokens)} token${gl.used_cost_usd ? ` · $${gl.used_cost_usd.toFixed(3)}${gl.budget_usd != null ? ` / $${gl.budget_usd}` : ""}` : ""} · ${esc(gl.profile ?? "coder")}${gl.origin === "assistant" ? " (dari asisten)" : ""} · ${esc(gl.model ?? "model default")}<span class="crit" title="${esc(gl.criteria)}"> · target: ${esc(gl.criteria.slice(0, 120))}</span></p>
     <div class="now ${now.cls}">
@@ -700,6 +701,12 @@ document.addEventListener("click", async (ev) => {
     if (d.all) { showAll.add(d.all); return renderNotebook(); }
     if (d.insert !== undefined) { insertAt = d.insert; return renderNotebook(); }
     if (t.hasAttribute("data-ins-cancel")) { insertAt = null; return renderNotebook(); }
+    if (d.act === "cancel") {
+      const reason = prompt("Batalkan goal ini? Agen dihentikan, langkah tersisa ditutup, dan goal tidak bisa dilanjutkan.\n\nAlasan (opsional):", "");
+      if (reason === null) return;
+      await api(`/api/goals/${sel}/cancel`, { reason });
+      return soon(0);
+    }
     if (d.act) { await api(`/api/goals/${sel}/${d.act}`); return soon(0); }
     if (d.fuNow) { t.disabled = true; await api(`/api/followups/${d.fuNow}/fire`); return soon(0); }
     if (d.fuCancel) { await api(`/api/followups/${d.fuCancel}/cancel`); return soon(0); }

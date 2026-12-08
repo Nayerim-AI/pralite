@@ -40,6 +40,8 @@ class Mock implements Provider {
   hangOnce = false;
   waitFollowup = false;
   misfireOnce = false;
+  /** jawaban sekali yang mengklaim tool bead dilarang (tanpa menyebut error "No such tool") */
+  refuseOnce = false;
   available() { return true; }
   async chat(req: ChatRequest): Promise<ChatResponse> {
     this.calls++;
@@ -67,6 +69,10 @@ class Mock implements Provider {
       if (this.misfireOnce) {
         this.misfireOnce = false;
         return res('Tool bead_close tidak tersedia (error "No such tool available"). Bead tetap in_progress.');
+      }
+      if (this.refuseOnce) {
+        this.refuseOnce = false;
+        return res("Ringkasan selesai. Catatan: sesuai instruksi goal, saya tidak memakai bead_update/bead_close dan tidak mengubah tracker.");
       }
       const done = ms.some((m) => m.role === "tool" && m.name === "bead_close");
       if (done) return res("selesai");
@@ -210,6 +216,69 @@ describe("goals", () => {
     const t = 'Inventaris: app & mysql running. Tool bead_close tidak tersedia (error "No such tool available"). Bead TIDAK bisa ditutup.\ntestdb ambigu.';
     expect(scrubToolMisfire(t)).toBe("Inventaris: app & mysql running. testdb ambigu.");
     expect(scrubToolMisfire("biasa saja")).toBe("biasa saja");
+  });
+
+  test("model menolak bead_close karena 'dilarang' kriteria → ditegur & lanjut", async () => {
+    const mock = new Mock();
+    mock.refuseOnce = true;
+    const { h } = make(ws(), mock);
+    const g = h.goals.create({ title: "Buat a.txt dan b.txt" });
+    await h.goals.start(g.id);
+    expect(h.goals.get(g.id)!.status).toBe("done");
+    expect(h.bus.recent(500).filter((e) => e.type === "run.tool_misfire")).toHaveLength(1);
+  });
+
+  test("larangan tool bead warisan dibuang dari kriteria & deskripsi", async () => {
+    const { scrubToolMisfire, claimsToolUnavailable } = await import("../src/agent/loop.ts");
+    const crit = "Hentikan HANYA kanban-dev-app-1. Jangan hapus volume. Jangan pakai atau coba tool bead_update/bead_close karena tidak tersedia; abaikan tracker dan fokus ke container. Verifikasi setelahnya.";
+    expect(scrubToolMisfire(crit)).toBe("Hentikan HANYA kanban-dev-app-1. Jangan hapus volume. Verifikasi setelahnya.");
+    expect(scrubToolMisfire("Selesai jika docker ps exited. Catat progres via bead_update jika tersedia; jika tidak, laporkan di output.")).toBe("Selesai jika docker ps exited.");
+    expect(claimsToolUnavailable("Goal melarang bead_update/bead_close, jadi tracker tidak saya sentuh.")).toBe(true);
+    expect(claimsToolUnavailable("Verifikasi dulu, baru bead_close.")).toBe(false);
+    const { h } = make(ws());
+    const g = h.goals.create({ title: "Matikan app", criteria: crit });
+    expect(g.criteria).not.toContain("bead_");
+    expect(h.goals.prompt("work", g).system).not.toMatch(/bead_update\/bead_close karena/);
+  });
+
+  test("batalkan goal: run dihentikan, bead ditutup, follow-up batal, tidak bangun lagi", async () => {
+    const mock = new Mock();
+    mock.hangOnce = true;
+    const { h } = make(ws(), mock);
+    const g = h.goals.create({ title: "Buat a.txt dan b.txt" });
+    const loop = h.goals.start(g.id);
+    for (let i = 0; i < 100 && !h.db.query("SELECT 1 FROM runs WHERE goal_id=? AND kind='work' AND status='running'").get(g.id); i++) await Bun.sleep(10);
+    const f = h.followups.schedule({ dueAt: Date.now() - 1, note: "cek lagi", goalId: g.id });
+    const c = h.goals.cancel(g.id, "sudah digantikan goal lain");
+    await loop;
+    expect(c.status).toBe("cancelled");
+    expect(h.goals.get(g.id)!.status).toBe("cancelled");
+    expect(h.goals.get(g.id)!.last_error).toBe("sudah digantikan goal lain");
+    expect(h.db.query("SELECT COUNT(*) n FROM runs WHERE goal_id=? AND status='running'").get(g.id)).toEqual({ n: 0 });
+    expect([h.beads.get(g.epic_id)!, ...h.beads.children(g.epic_id)].every((b) => b.status === "closed" && b.close_reason!.startsWith("goal dibatalkan"))).toBe(true);
+    expect(h.followups.get(f.id)!.status).toBe("cancelled");
+    expect(h.bus.recent(500).some((e) => e.type === "goal.cancelled")).toBe(true);
+
+    // tidak bisa dihidupkan lagi lewat jalur mana pun
+    expect(() => h.goals.resume(g.id)).toThrow(/dibatalkan/);
+    expect(() => h.goals.instruct(g.id, "lanjut")).toThrow(/dibatalkan/);
+    expect(() => h.goals.insertStep(g.id, "langkah baru")).toThrow(/dibatalkan/);
+    expect(() => h.goals.cancel(g.id)).toThrow(/sudah dibatalkan/);
+    h.beads.create({ title: "kartu baru", parent: g.epic_id });
+    h.watcher.wakeGoals();
+    await h.goals.start(g.id);
+    h.followups.schedule({ dueAt: Date.now() - 1, note: "follow-up telat", goalId: g.id });
+    await h.scheduler.tick();
+    expect(h.goals.get(g.id)!.status).toBe("cancelled");
+    expect(h.goals.isRunningHere(g.id)).toBe(false);
+  });
+
+  test("goal selesai tidak bisa dibatalkan", async () => {
+    const { h } = make(ws());
+    const g = h.goals.create({ title: "Buat a.txt dan b.txt" });
+    await h.goals.start(g.id);
+    expect(h.goals.get(g.id)!.status).toBe("done");
+    expect(() => h.goals.cancel(g.id)).toThrow(/selesai/);
   });
 
   test("budget habis → berhenti", async () => {
@@ -437,6 +506,24 @@ describe("gateway keamanan", () => {
       const evil = await fetch(`${base}/api/goals`, { method: "POST", headers: { ...auth, "content-type": "application/json", origin: "http://evil.example" }, body: '{"title":"x"}' });
       expect(evil.status).toBe(403);
       expect(h.goals.list().length).toBe(0);
+    } finally {
+      s.stop(true);
+    }
+  });
+
+  test("POST /api/goals/:id/cancel membatalkan goal; kedua kali ditolak", async () => {
+    const { serve } = await import("../src/gateway.ts");
+    const { h } = make(ws());
+    const g = h.goals.create({ title: "x", status: "needs_review" });
+    const s = serve(h, 0, "127.0.0.1");
+    try {
+      const post = (path: string, body: object) => fetch(`http://127.0.0.1:${s.port}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const r = await post(`/api/goals/${g.id}/cancel`, { reason: "digantikan" });
+      expect(r.status).toBe(200);
+      expect((await r.json()).status).toBe("cancelled");
+      expect((await post(`/api/goals/${g.id}/cancel`, {})).status).toBe(400);
+      expect((await post(`/api/goals/${g.id}/resume`, {})).status).toBe(400);
+      expect((await post(`/api/goals/goal_nope/cancel`, {})).status).toBe(404);
     } finally {
       s.stop(true);
     }
