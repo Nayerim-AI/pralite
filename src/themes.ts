@@ -421,6 +421,8 @@ function validateLayoutPatch(raw: unknown, label: string): ValidationResult<Layo
     if (typeof s.statusBar === "boolean") patch.structure.statusBar = s.statusBar;
     if (typeof s.density === "string" && DENSITIES.has(s.density as DensityMode)) patch.structure.density = s.density as DensityMode;
     if (s.defaultView === "hasil" || s.defaultView === "proses") patch.structure.defaultView = s.defaultView;
+    if (typeof s.office === "boolean") patch.structure.office = s.office;
+    if (typeof s.officeWeather === "boolean") patch.structure.officeWeather = s.officeWeather;
   }
   return { ok: true, value: patch };
 }
@@ -548,7 +550,7 @@ export function validateLayoutSpec(
   };
 }
 
-const SLOTS = new Set<ModSpec["slot"]>(["header", "sidebar", "footer", "style", "overlay"]);
+const SLOTS = new Set<ModSpec["slot"]>(["header", "sidebar", "footer", "style", "overlay", "stage"]);
 
 export function validateModSpec(
   raw: unknown,
@@ -739,8 +741,10 @@ function applyPatch(
     if (patch.structure.inspector !== undefined) state.structure.inspector = patch.structure.inspector;
     if (patch.structure.rail !== undefined) state.structure.rail = patch.structure.rail;
     if (patch.structure.statusBar !== undefined) state.structure.statusBar = patch.structure.statusBar;
-    if (patch.structure.density !== undefined) state.structure.density = patch.structure.density;
+    if (typeof patch.structure.density === "string") state.structure.density = patch.structure.density;
     if (patch.structure.defaultView !== undefined) state.structure.defaultView = patch.structure.defaultView;
+    if (typeof patch.structure.office === "boolean") state.structure.office = patch.structure.office;
+    if (typeof patch.structure.officeWeather === "boolean") state.structure.officeWeather = patch.structure.officeWeather;
   }
 }
 
@@ -793,6 +797,8 @@ export function resolveLook(catalog: GalleryCatalog, settings: LookSettings = {}
       statusBar: layout.structure?.statusBar ?? true,
       density: layout.structure?.density ?? "comfortable",
       defaultView: layout.structure?.defaultView ?? "hasil",
+      office: layout.structure?.office ?? false,
+      officeWeather: layout.structure?.officeWeather ?? false,
     },
   };
 

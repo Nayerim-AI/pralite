@@ -93,6 +93,16 @@ describe("theme & layout engine", () => {
     expect(r.variants.light.vars["--accent"]).toBe("#ff5500");
     expect(r.enabledMods.map((m) => m.id)).toEqual(["token-meter", "crt-scanlines"]);
     expect(r.modCss).toContain("mod:crt-scanlines");
+
+    const office = resolveLook(cat, {
+      layout: "office",
+      appearance: "light",
+      layoutOptions: { office: { palette_mode: "cream", office_weather: true } },
+    });
+    expect(office.warnings).toEqual([]);
+    expect(office.structure.office).toBe(true);
+    expect(office.structure.officeWeather).toBe(true);
+    expect(office.variants.light.themeId).toBe("office-cream");
   });
 
   test("file JSON rusak atau warna berbahaya tidak menjatuhkan catalog, fallback tetap aman", () => {

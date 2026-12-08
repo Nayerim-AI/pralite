@@ -48,6 +48,8 @@ export interface LayoutStructureSpec {
   statusBar?: boolean;
   density?: DensityMode;
   defaultView?: "hasil" | "proses";
+  office?: boolean;
+  officeWeather?: boolean;
 }
 
 export interface LayoutPatch {
@@ -100,7 +102,7 @@ export interface ModSpec {
   kind: ItemKind;
   source: ItemSource;
   description: string;
-  slot: "header" | "sidebar" | "footer" | "style" | "overlay";
+  slot: "header" | "sidebar" | "footer" | "style" | "overlay" | "stage";
   tags: string[];
   updated: string;
   clonedFrom?: { id: string; source?: ItemSource };
@@ -437,6 +439,41 @@ export const BUILTIN_THEMES: ThemeSpec[] = [
       working: "#806000",
       blocked: "#cc0000",
       blue: "#0000aa",
+    },
+  },
+  {
+    id: "office-cream",
+    title: "Office Cream",
+    author: "DustyPolk · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Palet krem hangat ala dinding kantor pixel, kayu oak muda, dan tinta ungu-kopi yang teduh.",
+    tags: ["light", "warm", "pastel", "office"],
+    updated: "2026-12-08",
+    background: "#fdf8ee",
+    foreground: "#3b2f3d",
+    selection: "#eddcc4",
+    cursor: "#2f9a50",
+    ansi: [
+      "#3b2f3d", "#c94545", "#2f9a50", "#b87414", "#3d78c8", "#8b64b8", "#2b8a88", "#6d5c69",
+      "#8b7982", "#e05252", "#4fb477", "#d9922b", "#5b98e8", "#a882d6", "#3da8a4", "#241b26",
+    ],
+    colors: {
+      canvas: "#efe2cd",
+      chrome: "#f5ead7",
+      surface: "#fbf3e4",
+      raised: "#f3e6cf",
+      code: "#f7efe0",
+      border: "#dcc6aa",
+      input: "#c3a682",
+      muted: "#7a6872",
+      dim: "#9b8a90",
+      accent: "#3d8e5c",
+      accent_foreground: "#fffaf2",
+      done: "#2f9a50",
+      working: "#d9822b",
+      blocked: "#d94f4f",
+      blue: "#3d8be0",
     },
   },
 ];
@@ -885,6 +922,62 @@ export const BUILTIN_LAYOUTS: LayoutSpec[] = [
     },
     recipe: "Terinspirasi Kanso & Control Panel: ruang baca lapang 14px, palet Moss/Paper otomatis, inspektur disembunyikan secara default.",
   },
+  {
+    id: "office",
+    title: "Pixel Office",
+    author: "DustyPolk · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Kantor pixel-art hidup di atas workspace: agen mengetik di meja, ngopi, tidur siang, confetti saat selesai, + intern hewan & kucing kantor.",
+    tags: ["office", "pixel", "light", "dark", "fun"],
+    updated: "2026-12-08",
+    theme: { light: "office-cream", dark: "catppuccin-mocha" },
+    look: {
+      monoFont: '"JetBrains Mono", ui-monospace, monospace',
+      uiFont: '"Geist", system-ui, sans-serif',
+      fontSize: 13,
+      radius: 10,
+      gap: 8,
+      surface: "sheet",
+    },
+    structure: {
+      sidebar: "left",
+      inspector: "right",
+      rail: true,
+      statusBar: true,
+      density: "comfortable",
+      office: true,
+      officeWeather: false,
+    },
+    options: {
+      palette_mode: {
+        kind: "choice",
+        label: "Suasana ruang kerja",
+        default: "auto",
+        choices: [
+          { value: "auto", label: "Auto (Cream / Mocha)" },
+          { value: "cream", label: "Krem Hangat" },
+          { value: "mocha", label: "Malam Nyaman" },
+        ],
+        set: {
+          auto: { theme: { light: "office-cream", dark: "catppuccin-mocha" } },
+          cream: { theme: "office-cream" },
+          mocha: { theme: "catppuccin-mocha" },
+        },
+      },
+      office_weather: {
+        kind: "switch",
+        label: "Cuaca asli di jendela",
+        description: "Aktifkan untuk meminta kondisi cuaca lokal via ipapi.co & Open-Meteo (default mati).",
+        default: false,
+        set: {
+          on: { structure: { officeWeather: true } },
+          off: { structure: { officeWeather: false } },
+        },
+      },
+    },
+    recipe: "Adaptasi MIT dari DustyPolk/herdr-office: strip pixel-art office interaktif di atas ruang kerja dengan palet hangat dan animasi status agen real-time.",
+  },
 ];
 
 export const BUILTIN_MODS: ModSpec[] = [
@@ -981,5 +1074,18 @@ export const BUILTIN_MODS: ModSpec[] = [
 .cell.closed:not(.expanded) { opacity: 0.68; transition: opacity .15s ease; }
 .cell.closed:hover { opacity: 1; }`,
     recipe: "Mempersempit lebar baca menjadi 76ch rata tengah dan meredupkan sel berstatus closed.",
+  },
+  {
+    id: "office",
+    title: "Pixel Office Strip",
+    author: "DustyPolk · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Tambahkan kantor pixel-art animasi ke layout mana saja: tiap agen & asisten punya meja, intern hewan untuk bead aktif, dan kucing kantor.",
+    slot: "stage",
+    tags: ["office", "pixel", "agents", "widget"],
+    updated: "2026-12-08",
+    widget: "office",
+    recipe: "Memasang strip #officeStage (ctrl+shift+i untuk buka/tutup) di atas workspace menggunakan sprite pixel MIT dari DustyPolk/herdr-office.",
   },
 ];
