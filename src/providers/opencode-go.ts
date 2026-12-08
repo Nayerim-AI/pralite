@@ -7,7 +7,8 @@
 import type { AuthStore } from "./auth-store.ts";
 import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Msg, type Provider } from "./types.ts";
 
-export const USER_AGENT = "pralite/0.1";
+import { USER_AGENT } from "../version.ts";
+export { USER_AGENT };
 
 export class OpencodeGoProvider implements Provider {
   readonly name = "opencode-go";

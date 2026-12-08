@@ -1,0 +1,72 @@
+# Changelog
+
+Semua perubahan penting Pralite dicatat di sini. Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/),
+versi mengikuti [Semantic Versioning](https://semver.org/lang/id/). Selama masih `0.x`, versi minor (0.**y**.0) boleh membawa
+perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat upgrade**.
+
+## [Belum dirilis]
+
+## [0.2.0] — 2026-12-08
+
+Rilis besar pertama setelah MVP: provider Claude, Discord & Telegram, dashboard ADE "Notebook" dengan tab Hasil,
+profile + memori 3 lapis + hemat token, login PIN, dan galeri tema.
+
+### Ditambahkan
+- **Provider Claude Code** (CLI resmi `claude`, login langganan) sebagai provider utama, dengan **Claude Console**
+  (`ant auth login`, SDK resmi) sebagai fallback. (#1, #14)
+- **Ganti model**: default global (`pralite model`, dropdown dashboard, `!model` di Discord) dan per goal; daftar model
+  diambil paralel dari tiap provider dengan timeout dan error per provider. (#4, #5, #6)
+- **Integrasi Discord**: perintah `!goal`, `!status`, `!pause`, `!resume`, `!fu`, `!model`, `!i`, notifikasi goal
+  selesai/gagal, follow-up jalan, dan run macet; hanya user di `discord.allowUsers` yang boleh memberi perintah. (#2)
+- **Dashboard ADE "Notebook"** bertema terminal: daftar sesi, satu sel per langkah, instruksi ke agen yang sedang jalan,
+  sisipkan langkah, panel file + diff. (#3, #4)
+- **Tab Hasil**: hasil akhir goal ditulis agen ke `hasil/<goal-id>.md` (bisa dibuka & diunduh), draf laporan terakhir
+  selama goal berjalan, checklist langkah beserta hasilnya, daftar file yang dibuat agen; markdown dirender. Rincian
+  kerja agen dipindah ke tab Proses. (#7)
+- **Profile** bawaan (`coder`, `reviewer`, `researcher`, `ops`, `asisten`) + `profile.json` sendiri: allowlist tool,
+  model per keperluan, aturan bertanya balik. Evaluasi goal dikerjakan `reviewer`. (#9)
+- **Memori 3 lapis**: `USER.md` global, `MEMORY.md` per profile, `PROJECT.md` per workspace; memori lama dimigrasi
+  otomatis. (#9)
+- **Hemat token & biaya**: prompt caching, output tool lama dipangkas jadi stub (`recall`), compaction dengan model
+  murah, catatan serah-terima antar langkah; biaya per run/goal/hari, cache hit rate, `pralite usage`, `--budget-usd`. (#9)
+- **Asisten pribadi via Telegram** (`pralite assistant`, `pralite chat`): reminder, todo, catatan, cari riwayat,
+  delegasi ke worker di proyek lain. (#9)
+- **Sandbox shell** opsional (`tools.sandbox: "bwrap" | "docker"`). (#9)
+- **Login PIN dashboard** (`/login`, `pralite pin set|clear|status`): PIN di-hash scrypt, sesi bertanda tangan HMAC,
+  batas percobaan per IP. (#12)
+- **Galeri tema, layout & mod** (tombol *galeri* / `g`, `pralite theme ...`): 11 tema, 9 layout, 6 mod bawaan; bisa
+  dikustomisasi lewat file di `.pralite/` atau `~/.pralite/`. (#13)
+- **Versi** tampil di `pralite version` / `-v`, status bar dashboard, dan User-Agent.
+
+### Diubah
+- Gateway default hanya di `127.0.0.1`; bind ke alamat lain otomatis butuh token (atau PIN). (#2)
+- Konfigurasi global di `~/.pralite/config.json` (bisa dipindah dengan `PRALITE_HOME`), lalu `pralite.config.json`
+  di workspace. Zona waktu user lewat `timezone` (default `Asia/Jakarta`). (#9)
+- Panel kanan dashboard (file, memori, runs, log) tersembunyi secara default — buka dengan tombol *panel* atau `\`. (#7)
+
+### Keamanan
+- Token gateway + cookie HttpOnly/SameSite=Strict, proteksi CSRF dan DNS rebinding. (#2)
+- Kredensial provider/bot tidak lagi diwariskan ke shell agen; `reviewer` tidak punya akses shell. (#9)
+- Header `Authorization` dikirim saat mengambil daftar model OpenCode Go / router OpenAI-compatible. (#12)
+
+### Perlu diperhatikan saat upgrade dari 0.1.0
+- Jalankan `git pull` lalu `bun install` (ada dependensi baru `@anthropic-ai/sdk`), kemudian restart `pralite serve`.
+- Dashboard yang diakses dari jaringan (bukan `127.0.0.1`) sekarang **wajib** token atau PIN. Pakai URL `?token=...`
+  yang dicetak saat `serve`, atau pasang PIN (`pralite pin set`, sebaiknya ≥ 8 digit).
+- Memori lama `.pralite/memory/MEMORY.md` + `USER.md` dipindah otomatis ke susunan 3 lapis saat pertama jalan.
+- Database mendapat kolom/tabel baru secara otomatis; tidak perlu migrasi manual.
+
+## [0.1.0] — 2026-12-07
+
+MVP pertama.
+
+### Ditambahkan
+- Goal dengan rencana → kerja per langkah (bead) → evaluasi kriteria, budget token, perintah cek.
+- Watcher: run macet di-abort & dilanjutkan, run dari proses mati dilanjutkan, lease goal.
+- Follow-up terjadwal oleh agen maupun user.
+- `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
+- Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
+
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Nayerim-AI/pralite/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/Nayerim-AI/pralite/releases/tag/v0.1.0

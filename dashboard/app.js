@@ -245,6 +245,7 @@ function render() {
   const T = S.tokens;
   $("#slTok").textContent = `${short(T.tin + T.tcr + T.tcw + T.tout)} token 24 jam · cache ${Math.round(T.hitRate * 100)}%${T.cost ? ` · $${T.cost.toFixed(2)}` : ""}`;
   $("#slTok").title = `input ${fmt.format(T.tin)} · cache read ${fmt.format(T.tcr)} · cache write ${fmt.format(T.tcw)} · output ${fmt.format(T.tout)}`;
+  $("#slVer").textContent = S.version ? `v${S.version}` : "";
   $("#slProc").textContent = `${(S.process.rss / 1e6).toFixed(0)} MB · ${S.owner.split(":")[0]}`;
   renderModWidgets();
 }

@@ -3,6 +3,8 @@
 Agent harness ringan (TypeScript + Bun) terinspirasi Hermes Agent & OpenClaw:
 goals, watcher, follow-up, `.beads` bawaan + kanban, memori agen berbatas, dan dashboard monitoring.
 
+Versi sekarang: **0.2.0** — lihat [CHANGELOG.md](CHANGELOG.md). Cek versi terpasang: `bun src/cli.ts version`.
+
 ## Mulai
 
 ```bash
@@ -132,3 +134,15 @@ Satu goal = satu **sesi**. Tampilan tengah seperti notebook: tiap langkah (bead)
 - **Ganti model**: dropdown kanan atas (default semua goal) dan di kolom instruksi (khusus goal ini). Juga `pralite model opencode-go/kimi-k3`, `pralite model goal <id> chatgpt/gpt-6.2-sol`, atau `!model ...` di Discord.
 - Panel kanan: file yang berubah + diff (`git status`), memori, runs/transkrip, log live.
 - Keyboard: `j`/`k` pindah sesi, `/` instruksi, `n` sesi baru, `1`–`4` tab kanan, `ctrl+k` cari sesi.
+
+## Versi & rilis
+
+Versi mengikuti [SemVer](https://semver.org/lang/id/) dan hanya ditulis di satu tempat: `version` di `package.json`
+(CLI, dashboard, dan User-Agent membacanya dari situ). Selama `0.x`: fitur baru / perubahan tidak kompatibel → naik minor
+(`0.3.0`), perbaikan saja → naik patch (`0.2.1`).
+
+Setiap PR yang mengubah perilaku menambah satu baris di bagian **[Belum dirilis]** di `CHANGELOG.md`. Saat rilis:
+
+1. PR rilis: ubah `version` di `package.json`, pindahkan isi **[Belum dirilis]** ke bagian versi baru + tanggal, perbarui link perbandingan di bawah file.
+2. Setelah PR di-merge: `git tag -a vX.Y.Z -m "Pralite X.Y.Z" && git push origin vX.Y.Z`.
+3. `gh release create vX.Y.Z --title "Pralite X.Y.Z" --notes-file <catatan>` (isi = bagian versi itu di CHANGELOG).
