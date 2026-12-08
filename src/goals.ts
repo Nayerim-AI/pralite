@@ -18,7 +18,7 @@ import { HANDOFF } from "./agent/tools.ts";
 import { loadProfile, type AskBack, type Profile } from "./profiles.ts";
 import { isoLocal } from "./time.ts";
 
-export type GoalStatus = "active" | "waiting" | "paused" | "done" | "failed" | "budget_exhausted" | "needs_review";
+export type GoalStatus = "active" | "waiting" | "paused" | "done" | "failed" | "budget_exhausted" | "needs_review" | "cancelled";
 
 export interface Goal {
   id: string;
@@ -62,7 +62,8 @@ export class Goals {
     model?: string;
   }): Goal {
     const id = shortId("goal");
-    const criteria = input.criteria?.trim() || input.title;
+    // salah diagnosis "bead_close tidak tersedia" dari run lama jangan sampai jadi larangan di kriteria goal baru
+    const criteria = scrubToolMisfire(input.criteria?.trim() ?? "") || input.title;
     const profile = loadProfile(this.h.cfg, input.profile || this.h.cfg.goal.defaultProfile);
     if (profile.mode !== "worker") throw new Error(`profile "${profile.name}" bukan profile worker`);
     const epic = this.h.beads.create({ title: input.title, description: `Goal ${id}\nKriteria selesai:\n${criteria}`, issue_type: "epic", priority: 1, labels: ["goal"] });
@@ -96,9 +97,34 @@ export class Goals {
     for (const r of this.h.db.query("SELECT id FROM runs WHERE goal_id=? AND status='running'").all(id) as any[]) this.h.aborts.get(r.id)?.abort("paused");
   }
 
-  resume(id: string) {
+  /**
+   * Batalkan goal: hentikan run yang jalan, tutup bead yang tersisa, batalkan follow-up pending.
+   * Final — goal yang dibatalkan tidak dibangunkan lagi oleh watcher/scheduler dan tidak bisa dilanjutkan.
+   */
+  cancel(id: string, reason?: string) {
     const g = this.get(id);
     if (!g) throw new Error(`goal ${id} tidak ada`);
+    if (g.status === "done" || g.status === "cancelled") throw new Error(`goal ${id} sudah ${g.status === "done" ? "selesai" : "dibatalkan"}`);
+    const why = reason?.trim() || "dibatalkan user";
+    this.setStatus(id, "cancelled", { last_error: why });
+    for (const r of this.h.db.query("SELECT id FROM runs WHERE goal_id=? AND status='running'").all(id) as any[]) this.h.aborts.get(r.id)?.abort("cancelled");
+    for (const f of this.h.followups.pending(id)) this.h.followups.cancel(f.id);
+    const close = `goal dibatalkan: ${why}`;
+    for (const b of this.h.beads.children(g.epic_id)) if (b.status !== "closed") this.h.beads.close(b.id, close);
+    if (this.h.beads.get(g.epic_id)?.status !== "closed") this.h.beads.close(g.epic_id, close);
+    this.h.bus.emit("goal.cancelled", { goal_id: id, bead_id: g.epic_id }, { reason: why });
+    return this.get(id)!;
+  }
+
+  private mustOpen(id: string) {
+    const g = this.get(id);
+    if (!g) throw new Error(`goal ${id} tidak ada`);
+    if (g.status === "cancelled") throw new Error(`goal ${id} sudah dibatalkan — buat goal baru`);
+    return g;
+  }
+
+  resume(id: string) {
+    const g = this.mustOpen(id);
     if (g.status === "budget_exhausted") throw new Error("budget habis — naikkan budget dulu (pralite goal budget <id> <token>)");
     this.h.db.query("UPDATE goals SET evaluations=0 WHERE id=? AND status IN ('needs_review','failed')").run(id);
     this.setStatus(id, "active");
@@ -115,8 +141,7 @@ export class Goals {
    * Kalau tidak → jadi bead prioritas tinggi lalu goal dibangunkan.
    */
   instruct(id: string, text: string) {
-    const g = this.get(id);
-    if (!g) throw new Error(`goal ${id} tidak ada`);
+    const g = this.mustOpen(id);
     this.h.beads.update(g.epic_id, { note: `instruksi user: ${text}` });
     const running = this.h.db.query("SELECT id FROM runs WHERE goal_id=? AND status='running'").get(id) as any;
     if (running && this.h.aborts.has(running.id)) {
@@ -136,8 +161,7 @@ export class Goals {
 
   /** Sisipkan langkah (bead) setelah bead `after`; bead yang tadinya menunggu `after` kini menunggu langkah baru. */
   insertStep(id: string, title: string, after?: string) {
-    const g = this.get(id);
-    if (!g) throw new Error(`goal ${id} tidak ada`);
+    const g = this.mustOpen(id);
     const b = this.h.beads.create({ title, parent: g.epic_id, blocked_by: after ? [after] : [], labels: ["user"] });
     if (after)
       for (const k of this.h.beads.children(g.epic_id))
@@ -183,12 +207,13 @@ export class Goals {
 
   /** Mulai (atau lanjutkan) loop goal di proses ini. Tidak melakukan apa-apa kalau dipegang proses lain. */
   start(id: string): Promise<void> {
+    if (this.get(id)?.status === "cancelled") return Promise.resolve();
     const existing = this.loops.get(id);
     if (existing) return existing;
     if (!this.acquire(id)) return Promise.resolve();
     const lease = setInterval(() => this.acquire(id), Math.max(1000, this.h.cfg.watcher.leaseMs / 3));
     const p = this.loop(id)
-      .catch((e) => this.setStatus(id, "failed", { last_error: e?.message ?? String(e) }))
+      .catch((e) => { if (this.get(id)?.status !== "cancelled") this.setStatus(id, "failed", { last_error: e?.message ?? String(e) }); })
       .finally(() => {
         clearInterval(lease);
         this.release(id);
@@ -384,7 +409,7 @@ export class Goals {
     if (g) {
       const kids = h.beads.children(g.epic_id);
       const p = h.beads.progress(g.epic_id);
-      brief += `# GOAL ${g.id}: ${g.title}\nKriteria selesai:\n${g.criteria}\n${g.check_cmd ? `Perintah cek otomatis: ${g.check_cmd}\n` : ""}`;
+      brief += `# GOAL ${g.id}: ${g.title}\nKriteria selesai:\n${scrubToolMisfire(g.criteria)}\n${g.check_cmd ? `Perintah cek otomatis: ${g.check_cmd}\n` : ""}`;
       brief += `Budget: ${g.used_tokens}/${g.budget_tokens} token${g.budget_usd != null ? ` · $${g.used_cost_usd.toFixed(3)}/$${g.budget_usd}` : ""}. Progres: ${p.closed}/${p.total} bead closed.\n\n## Bead (epic ${g.epic_id})\n`;
       brief += kids.map((k) => `- ${k.id} [${k.status}] p${k.priority} ${k.title}${h.beads.blockers(k).length ? ` (blocked by ${h.beads.blockers(k).map((x) => x.id).join(",")})` : ""}${k.close_reason ? ` → ${k.close_reason.slice(0, 160)}` : ""}`).join("\n") || "(belum ada)";
       // catatan serah-terima dari bead yang sudah selesai (context run lama sudah dibuang)
@@ -397,7 +422,7 @@ export class Goals {
       const fu = h.followups.pending(g.id);
       if (fu.length) brief += `\n\n## Follow-up pending\n${fu.map((f) => `- ${f.id} ${isoLocal(f.due_at, h.cfg.timezone)} ${f.note}`).join("\n")}`;
     }
-    if (bead) brief += `\n\n## BEAD AKTIF ${bead.id}\n${bead.title}\n${bead.description ?? ""}${bead.notes ? `\nCatatan:\n${scrubToolMisfire(bead.notes.slice(-2000))}` : ""}`;
+    if (bead) brief += `\n\n## BEAD AKTIF ${bead.id}\n${bead.title}\n${scrubToolMisfire(bead.description ?? "")}${bead.notes ? `\nCatatan:\n${scrubToolMisfire(bead.notes.slice(-2000))}` : ""}`;
     brief += `\n\nWaktu sekarang: ${isoLocal(Date.now(), h.cfg.timezone)}`;
     const stable = `${fitTokens(base, b.system)}\n\n# MEMORI\n${fitTokens(h.memory.forProfile(profile.name).renderPrompt(), b.memory)}\n\n`;
     return { system: stable + fitTokens(brief, b.brief), systemStableChars: stable.length, profile: profile.name };

@@ -32,6 +32,7 @@ const STATUS_TEXT: Record<string, string> = {
   failed: "❌ gagal",
   needs_review: "🟠 perlu review",
   budget_exhausted: "💸 budget habis",
+  cancelled: "🚫 dibatalkan",
   waiting: "⏳ menunggu follow-up",
 };
 

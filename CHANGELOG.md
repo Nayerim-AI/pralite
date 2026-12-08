@@ -6,6 +6,17 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Batalkan goal** dari dashboard (tombol "batalkan" di header goal, dengan alasan opsional), `POST /api/goals/:id/cancel`,
+  dan `pralite goal cancel <id> [alasan]`. Run yang jalan dihentikan, bead tersisa dan epic ditutup, follow-up pending
+  dibatalkan. Goal berstatus `cancelled` keluar dari "Butuh perhatian", tidak dibangunkan lagi oleh watcher/follow-up,
+  dan tidak bisa dilanjutkan — buat goal baru kalau perlu.
+
+### Diperbaiki
+- Worker tidak lagi berhenti tanpa menutup bead saat menolak `bead_update`/`bead_close` dengan alasan "dilarang" atau
+  "tidak tersedia" tanpa menyebut error aslinya: klaim itu kini ikut memicu teguran harness. Larangan tool bead warisan
+  run lama juga dibuang dari kriteria goal baru, kriteria yang dibaca worker, dan deskripsi bead.
+
 ## [0.7.0] — 2026-12-08
 
 Asisten bisa mempelajari preferensi eksplisit dari percakapan, serta mencari, membaca, mengubah, dan menghapus catatan.

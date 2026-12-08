@@ -4,7 +4,7 @@ import { createAsistenPage } from "./asisten.js";
 import { createChatPage } from "./chat.js";
 import { $, ago, CH_ICON, CH_LABEL, esc, get, short, stamp, usd, when } from "./util.js";
 
-const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review" };
+const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review", cancelled: "dibatalkan" };
 const ST_CLASS = { online: "ok", offline: "warn", error: "err", not_configured: "", idle: "" };
 const ST_LABEL = { online: "online", offline: "offline", error: "error", not_configured: "belum diatur", idle: "siap" };
 
