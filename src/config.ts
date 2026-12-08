@@ -71,6 +71,8 @@ export interface Config {
     chatgptCheap?: string;
   };
   memory: {
+    /** full = masukkan seluruh catatan; search = ambil saat dibutuhkan */
+    promptMode: "full" | "search";
     /** batas karakter fakta proyek (<workspace>/.pralite/memory/PROJECT.md) */
     memoryChars: number;
     /** batas karakter profil user global (~/.pralite/USER.md) */
@@ -139,6 +141,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
     claude: { model: "claude-opus-5-5", effort: "high", fallbacks: true, cheapModel: "claude-haiku-5-5", cacheTtl: "5m" },
   },
   memory: {
+    promptMode: "full",
     memoryChars: 4000,
     userChars: 2000,
     profileChars: 3000,

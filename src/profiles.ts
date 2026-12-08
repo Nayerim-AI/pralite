@@ -25,11 +25,12 @@ export interface Profile {
   budgetTokens?: number;
 }
 
-const MEM = ["memory_add", "memory_replace", "memory_remove"];
+const MEM = ["memory_add", "memory_replace", "memory_remove", "memory_search"];
 export const ASSISTANT_TOOLS = [
   "reminder_add", "reminder_list", "reminder_cancel", "reminder_snooze",
   "todo_add", "todo_list", "todo_update",
   "note_add", "note_search", "search_history",
+  "memory_learn",
   "workspace_list", "delegate", "delegation_status",
 ];
 const BEAD_READ = ["bead_create", "bead_list", "bead_show"];

@@ -10,7 +10,7 @@ import type { Assistant } from "./assistant.ts";
 import type { Item } from "./items.ts";
 import { listWorkspaces } from "./workspaces.ts";
 
-type Ctx = ToolCtx & { assistant: Assistant; chatId?: string };
+type Ctx = ToolCtx & { assistant: Assistant; chatId?: string; userText?: string; preferencePrompt?: boolean };
 
 const obj = (props: Record<string, any>, required: string[] = []) => ({ type: "object", properties: props, required, additionalProperties: false });
 const str = (description: string) => ({ type: "string", description });
@@ -185,7 +185,30 @@ const delegateTools: Tool[] = [
     },
   },
 ];
+const memoryLearnTool: Tool = {
+  def: {
+    name: "memory_learn",
+    description:
+      "Simpan hanya preferensi berkelanjutan atau koreksi eksplisit dari pesan user saat ini. Sertakan kutipan literal sebagai evidence, key stabil, dan value singkat. Pakai key yang sama untuk memperbarui preferensi lama; jangan simpan permintaan sesaat atau kesimpulanmu sendiri.",
+    parameters: obj({
+      kind: { type: "string", enum: ["preference", "correction"] },
+      key: str("key stabil, mis. response_style atau reminder_lead"),
+      value: str("nilai preferensi/koreksi yang sudah dinormalisasi"),
+      evidence: str("kutipan literal dari pesan user saat ini"),
+    }, ["kind", "key", "value", "evidence"]),
+  },
+  run(a, ctx: Ctx) {
+    if (!ctx.userText) throw new Error("Pesan user saat ini tidak tersedia.");
+    return JSON.stringify(ctx.memory.learnUserSignal(
+      a.kind, a.key, a.value, a.evidence, ctx.userText, ctx.preferencePrompt === true,
+    ));
+  },
+};
+
 
 export function assistantTools(): Tool[] {
-  return [...reminderTools, ...todoTools, ...memoryToolsFor(["user", "profile"]), ...delegateTools];
+  const allMemory = memoryToolsFor(["user", "profile"]);
+  const search = allMemory.filter((tool) => tool.def.name === "memory_search");
+  const profileMemory = memoryToolsFor(["profile"]).filter((tool) => tool.def.name !== "memory_search");
+  return [...reminderTools, ...todoTools, ...search, ...profileMemory, memoryLearnTool, ...delegateTools];
 }

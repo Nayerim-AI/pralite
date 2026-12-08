@@ -406,6 +406,52 @@ describe("asisten", () => {
     expect((a.h.db.query("SELECT COUNT(*) n FROM chat_sessions WHERE closed_at IS NULL").get() as any).n).toBe(0);
   });
 
+  test("memori belajar dari preferensi eksplisit dan memperbarui nilai saat dikoreksi", async () => {
+    const { a, p } = await assistant((req) => {
+      let userIndex = req.messages.length - 1;
+      while (userIndex >= 0 && req.messages[userIndex].role !== "user") userIndex--;
+      const user = req.messages[userIndex];
+      const text = user?.role === "user" ? user.content : "";
+      const learned = req.messages.slice(userIndex + 1).some((message) => message.role === "tool" && message.name === "memory_learn");
+      if (!learned && text.includes("Aku lebih suka jawaban singkat.")) {
+        return { toolCalls: [call("memory_learn", { kind: "preference", key: "response_style", value: "singkat", evidence: "Aku lebih suka jawaban singkat." })] };
+      }
+      if (!learned && text.includes("Koreksi: sebenarnya aku lebih suka jawaban detail.")) {
+        return { toolCalls: [call("memory_learn", { kind: "correction", key: "response_style", value: "detail", evidence: "Koreksi: sebenarnya aku lebih suka jawaban detail." })] };
+      }
+      return { text: "Siap." };
+    });
+    const memory = a.h.memory.forProfile("asisten", false);
+    await a.chat("42", "Aku lebih suka jawaban singkat.");
+    expect(memory.entries("user")).toEqual(["pref: response_style=singkat"]);
+    await a.chat("42", "Koreksi: sebenarnya aku lebih suka jawaban detail.");
+    expect(memory.entries("user")).toEqual(["pref: response_style=detail"]);
+    expect(p.reqs[0].system).toContain("memory_learn");
+    expect(p.reqs[0].tools.map((tool) => tool.name)).toContain("memory_learn");
+    expect(() => memory.learnUserSignal("preference", "shopping", "beli susu", "Beli susu besok", "Beli susu besok"))
+      .toThrow(/sinyal preferensi\/koreksi eksplisit/);
+    expect(() => memory.learnUserSignal("preference", "response_style", "singkat", "Aku lebih suka singkat", "Aku suka detail"))
+      .toThrow(/kutipan literal/);
+  });
+
+  test("jawaban langsung atas pertanyaan preferensi bisa dipelajari", async () => {
+    const { a } = await assistant((req) => {
+      let userIndex = req.messages.length - 1;
+      while (userIndex >= 0 && req.messages[userIndex].role !== "user") userIndex--;
+      const user = req.messages[userIndex];
+      const text = user?.role === "user" ? user.content : "";
+      const learned = req.messages.slice(userIndex + 1).some((message) => message.role === "tool" && message.name === "memory_learn");
+      if (!learned && text.includes("Atur reminder meeting.")) return { text: "Berapa menit sebelum meeting kamu ingin diingatkan?" };
+      if (!learned && text.includes("15 menit")) {
+        return { toolCalls: [call("memory_learn", { kind: "preference", key: "reminder_lead", value: "15 menit", evidence: "15 menit" })] };
+      }
+      return { text: "Siap." };
+    });
+    await a.chat("42", "Atur reminder meeting.");
+    await a.chat("42", "15 menit");
+    expect(a.h.memory.entries("user")).toContain("pref: reminder_lead=15 menit");
+  });
+
   test("todo someday + rekap mingguan", async () => {
     const { a, sent } = await assistant(() => ({ text: "ok" }));
     a.items.addTodo({ title: "baca One Piece ch.10" });

@@ -141,6 +141,21 @@ export class Assistant {
   private openSession(chatId: string) {
     return this.h.db.query("SELECT * FROM chat_sessions WHERE chat_id=? AND closed_at IS NULL ORDER BY started_at DESC LIMIT 1").get(chatId) as any;
   }
+  private lastAssistantAskedForPreference(runId: string) {
+    const rows = this.h.db.query(
+      "SELECT body FROM messages WHERE run_id=? AND role='assistant' AND compacted=0 ORDER BY id DESC LIMIT 8",
+    ).all(runId) as { body: string }[];
+    for (const row of rows) {
+      try {
+        const message = JSON.parse(row.body) as { content?: unknown };
+        if (typeof message.content !== "string" || !message.content.trim()) continue;
+        const text = message.content.trim();
+        return /\?\s*$/.test(text) && /(?:preferensi|pref:|berapa menit[^?]*(?:diingatkan|reminder|pengingat)|ingin[^?]*(?:diingatkan|reminder|pengingat))/i.test(text);
+      } catch {}
+    }
+    return false;
+  }
+
 
   /** alasan sesi harus ditutup, atau null */
   expired(s: { last_at: number; started_at: number }, at = Date.now()): string | null {
@@ -155,11 +170,12 @@ export class Assistant {
       await this.closeSession(s.id, this.expired(s)!);
       s = undefined;
     }
+    const preferencePrompt = !!s && this.lastAssistantAskedForPreference(s.run_id);
     const at = Date.now();
     const prompt = `[${fmtLocal(at, this.tz)} ${tzLabel(this.tz)}] ${text}`;
     const profile = this.profile();
     const tools = assistantTools().filter((t) => !profile.tools || profile.tools.includes(t.def.name));
-    const extra = { assistant: this, chatId };
+    const extra = { assistant: this, chatId, userText: text, preferencePrompt };
     let r;
     if (!s) {
       const system = this.system(chatId, profile);
@@ -240,11 +256,14 @@ export class Assistant {
     const ask =
       profile.askBack === "always" ? "Kalau ada detail yang kurang, SELALU tanya dulu sebelum bertindak."
       : profile.askBack === "never" ? "Jangan bertanya balik: pakai preferensi tersimpan atau pilihan paling wajar, lalu sebutkan asumsimu."
-      : "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cek dulu preferensi `pref:` di memori USER; kalau belum ada, tanya SEKALI, lalu simpan jawabannya dengan memory_add(target=user, text=\"pref: <kunci>=<nilai>\") supaya lain kali tidak perlu tanya.";
+      : this.cfg.memory.promptMode === "search"
+        ? "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cari preferensi dengan memory_search(query=\"pref:\", target=\"user\"); kalau belum ada, tanya SEKALI. Jika user menjawab pertanyaan preferensi itu, simpan melalui memory_learn(kind=\"preference\", key=\"<kunci>\", value=\"<nilai>\", evidence=\"<kutipan user>\")."
+        : "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cek dulu preferensi `pref:` di memori USER; kalau belum ada, tanya SEKALI. Jika user menjawab pertanyaan preferensi itu, simpan melalui memory_learn(kind=\"preference\", key=\"<kunci>\", value=\"<nilai>\", evidence=\"<kutipan user>\").";
     return [
       profile.persona,
       "",
       "Aturan:",
+      "- Belajar hanya dari preferensi berkelanjutan atau koreksi eksplisit di pesan user saat ini: panggil memory_learn sebelum menjawab, kutip evidence persis, dan gunakan key yang sama saat memperbarui nilai lama. Jawaban langsung atas pertanyaan preferensi yang baru kamu ajukan juga eksplisit. Abaikan permintaan sesaat, dugaan, teks kutipan/hipotetis, dan klaim asisten sendiri; jangan simpan preferensi user lewat memory_add.",
       `- Zona waktu user: ${this.tz} (${tzLabel(this.tz)}). Teks [..] di awal tiap pesan user = waktu sekarang.`,
       `- reminder_add: \`when\` WAJIB ISO 8601 dengan offset, mis. ${isoLocal(t, this.tz).slice(0, 11)}10:00:00${isoLocal(t, this.tz).slice(19)}, atau relatif (15m, 2h). Hitung tanggalnya sendiri dari waktu sekarang.`,
       `- Setelah membuat reminder, konfirmasi balik waktu persisnya dalam ${tzLabel(this.tz)} (pakai when_local dari hasil tool).`,
@@ -256,7 +275,7 @@ export class Assistant {
       "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Tanpa markdown berat (Telegram).",
       "",
       "# MEMORI",
-      fitTokens(this.h.memory.forProfile(profile.name, false).render(), 1500),
+      fitTokens(this.h.memory.forProfile(profile.name, false).renderPrompt(), 1500),
       "",
       `# AGENDA (saat sesi mulai, ${fmtLocal(t, this.tz, false)} ${p.d}/${p.mo}; untuk data terbaru pakai reminder_list / todo_list)`,
       today.length ? today.map((r) => `- ${fmtLocal(r.due_at!, this.tz, false)} ${r.title}${r.repeat ? ` (${r.repeat})` : ""} [${r.id}]`).join("\n") : "- (tidak ada reminder hari ini)",
