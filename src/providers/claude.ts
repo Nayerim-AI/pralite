@@ -60,8 +60,28 @@ export class ClaudeProvider implements Provider {
   readonly name = "claude";
   readonly handlesRetries = true; // SDK sudah retry 429/5xx/koneksi
   private client?: Anthropic;
-  constructor(private store: AuthStore, readonly model: string, private effort: Effort = "high", private fallbacks = true, client?: Anthropic) {
+  constructor(
+    private store: AuthStore,
+    readonly model: string,
+    private effort: Effort = "high",
+    private fallbacks = true,
+    client?: Anthropic,
+    readonly cheapModel?: string,
+    private cacheTtl: "5m" | "1h" = "5m",
+  ) {
     this.client = client;
+  }
+
+  /**
+   * System prompt sebagai blok: bagian stabil (persona + aturan + memori) diberi breakpoint cache
+   * eksplisit, bagian yang berubah (brief) di belakangnya tanpa marker.
+   */
+  static systemBlocks(system: string, stableChars: number | undefined, ttl: "5m" | "1h") {
+    const cc = ttl === "1h" ? { type: "ephemeral" as const, ttl: "1h" as const } : { type: "ephemeral" as const };
+    const cut = stableChars && stableChars > 0 && stableChars < system.length ? stableChars : system.length;
+    const blocks: any[] = [{ type: "text", text: system.slice(0, cut) || "(kosong)", cache_control: cc }];
+    if (cut < system.length) blocks.push({ type: "text", text: system.slice(cut) });
+    return blocks;
   }
 
   available() {
@@ -112,8 +132,10 @@ export class ClaudeProvider implements Provider {
           model: req.model ?? this.model,
           max_tokens: 64_000,
           betas: BETAS,
-          system: req.system,
+          system: ClaudeProvider.systemBlocks(req.system, req.systemStableChars, this.cacheTtl),
           messages: ClaudeProvider.toMessages(req.messages),
+          // caching otomatis untuk ekor percakapan yang terus tumbuh (breakpoint bergerak maju)
+          cache_control: this.cacheTtl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" },
           ...(req.tools.length
             ? { tools: req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters as any, eager_input_streaming: true })) }
             : {}),
@@ -143,7 +165,7 @@ export class ClaudeProvider implements Provider {
     return {
       text: live.filter((b) => b.type === "text").map((b) => b.text).join(""),
       toolCalls: toolUses.map((b) => ({ id: b.id, name: b.name, args: JSON.stringify(b.input ?? {}) })),
-      usage: { input: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), output: u.output_tokens ?? 0 },
+      usage: { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 },
       raw: { provider: this.name, content: echoContent(content) },
     };
   }
