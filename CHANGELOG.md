@@ -6,6 +6,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Workspace Inspector & Live Code Editor** di halaman goal dan chat: file explorer (tree, search nama/isi, CRUD/upload/download, badge Git), editor kode CodeMirror 6 langsung edit dengan autosave, deteksi konflik disk (SHA-256), toolbar & split preview Markdown, diff viewer Unified/Split (`Working Tree` & `vs Branch`), dan browser riwayat `Commits`. Tab `Memori`, `Runs`, dan `Log` tetap tergabung dalam tab bar scrollable, serta panel dapat di-dock, di-resize, dan di-expand penuh.
+
 ## [0.6.3] — 2026-12-08
 
 Konfirmasi delegasi di Telegram jadi ringkas: cukup kartu dengan tombol, tanpa pesan susulan yang mengulang isinya.
