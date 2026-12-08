@@ -6,12 +6,17 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.5.0] — 2026-12-08
+
+Kabar hasil delegasi di Telegram jadi rapi dan informatif: dirangkum asisten dari laporan akhir, laporan lengkap
+dilampirkan.
+
 ### Diubah
 - **Kabar delegasi di Telegram dirangkum asisten**: saat delegasi selesai / gagal / perlu keputusan / budget habis,
   asisten membaca laporan akhir (`hasil/<goal>.md`) dan mengirim rangkuman yang rapi untuk HP (temuan utama, yang perlu
   dicek, langkah lanjut), bukan lagi catatan internal pemeriksa. Laporan lengkap dilampirkan sebagai file. Kalau model
-  gagal / kuota habis, tetap dikabari dengan versi mentah. Pemakaian tercatat dengan purpose `delegation_report`.
-- `delegation_status` punya opsi `report=true` supaya asisten bisa menjawab pertanyaan lanjutan dari isi laporan.
+  gagal / kuota habis, tetap dikabari dengan versi mentah. Pemakaian tercatat dengan purpose `delegation_report`. (#20)
+- `delegation_status` punya opsi `report=true` supaya asisten bisa menjawab pertanyaan lanjutan dari isi laporan. (#20)
 
 ## [0.4.0] — 2026-12-08
 
@@ -119,7 +124,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.4.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Nayerim-AI/pralite/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Nayerim-AI/pralite/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Nayerim-AI/pralite/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Nayerim-AI/pralite/compare/v0.1.0...v0.2.0
