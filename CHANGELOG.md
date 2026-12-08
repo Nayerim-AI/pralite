@@ -6,6 +6,22 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.7.0] — 2026-12-08
+
+Asisten bisa mempelajari preferensi eksplisit dari percakapan, serta mencari, membaca, mengubah, dan menghapus catatan.
+
+### Ditambahkan
+- **Pembelajaran preferensi dari chat**: preferensi eksplisit dan koreksi bahasa sehari-hari dapat disimpan; koreksi
+  menggantikan nilai lama dan permintaan sekali pakai tidak mengubah preferensi. (#32)
+- **Pencarian memori sesuai kebutuhan** dengan `memory.promptMode: "search"`. Default tetap `full`. Aturan tetap
+  dapat dipin secara terpisah lewat `pralite memory pin`. (#32)
+- **Kelola catatan dari chat**: cocokkan kata kunci di judul, isi, atau tag, baca catatan lengkap, edit di tempat,
+  dan hapus tanpa mengganggu catatan lain. Asisten meminta klarifikasi kalau target belum jelas. (#32)
+
+### Diperbaiki
+- Asisten membedakan pencarian kosong dari kegagalan tool dan mengoreksi klaim kegagalan yang tidak tercatat
+  tanpa mengulang penulisan yang sudah berhasil. (#32)
+
 ## [0.6.3] — 2026-12-08
 
 Konfirmasi delegasi di Telegram jadi ringkas: cukup kartu dengan tombol, tanpa pesan susulan yang mengulang isinya.
@@ -199,7 +215,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.6.3...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Nayerim-AI/pralite/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/Nayerim-AI/pralite/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Nayerim-AI/pralite/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Nayerim-AI/pralite/compare/v0.6.0...v0.6.1
