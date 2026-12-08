@@ -33,6 +33,8 @@
     <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
     <button id="galleryBtn" title="Galeri Tema, Layout & Mod  (g · ctrl+shift+l)">galeri</button>
     <button id="panelToggle" aria-pressed="false" title="panel detail: file, memori, runs, log  (\)">panel</button>
+    <button id="pinBtn" title="atur PIN login dashboard">pin</button>
+    <button id="logoutBtn" class="hidden" title="keluar sesi">keluar</button>
     <span id="conn" class="conn" title="koneksi live">● live</span>
   </header>
 
@@ -82,7 +84,7 @@
         <div id="memBars"></div>
         <form id="memForm" class="row">
           <label class="sr" for="memTarget">target</label>
-          <select id="memTarget" name="target"><option value="memory">MEMORY</option><option value="user">USER</option></select>
+          <select id="memTarget" name="target"><option value="project">PROJECT</option><option value="profile">PROFILE</option><option value="user">USER</option></select>
           <label class="sr" for="memText">entri</label>
           <input id="memText" name="text" placeholder="tambah entri memori" required />
           <button type="submit">simpan</button>
@@ -116,7 +118,10 @@
         <label>perintah cek <input name="check_cmd" placeholder="mis. bun test" /></label>
         <label>budget token <input name="budget_tokens" type="number" placeholder="2000000" /></label>
       </div>
-      <label>model <select name="model" id="newModel"></select></label>
+      <div class="row">
+        <label>profile <select name="profile" id="newProfile"></select></label>
+        <label>model <select name="model" id="newModel"></select></label>
+      </div>
       <div class="row end">
         <button type="button" id="newCancel">batal</button>
         <button type="submit" class="primary" value="ok">mulai</button>
@@ -137,6 +142,24 @@
   <dialog id="galleryDlg" class="gallery-dlg" aria-label="Galeri Tema, Layout, dan Mod"></dialog>
   <dialog id="galleryDetailDlg" class="gallery-detail-dlg" aria-label="Detail Tampilan"></dialog>
   <div id="lookToast" class="look-toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="pinDlg">
+    <form id="pinForm" class="newform">
+      <h2>PIN login dashboard</h2>
+      <p id="pinInfo" class="muted small"></p>
+      <label>PIN baru (4–12 digit)
+        <input id="pinNew" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" placeholder="mis. 482910" autocomplete="new-password" />
+      </label>
+      <label>konfirmasi PIN
+        <input id="pinConfirm" name="confirm" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" placeholder="ulangi PIN" autocomplete="new-password" />
+      </label>
+      <p id="pinErr" class="err-msg hidden"></p>
+      <div class="row end">
+        <button type="button" id="pinClear" class="warn hidden">hapus PIN</button>
+        <button type="button" id="pinCancel">tutup</button>
+        <button type="submit" id="pinSave" class="primary">simpan PIN</button>
+      </div>
+    </form>
+  </dialog>
 
   <script type="module" src="app.js"></script>
 </body>
