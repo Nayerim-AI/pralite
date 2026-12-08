@@ -69,7 +69,59 @@ CREATE TABLE IF NOT EXISTS followups (
   created_at TEXT NOT NULL,
   fired_at TEXT
 );
+-- asisten: reminder | todo | note (tabel sendiri, bukan beads)
+CREATE TABLE IF NOT EXISTS items (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,              -- reminder | todo | note
+  title TEXT NOT NULL,
+  body TEXT,
+  due_at INTEGER,                  -- epoch ms UTC (reminder)
+  repeat TEXT,                     -- daily | weekdays | weekly:mon,thu | monthly:15
+  tz TEXT,
+  status TEXT NOT NULL,            -- pending | sending | sent | done | cancelled
+  progress TEXT,
+  tags TEXT,
+  chat_id TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  retry_at INTEGER NOT NULL DEFAULT 0,
+  claimed_at INTEGER NOT NULL DEFAULT 0,
+  sent_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS items_due ON items(kind, status, due_at);
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  close_reason TEXT,
+  system TEXT,                     -- system prompt dibekukan per sesi (cache tetap kena)
+  summary TEXT
+);
+CREATE INDEX IF NOT EXISTS chat_sessions_chat ON chat_sessions(chat_id, closed_at);
+CREATE TABLE IF NOT EXISTS delegations (
+  id TEXT PRIMARY KEY,
+  workspace TEXT NOT NULL,         -- nama di workspaces.json
+  path TEXT NOT NULL,
+  title TEXT NOT NULL,
+  criteria TEXT,
+  check_cmd TEXT,
+  profile TEXT NOT NULL,
+  status TEXT NOT NULL,            -- pending_confirm | created | rejected | finished
+  goal_id TEXT,
+  chat_id TEXT,
+  last_event_id INTEGER NOT NULL DEFAULT 0,
+  last_status TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 `;
+
+const FTS = "CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(content, role UNINDEXED, session_id UNINDEXED, at UNINDEXED)";
 
 export type DB = Database;
 
@@ -78,11 +130,32 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
   db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;");
   db.exec(SCHEMA);
   // migrasi kolom baru (idempoten)
-  for (const sql of ["ALTER TABLE goals ADD COLUMN model TEXT"]) {
+  for (const sql of [
+    "ALTER TABLE goals ADD COLUMN model TEXT",
+    "ALTER TABLE goals ADD COLUMN profile TEXT",
+    "ALTER TABLE goals ADD COLUMN origin TEXT",
+    "ALTER TABLE goals ADD COLUMN used_cost_usd REAL NOT NULL DEFAULT 0",
+    "ALTER TABLE goals ADD COLUMN budget_usd REAL",
+    "ALTER TABLE runs ADD COLUMN tokens_cache_read INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE runs ADD COLUMN tokens_cache_write INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE runs ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0",
+    "ALTER TABLE runs ADD COLUMN stub_before INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE runs ADD COLUMN profile TEXT",
+  ]) {
     try { db.exec(sql); } catch {}
   }
+  try { db.exec(FTS); } catch {} // SQLite tanpa FTS5: search_history jatuh ke LIKE
   return db;
 }
 
 export const now = () => new Date().toISOString();
+
+export const hasFts = (db: DB) => !!db.query("SELECT name FROM sqlite_master WHERE name='chat_fts'").get();
+
+export function kvGet(db: DB, k: string): string | undefined {
+  return (db.query("SELECT v FROM kv WHERE k=?").get(k) as any)?.v ?? undefined;
+}
+export function kvSet(db: DB, k: string, v: string) {
+  db.query("INSERT INTO kv (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v);
+}
 export const shortId = (p: string) => `${p}_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;

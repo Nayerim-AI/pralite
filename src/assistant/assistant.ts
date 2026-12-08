@@ -1,0 +1,477 @@
+/**
+ * Asisten pribadi — proses terpisah (`pralite assistant`) dengan DB sendiri
+ * (~/.pralite/assistant/.pralite/pralite.db).
+ *
+ * - Chat: satu sesi bergulir per chat. Sesi ditutup otomatis saat ganti hari (jam reset, zona waktu
+ *   user), diam > idleResetMin, atau /new; ringkasan sesi (model murah) jadi bahan sesi berikutnya
+ *   dan `search_history`. System prompt dibekukan per sesi; waktu sekarang ditaruh di pesan user.
+ * - Reminder dikirim scheduler tanpa LLM (tetap jalan walau provider error/kuota habis).
+ * - Delegasi: goal ditulis langsung ke DB workspace tujuan; worker (proses serve di sana, atau
+ *   Harness yang di-host asisten) mengambilnya lewat watcher + lease. Kabar balik dibaca dari
+ *   tabel `events` workspace itu.
+ */
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { maybeCompact, runAgent } from "../agent/loop.ts";
+import { loadConfig, type Config, type ProviderName } from "../config.ts";
+import { hasFts, kvGet, kvSet, now, openDb, shortId, type DB } from "../db.ts";
+import { Harness } from "../harness.ts";
+import { fitTokens } from "../memory.ts";
+import { hasilPath } from "../notebook.ts";
+import { hasShell, loadProfile, type Profile } from "../profiles.ts";
+import { parsePick, type Provider } from "../providers/index.ts";
+import { fmtLocal, isoLocal, lastBoundary, zonedParts } from "../time.ts";
+import { Items, type Item } from "./items.ts";
+import { assistantTools } from "./tools.ts";
+import { resolveWorkspace } from "./workspaces.ts";
+
+export interface Button {
+  text: string;
+  data: string;
+}
+
+/** saluran keluar (Telegram, konsol, test) */
+export interface Notifier {
+  send(chatId: string, text: string, buttons?: Button[][]): Promise<void>;
+}
+
+export interface Delegation {
+  id: string;
+  workspace: string;
+  path: string;
+  title: string;
+  criteria: string | null;
+  check_cmd: string | null;
+  profile: string;
+  status: "pending_confirm" | "created" | "rejected" | "finished";
+  goal_id: string | null;
+  chat_id: string | null;
+  last_event_id: number;
+  last_status: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const TZ_LABEL: Record<string, string> = { "Asia/Jakarta": "WIB", "Asia/Pontianak": "WIB", "Asia/Makassar": "WITA", "Asia/Jayapura": "WIT" };
+export const tzLabel = (tz: string) => TZ_LABEL[tz] ?? tz;
+
+const NOTIFY_STATUS: Record<string, string> = {
+  done: "✅ selesai",
+  failed: "❌ gagal",
+  needs_review: "🟠 perlu keputusanmu",
+  budget_exhausted: "💸 budget habis",
+  waiting: "⏳ menunggu follow-up",
+  paused: "⏸ dijeda",
+};
+
+export function assistantHome(cfg: Pick<Config, "homeDir">) {
+  return join(cfg.homeDir, "assistant");
+}
+
+export class Assistant {
+  readonly h: Harness;
+  readonly items: Items;
+  notifier: Notifier = { send: async () => {} };
+  private timer?: ReturnType<typeof setInterval>;
+  private busy = false;
+  private queues = new Map<string, Promise<unknown>>();
+  private workers = new Map<string, Harness>();
+  private wsDbs = new Map<string, DB>();
+
+  constructor(
+    readonly cfg: Config,
+    private opts: { providers?: Partial<Record<ProviderName, Provider>>; dbFile?: string } = {},
+  ) {
+    this.h = new Harness(cfg, { providers: opts.providers, dbFile: opts.dbFile });
+    this.items = new Items(this.h.db);
+  }
+
+  /** konfigurasi asisten dari folder global (~/.pralite/assistant) */
+  static load(overrides: Partial<Config> = {}, opts: ConstructorParameters<typeof Assistant>[1] = {}) {
+    const homeDir = overrides.homeDir ?? process.env.PRALITE_HOME ?? join(homedir(), ".pralite");
+    return new Assistant(loadConfig(assistantHome({ homeDir }), { ...overrides, homeDir }), opts);
+  }
+
+  get tz() {
+    return this.cfg.timezone;
+  }
+  profile(): Profile {
+    const p = loadProfile(this.cfg, this.cfg.assistant.profile);
+    if (p.mode !== "chat") throw new Error(`profile asisten "${p.name}" harus mode chat`);
+    return p;
+  }
+  /** chat default untuk notifikasi (chat pribadi user pertama di allowlist) */
+  defaultChat(): string | undefined {
+    return this.cfg.telegram.allowUsers[0];
+  }
+  fmt(ms: number) {
+    return `${fmtLocal(ms, this.tz)} ${tzLabel(this.tz)}`;
+  }
+
+  start(tickMs = this.cfg.watcher.tickMs) {
+    this.timer = setInterval(() => void this.tick(), tickMs);
+    void this.tick();
+  }
+
+  stop() {
+    clearInterval(this.timer);
+    for (const w of this.workers.values()) w.stop();
+    this.h.stop();
+  }
+
+  close() {
+    this.stop();
+    for (const w of this.workers.values()) w.db.close();
+    for (const d of this.wsDbs.values()) d.close();
+    this.h.db.close();
+  }
+
+  // ---------- chat ----------
+
+  /** pesan user → balasan asisten (antre per chat supaya urutan terjaga) */
+  chat(chatId: string, text: string): Promise<string> {
+    const prev = this.queues.get(chatId) ?? Promise.resolve();
+    const p = prev.catch(() => {}).then(() => this.chatNow(chatId, text));
+    this.queues.set(chatId, p);
+    return p.finally(() => {
+      if (this.queues.get(chatId) === p) this.queues.delete(chatId);
+    });
+  }
+
+  private openSession(chatId: string) {
+    return this.h.db.query("SELECT * FROM chat_sessions WHERE chat_id=? AND closed_at IS NULL ORDER BY started_at DESC LIMIT 1").get(chatId) as any;
+  }
+
+  /** alasan sesi harus ditutup, atau null */
+  expired(s: { last_at: number; started_at: number }, at = Date.now()): string | null {
+    if (at - s.last_at > this.cfg.assistant.idleResetMin * 60_000) return "diam lama";
+    if (s.last_at < lastBoundary(at, this.tz, this.cfg.assistant.dailyResetHour)) return "ganti hari";
+    return null;
+  }
+
+  private async chatNow(chatId: string, text: string): Promise<string> {
+    let s = this.openSession(chatId);
+    if (s && this.expired(s)) {
+      await this.closeSession(s.id, this.expired(s)!);
+      s = undefined;
+    }
+    const at = Date.now();
+    const prompt = `[${fmtLocal(at, this.tz)} ${tzLabel(this.tz)}] ${text}`;
+    const profile = this.profile();
+    const tools = assistantTools().filter((t) => !profile.tools || profile.tools.includes(t.def.name));
+    const extra = { assistant: this, chatId };
+    let r;
+    if (!s) {
+      const system = this.system(chatId, profile);
+      r = await runAgent(this.h, { kind: "chat", toolset: "followup", profile: profile.name, system, systemStableChars: system.length, prompt, tools, extra, maxSteps: 12 });
+      this.h.db
+        .query("INSERT INTO chat_sessions (id,chat_id,run_id,started_at,last_at,system) VALUES (?,?,?,?,?,?)")
+        .run(shortId("ses"), chatId, r.runId, at, at, system);
+      s = this.openSession(chatId);
+    } else {
+      r = await runAgent(this.h, {
+        kind: "chat", toolset: "followup", profile: profile.name, system: s.system, systemStableChars: s.system.length,
+        prompt, tools, extra, resumeRunId: s.run_id, continue: true, maxSteps: 12,
+      });
+      this.h.db.query("UPDATE chat_sessions SET last_at=? WHERE id=?").run(at, s.id);
+    }
+    const reply = r.status === "done" ? r.text.trim() || "👍" : `⚠ maaf, gagal memproses (${r.error ?? r.status}). Reminder yang sudah terjadwal tetap jalan.`;
+    this.log(s.id, "user", text, at);
+    this.log(s.id, "assistant", reply, Date.now());
+    // riwayat panjang → ringkas pesan lama, sisakan beberapa terakhir
+    const n = (this.h.db.query("SELECT COUNT(*) n FROM messages WHERE run_id=? AND compacted=0").get(s.run_id) as any).n;
+    if (n > this.cfg.assistant.maxMessages)
+      await maybeCompact(this.h, s.run_id, undefined, { summarize: parsePick(profile.models?.summarize) }, undefined, { keep: this.cfg.memory.keepRecent }).catch((e) =>
+        this.h.bus.emit("assistant.error", {}, { error: `compaction: ${e?.message ?? e}` }),
+      );
+    return reply;
+  }
+
+  /** catat ke indeks pencarian riwayat (FTS5 kalau ada) */
+  private log(sessionId: string, role: string, content: string, at: number) {
+    if (!content.trim()) return;
+    if (hasFts(this.h.db)) this.h.db.query("INSERT INTO chat_fts (content, role, session_id, at) VALUES (?,?,?,?)").run(content, role, sessionId, at);
+  }
+
+  /** tutup sesi + ringkas (model murah) untuk sesi berikutnya & search_history */
+  async closeSession(id: string, reason: string) {
+    const s = this.h.db.query("SELECT * FROM chat_sessions WHERE id=? AND closed_at IS NULL").get(id) as any;
+    if (!s) return;
+    this.h.db.query("UPDATE chat_sessions SET closed_at=?, close_reason=? WHERE id=?").run(Date.now(), reason, id);
+    const msgs = (this.h.db.query("SELECT body FROM messages WHERE run_id=? AND summary_of IS NULL ORDER BY id").all(s.run_id) as any[])
+      .map((r) => JSON.parse(r.body))
+      .filter((m) => (m.role === "user" || m.role === "assistant") && m.content?.trim())
+      .map((m) => `[${m.role}] ${m.content}`)
+      .join("\n");
+    if (!msgs) return;
+    try {
+      const profile = this.profile();
+      const res = await this.h.provider.chat(
+        {
+          system: "Ringkas percakapan asisten pribadi ini dalam 3–6 poin singkat bahasa Indonesia: permintaan user, keputusan, hal yang masih terbuka. Jangan mengulang isi reminder/todo yang sudah tersimpan.",
+          messages: [{ role: "user", content: fitTokens(msgs, 12_000) }],
+          tools: [],
+          sessionId: `${id}-summary`,
+        },
+        parsePick(profile.models?.summarize) ?? parsePick(profile.models?.main) ?? this.h.provider.preferred,
+        { purpose: "summarize", explicit: !!profile.models?.summarize },
+      );
+      this.h.db.query("UPDATE chat_sessions SET summary=? WHERE id=?").run(res.text.trim(), id);
+      this.log(id, "summary", res.text.trim(), Date.now());
+      this.h.bus.emit("assistant.session_closed", {}, { id, reason });
+    } catch (e: any) {
+      this.h.bus.emit("assistant.error", {}, { error: `ringkasan sesi: ${e?.message ?? e}` });
+    }
+  }
+
+  async newSession(chatId: string) {
+    const s = this.openSession(chatId);
+    if (s) await this.closeSession(s.id, "/new");
+  }
+
+  /** system prompt sesi baru: persona → aturan → memori → agenda → ringkasan sesi lalu */
+  system(chatId: string, profile = this.profile()): string {
+    const t = Date.now();
+    const p = zonedParts(t, this.tz);
+    const dayStart = lastBoundary(t, this.tz, 0);
+    const today = this.items.reminders({ from: dayStart, to: dayStart + 864e5 });
+    const todos = this.items.todos();
+    const last = this.h.db.query("SELECT summary, closed_at FROM chat_sessions WHERE chat_id=? AND summary IS NOT NULL ORDER BY closed_at DESC LIMIT 1").get(chatId) as any;
+    const ask =
+      profile.askBack === "always" ? "Kalau ada detail yang kurang, SELALU tanya dulu sebelum bertindak."
+      : profile.askBack === "never" ? "Jangan bertanya balik: pakai preferensi tersimpan atau pilihan paling wajar, lalu sebutkan asumsimu."
+      : "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cek dulu preferensi `pref:` di memori USER; kalau belum ada, tanya SEKALI, lalu simpan jawabannya dengan memory_add(target=user, text=\"pref: <kunci>=<nilai>\") supaya lain kali tidak perlu tanya.";
+    return [
+      profile.persona,
+      "",
+      "Aturan:",
+      `- Zona waktu user: ${this.tz} (${tzLabel(this.tz)}). Teks [..] di awal tiap pesan user = waktu sekarang.`,
+      `- reminder_add: \`when\` WAJIB ISO 8601 dengan offset, mis. ${isoLocal(t, this.tz).slice(0, 11)}10:00:00${isoLocal(t, this.tz).slice(19)}, atau relatif (15m, 2h). Hitung tanggalnya sendiri dari waktu sekarang.`,
+      `- Setelah membuat reminder, konfirmasi balik waktu persisnya dalam ${tzLabel(this.tz)} (pakai when_local dari hasil tool).`,
+      "- Hal tanpa waktu (\"mau baca X, nggak tau kapan\") → todo_add, bukan reminder. Catatan/info → note_add.",
+      "- Pertanyaan soal obrolan lama → search_history.",
+      "- Pekerjaan teknis di proyek (kode, bug, server, riset dokumen) → delegate ke worker: coder (kode), researcher (riset/dokumen), ops (server). Hasilnya diperiksa reviewer otomatis; kabari user bahwa nanti dikabari.",
+      "- Kalau delegate menjawab menunggu konfirmasi, bilang ke user untuk menekan tombol — jangan bilang sudah jalan.",
+      `- ${ask}`,
+      "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Tanpa markdown berat (Telegram).",
+      "",
+      "# MEMORI",
+      fitTokens(this.h.memory.forProfile(profile.name, false).render(), 1500),
+      "",
+      `# AGENDA (saat sesi mulai, ${fmtLocal(t, this.tz, false)} ${p.d}/${p.mo}; untuk data terbaru pakai reminder_list / todo_list)`,
+      today.length ? today.map((r) => `- ${fmtLocal(r.due_at!, this.tz, false)} ${r.title}${r.repeat ? ` (${r.repeat})` : ""} [${r.id}]`).join("\n") : "- (tidak ada reminder hari ini)",
+      todos.length ? `Todo someday (${todos.length}): ${todos.slice(0, 6).map((x) => x.title + (x.progress ? ` [${x.progress}]` : "")).join("; ")}` : "Todo someday: (kosong)",
+      ...(last ? ["", `# SESI SEBELUMNYA (${this.fmt(last.closed_at)})`, fitTokens(last.summary, 500)] : []),
+    ].join("\n");
+  }
+
+  /** cari riwayat chat (FTS5, atau LIKE kalau FTS tidak ada) */
+  searchHistory(q: string, limit = 8) {
+    const db = this.h.db;
+    if (hasFts(db)) {
+      const match = q
+        .split(/\s+/)
+        .map((w) => w.replace(/"/g, ""))
+        .filter(Boolean)
+        .map((w) => `"${w}"`)
+        .join(" OR ");
+      if (!match) return [];
+      return db.query("SELECT content, role, session_id, at FROM chat_fts WHERE chat_fts MATCH ? ORDER BY rank LIMIT ?").all(match, limit) as any[];
+    }
+    return db.query("SELECT summary content, 'summary' role, id session_id, closed_at at FROM chat_sessions WHERE summary LIKE ? ORDER BY closed_at DESC LIMIT ?").all(`%${q}%`, limit) as any[];
+  }
+
+  // ---------- aksi tombol ----------
+
+  /** data tombol inline: done:<id> | snz:<id>:<menit> | dlg:ok:<id> | dlg:no:<id> */
+  async action(chatId: string, data: string): Promise<string> {
+    const [kind, a, b] = data.split(":");
+    if (kind === "done") {
+      const it = this.items.must(a);
+      if (it.kind === "reminder" && it.repeat) return `🔁 "${it.title}" berulang (${it.repeat}) — tetap dijadwalkan berikutnya ${this.fmt(it.due_at!)}`;
+      this.items.update(a, { status: "done" });
+      return `✓ "${it.title}" ditandai selesai`;
+    }
+    if (kind === "snz") {
+      const it = this.items.snooze(a, Number(b) || 10);
+      return `⏰ ditunda → ${this.fmt(it.due_at!)}: ${it.title}`;
+    }
+    if (kind === "dlg") {
+      const d = this.delegation(b);
+      if (!d) return "delegasi tidak ditemukan";
+      if (d.status !== "pending_confirm") return `delegasi ini sudah ${d.status}`;
+      if (a === "no") {
+        this.h.db.query("UPDATE delegations SET status='rejected', updated_at=? WHERE id=?").run(now(), d.id);
+        return `❌ dibatalkan: ${d.title}`;
+      }
+      const g = this.createGoal(d);
+      return `🚀 dikirim ke ${d.profile} di ${d.workspace} (goal ${g.id}). Nanti gua kabarin hasilnya.`;
+    }
+    return "aksi tidak dikenal";
+  }
+
+  // ---------- delegasi ----------
+
+  delegation(id: string) {
+    return this.h.db.query("SELECT * FROM delegations WHERE id=?").get(id) as Delegation | null;
+  }
+  delegations(limit = 20) {
+    return this.h.db.query("SELECT * FROM delegations ORDER BY created_at DESC LIMIT ?").all(limit) as Delegation[];
+  }
+
+  /**
+   * Minta delegasi. Profile yang punya shell (coder, ops) butuh konfirmasi tombol dulu
+   * (assistant.confirmDelegation) — akses shell dari HP tidak boleh lewat satu pesan saja.
+   */
+  async delegate(chatId: string | undefined, req: { workspace: string; title: string; criteria?: string; profile?: string; check_cmd?: string }) {
+    const ws = resolveWorkspace(this.cfg, req.workspace);
+    const profile = loadProfile(this.cfg, req.profile || this.cfg.goal.defaultProfile);
+    if (profile.mode !== "worker") throw new Error(`profile "${profile.name}" bukan profile worker`);
+    const id = shortId("dlg");
+    this.h.db
+      .query("INSERT INTO delegations (id,workspace,path,title,criteria,check_cmd,profile,status,chat_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'pending_confirm',?,?,?)")
+      .run(id, ws.name, ws.path, req.title, req.criteria ?? null, req.check_cmd ?? null, profile.name, chatId ?? null, now(), now());
+    const d = this.delegation(id)!;
+    if (this.cfg.assistant.confirmDelegation && hasShell(profile)) {
+      const chat = chatId ?? this.defaultChat();
+      if (chat)
+        await this.notifier.send(
+          chat,
+          `🔐 Konfirmasi delegasi\n${profile.name} @ ${ws.name}: ${req.title}${req.criteria ? `\nKriteria: ${req.criteria}` : ""}${req.check_cmd ? `\nCek: ${req.check_cmd}` : ""}\n(profile ini bisa menjalankan shell)`,
+          [[{ text: "✅ Jalankan", data: `dlg:ok:${id}` }, { text: "❌ Batal", data: `dlg:no:${id}` }]],
+        );
+      return { id, status: "pending_confirm" as const, workspace: ws.name, profile: profile.name };
+    }
+    const g = this.createGoal(d);
+    return { id, status: "created" as const, goal_id: g.id, workspace: ws.name, profile: profile.name };
+  }
+
+  /** Harness workspace tujuan (di-host di proses ini kalau hostWorkers) */
+  worker(path: string): Harness {
+    let w = this.workers.get(path);
+    if (!w) {
+      const wcfg = loadConfig(path, { homeDir: this.cfg.homeDir, authFile: this.cfg.authFile });
+      w = new Harness(wcfg, { providers: this.opts.providers });
+      this.workers.set(path, w);
+      if (this.cfg.assistant.hostWorkers) w.start();
+    }
+    return w;
+  }
+
+  private createGoal(d: Delegation) {
+    const w = this.worker(d.path);
+    const g = w.goals.create({ title: d.title, criteria: d.criteria ?? undefined, check_cmd: d.check_cmd ?? undefined, profile: d.profile, origin: "assistant", status: "active" });
+    const lastEvent = (w.db.query("SELECT COALESCE(MAX(id),0) m FROM events").get() as any).m;
+    this.h.db.query("UPDATE delegations SET status='created', goal_id=?, last_event_id=?, updated_at=? WHERE id=?").run(g.id, lastEvent, now(), d.id);
+    if (this.cfg.assistant.hostWorkers) void w.goals.start(g.id);
+    this.h.bus.emit("assistant.delegated", {}, { id: d.id, goal_id: g.id, workspace: d.workspace, profile: d.profile });
+    return g;
+  }
+
+  /** status terkini satu delegasi (dibaca dari DB workspace) */
+  delegationStatus(d: Delegation) {
+    if (!d.goal_id) return { ...d, goal: null };
+    const g = this.wsDb(d.path).query("SELECT id,status,result,last_error,used_tokens,budget_tokens,used_cost_usd FROM goals WHERE id=?").get(d.goal_id) as any;
+    return { ...d, goal: g ?? null };
+  }
+
+  private wsDb(path: string): DB {
+    const w = this.workers.get(path);
+    if (w) return w.db;
+    let db = this.wsDbs.get(path);
+    if (!db) this.wsDbs.set(path, (db = openDb(join(path, ".pralite"))));
+    return db;
+  }
+
+  /** kabar balik: event goal.status di workspace tujuan → pesan ke chat */
+  async pollDelegations() {
+    for (const d of this.h.db.query("SELECT * FROM delegations WHERE status='created'").all() as Delegation[]) {
+      const db = this.wsDb(d.path);
+      const evs = db.query("SELECT id, type, data FROM events WHERE id > ? AND goal_id=? AND type='goal.status' ORDER BY id").all(d.last_event_id, d.goal_id) as any[];
+      let last = d.last_event_id;
+      let finished = false;
+      for (const e of evs) {
+        last = e.id;
+        const data = e.data ? JSON.parse(e.data) : {};
+        const label = NOTIFY_STATUS[data.status];
+        if (!label || data.status === d.last_status) continue;
+        const chat = d.chat_id ?? this.defaultChat();
+        let msg = `${label} — ${d.title} (${d.profile} @ ${d.workspace})`;
+        if (data.result) msg += `\n${String(data.result).slice(0, 1200)}`;
+        if (data.status === "done") msg += `\nLaporan: ${join(d.path, hasilPath(d.goal_id!))}`;
+        if (data.last_error) msg += `\n⚠ ${String(data.last_error).slice(0, 400)}`;
+        if (chat) await this.notifier.send(chat, msg).catch(() => {});
+        this.h.db.query("UPDATE delegations SET last_status=? WHERE id=?").run(data.status, d.id);
+        d.last_status = data.status;
+        if (data.status === "done" || data.status === "failed") finished = true;
+      }
+      if (last !== d.last_event_id || finished)
+        this.h.db.query(`UPDATE delegations SET last_event_id=?, ${finished ? "status='finished'," : ""} updated_at=? WHERE id=?`).run(last, now(), d.id);
+    }
+  }
+
+  // ---------- scheduler (tanpa LLM) ----------
+
+  async tick(at = Date.now()) {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      await this.sendDueReminders(at);
+      await this.recap(at);
+      await this.pollDelegations();
+      for (const s of this.h.db.query("SELECT id, last_at, started_at FROM chat_sessions WHERE closed_at IS NULL").all() as any[]) {
+        const why = this.expired(s, at);
+        if (why) await this.closeSession(s.id, why);
+      }
+    } catch (e: any) {
+      this.h.bus.emit("assistant.error", {}, { error: e?.message ?? String(e) });
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  reminderText(it: Item, at = Date.now()) {
+    const late = at - (it.due_at ?? at);
+    const lateTxt = late > 5 * 60_000 ? ` (terlambat ${late >= 36e5 ? `${Math.round(late / 36e5)} jam` : `${Math.round(late / 60_000)} menit`} — mesin sempat mati?)` : "";
+    return `⏰ ${it.title}${it.body ? `\n${it.body}` : ""}${lateTxt}`;
+  }
+
+  async sendDueReminders(at = Date.now()) {
+    this.items.releaseStale(at);
+    for (const it of this.items.due(at)) {
+      if (!this.items.claim(it.id, at)) continue; // sudah diambil proses lain
+      const chat = it.chat_id ?? this.defaultChat();
+      try {
+        if (!chat) throw new Error("tidak ada chat tujuan (isi telegram.allowUsers)");
+        const buttons: Button[][] = [[
+          { text: "✓ Selesai", data: `done:${it.id}` },
+          { text: "+10 mnt", data: `snz:${it.id}:10` },
+          { text: "+1 jam", data: `snz:${it.id}:60` },
+        ]];
+        await this.notifier.send(chat, this.reminderText(it, at), buttons);
+        const next = this.items.markSent(it, at);
+        this.h.bus.emit("reminder.sent", {}, { id: it.id, title: it.title, next });
+      } catch (e: any) {
+        const retry = this.items.markFailed(it, at);
+        this.h.bus.emit("reminder.failed", {}, { id: it.id, error: e?.message ?? String(e), retry });
+      }
+    }
+  }
+
+  /** rekap mingguan todo "someday" */
+  async recap(at = Date.now()) {
+    const { recapDay, recapHour } = this.cfg.assistant;
+    if (recapDay < 0) return;
+    const p = zonedParts(at, this.tz);
+    if (p.wd !== recapDay || p.h < recapHour) return;
+    const key = `${p.y}-${p.mo}-${p.d}`;
+    if (kvGet(this.h.db, "recap:last") === key) return;
+    kvSet(this.h.db, "recap:last", key);
+    const todos = this.items.todos();
+    const chat = this.defaultChat();
+    if (!todos.length || !chat) return;
+    await this.notifier
+      .send(chat, `📋 Rekap mingguan — masih ada ${todos.length} hal yang belum:\n${todos.slice(0, 15).map((t) => `• ${t.title}${t.progress ? ` (${t.progress})` : ""}`).join("\n")}\nLagi senggang? Ambil satu 😉`)
+      .catch(() => {});
+  }
+}
