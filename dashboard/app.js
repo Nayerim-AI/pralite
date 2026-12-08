@@ -1,5 +1,6 @@
 // Pralite ADE — notebook. Vanilla JS: /api/state + SSE /api/events.
 import { createGalleryController } from "./gallery.js";
+import { createInspectorController } from "./inspector.js";
 import { createUsageController } from "./usage.js";
 import { createPages } from "./pages.js";
 import { $, esc, fmt, md, short } from "./util.js";
@@ -33,17 +34,16 @@ const g = (s) => `<span class="g ${s}" aria-hidden="true">${GLYPH[s] ?? "·"}</s
 let S = null;
 let models = { current: null, providers: [] };
 let sel = localStorage.getItem("pralite.sel") || "";
-let tab = localStorage.getItem("pralite.tab") || "file";
 const openCells = new Set();
 const steps = new Map(); // beadId -> Step[]
 const hasil = new Map(); // goalId -> {final, draft, files}
 const view = new Map(); // goalId -> "hasil" | "proses"
 const showAll = new Set(); // beadId -> tampilkan semua langkah
 let insertAt = null; // beadId setelah mana form sisip muncul ("" = akhir)
-let selFile = null;
 let lookPayload = null;
 let lastAppliedLayoutId = null;
 let panelUserOverride = localStorage.getItem("pralite.panel");
+let dockUserOverride = localStorage.getItem("pralite.insp.dock");
 const osLightMq = window.matchMedia("(prefers-color-scheme: light)");
 const elapsedFmt = (ms) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -78,16 +78,18 @@ function route() {
   } else if (p === "pemakaian") usage.openUsage();
   else if (p === "sistem") { usage.openConn(); pages.show("sistem", arg); }
   else pages.show(p, arg);
+  if (p === "goal" || p === "chat") inspector?.syncLayout();
 }
 
 let toastT;
-function showLookToast(msg) {
+function showLookToast(msg, isError = false) {
   const el = $("#lookToast");
   if (!el) return;
   el.textContent = msg;
+  el.classList.toggle("err", !!isError);
   el.hidden = false;
   clearTimeout(toastT);
-  toastT = setTimeout(() => { el.hidden = true; }, 2600);
+  toastT = setTimeout(() => { el.hidden = true; }, isError ? 4000 : 2600);
 }
 
 function applyResolvedLook(payload) {
@@ -101,7 +103,9 @@ function applyResolvedLook(payload) {
   lastAppliedLayoutId = r.layoutId;
   if (layoutChanged) {
     panelUserOverride = null;
+    dockUserOverride = null;
     localStorage.removeItem("pralite.panel");
+    localStorage.removeItem("pralite.insp.dock");
   }
 
   const allVars = {
@@ -116,9 +120,12 @@ function applyResolvedLook(payload) {
   for (const [k, v] of Object.entries(allVars)) root.style.setProperty(k, v);
   root.style.colorScheme = variant.isLight ? "light" : "dark";
 
-  const inspEffective = panelUserOverride === "1" ? (r.structure.inspector === "hidden" ? "right" : r.structure.inspector)
+  const preferredDock = dockUserOverride === "bottom" || dockUserOverride === "right"
+    ? dockUserOverride
+    : (r.structure.inspector === "bottom" ? "bottom" : "right");
+  const inspEffective = panelUserOverride === "1" ? preferredDock
     : panelUserOverride === "0" ? "hidden"
-    : r.structure.inspector;
+    : (r.structure.inspector === "hidden" ? "hidden" : preferredDock);
   const attrs = {
     layout: r.layoutId,
     surface: r.surface,
@@ -151,6 +158,7 @@ function applyResolvedLook(payload) {
   try {
     localStorage.setItem("pralite.look.cache", JSON.stringify({ vars: allVars, colorScheme: root.style.colorScheme, attrs }));
   } catch {}
+  inspector?.syncLayout();
   if (S) renderModWidgets();
 }
 
@@ -168,8 +176,28 @@ const gallery = createGalleryController({
   showToast: showLookToast,
 });
 
+const inspector = createInspectorController({
+  el: $("#inspector"),
+  api,
+  get,
+  toast: (e) => toast(e),
+  showToast: showLookToast,
+  onTabRender: () => renderInspector(),
+  onDockChange: (side) => {
+    dockUserOverride = side;
+    localStorage.setItem("pralite.insp.dock", side);
+    panelUserOverride = "1";
+    localStorage.setItem("pralite.panel", "1");
+    document.body.classList.remove("noinsp");
+    document.documentElement.dataset.inspector = side;
+    $("#panelToggle")?.setAttribute("aria-pressed", "true");
+    inspector.syncLayout();
+  },
+  onClose: () => togglePanel(false),
+});
+
 const usage = createUsageController({ get, esc, toast: (e) => toast(e) });
-const pages = createPages({ toast: (e) => toast(e), usage, openGoal: (id) => go(`goal/${id}`) });
+const pages = createPages({ toast: (e) => toast(e), usage, openGoal: (id) => go(`goal/${id}`), onToggleInspector: () => togglePanel() });
 $("#slTok").onclick = () => go("pemakaian");
 $("#slTok").style.cursor = "pointer";
 
@@ -351,8 +379,9 @@ function stepHtml(s) {
   if (s.kind === "text") return `<div class="say">${md(s.label)}</div>`;
   if (s.kind === "user") return `<div class="say user">instruksi Anda: ${esc(s.label)}</div>`;
   const right = s.meta ?? (s.ok === false ? "error" : s.ok ? "ok" : "…");
+  const openBtn = s.kind === "write" && s.label ? `<button type="button" class="link" data-preview="${esc(s.label)}" title="Buka di editor">buka</button> ` : "";
   const body = s.detail ? `<details><summary>${esc(s.label)}</summary><pre>${esc(s.detail)}</pre></details>` : `<span>${esc(s.label)}</span>`;
-  return `<div class="step ${s.kind} ${s.ok === false ? "bad" : ""}"><span class="k">${k}</span>${body}<span class="r">${esc(right)}</span></div>`;
+  return `<div class="step ${s.kind} ${s.ok === false ? "bad" : ""}"><span class="k">${k}</span>${body}<span class="r">${openBtn}${esc(right)}</span></div>`;
 }
 
 function insertForm(after) {
@@ -509,40 +538,14 @@ function renderModelSelects() {
 
 // ---------- inspektur ----------
 function setTab(t) {
-  tab = t;
-  localStorage.setItem("pralite.tab", t);
-  for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", String(b.dataset.tab === t));
-  for (const p of document.querySelectorAll(".pane")) p.classList.toggle("hidden", p.dataset.pane !== t);
+  inspector.setTab(t);
   renderInspector();
-  if (t === "file") loadFiles();
 }
 
 function renderInspector() {
-  if (tab === "memori") renderMemory();
-  if (tab === "runs") renderRuns();
-}
-
-let filesT;
-async function loadFiles() {
-  clearTimeout(filesT);
-  filesT = setTimeout(async () => {
-    const r = await get("/api/files").catch(() => ({ files: [] }));
-    $("#files").innerHTML =
-      r.files.map((f) => `<li><button data-file="${esc(f.path)}" aria-current="${f.path === selFile}"><span class="s ${esc(f.status.replace("??", "N"))}">${esc(f.status === "??" ? "N" : f.status)}</span><span class="p">${esc(f.path)}</span></button></li>`).join("") ||
-      `<li class="muted">belum ada file yang berubah${r.git === false ? " (workspace bukan repo git)" : ""}</li>`;
-    if (selFile) showDiff(selFile);
-  }, 150);
-}
-async function showDiff(path) {
-  selFile = path;
-  const r = await get(`/api/files/diff?path=${encodeURIComponent(path)}`);
-  const pre = $("#diff");
-  pre.classList.remove("hidden");
-  pre.innerHTML = esc(r.diff ?? r.error ?? "")
-    .split("\n")
-    .map((l) => (l.startsWith("@@") ? `<span class="h">${l}</span>` : l.startsWith("+") ? `<span class="a">${l}</span>` : l.startsWith("-") ? `<span class="d">${l}</span>` : l))
-    .join("\n");
-  for (const b of document.querySelectorAll("#files button")) b.setAttribute("aria-current", String(b.dataset.file === path));
+  const t = inspector.getTab();
+  if (t === "memori") renderMemory();
+  if (t === "runs") renderRuns();
 }
 
 const meter = (v, max) => `<div class="meter ${v / max > 0.8 ? "hi" : ""}"><i style="width:${max ? Math.min(100, (v / max) * 100) : 0}%"></i></div>`;
@@ -608,7 +611,7 @@ function connect() {
     usage.onEvent(e);
     pages.onEvent(e);
     if (e.type === "tool.end" && e.bead_id && openCells.has(e.bead_id)) loadSteps(e.bead_id);
-    if (e.type === "tool.end" && tab === "file" && /write_file|shell/.test(e.data?.name ?? "")) loadFiles();
+    if ((e.type === "tool.end" && /write_file|edit_file|shell/.test(e.data?.name ?? "")) || e.type === "fs.changed") inspector.onWorkspaceMutated(e);
     if (e.type === "model.changed") loadModels();
     if (e.type === "look.changed") loadLook();
     if (e.type !== "tool.start") soon();
@@ -636,10 +639,51 @@ function togglePanel(force) {
   panelUserOverride = on ? "1" : "0";
   localStorage.setItem("pralite.panel", panelUserOverride);
   document.body.classList.toggle("noinsp", !on);
-  const preferred = lookPayload?.resolved?.structure?.inspector;
+  const preferred = dockUserOverride || lookPayload?.resolved?.structure?.inspector;
   document.documentElement.dataset.inspector = on ? (preferred && preferred !== "hidden" ? preferred : "right") : "hidden";
-  $("#panelToggle").setAttribute("aria-pressed", String(on));
-  if (on && tab === "file") loadFiles();
+  $("#panelToggle")?.setAttribute("aria-pressed", String(on));
+  inspector.syncLayout();
+}
+
+function initOuterResizer() {
+  const res = $("#inspOuterResizer");
+  const body = $(".app-body");
+  if (!res || !body) return;
+  const savedW = localStorage.getItem("pralite.insp.width");
+  const savedH = localStorage.getItem("pralite.insp.height");
+  if (savedW) body.style.setProperty("--insp-w", `${savedW}px`);
+  if (savedH) body.style.setProperty("--insp-h", `${savedH}px`);
+
+  res.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    res.classList.add("is-dragging");
+    const isBottom = document.documentElement.dataset.inspector === "bottom" || window.innerWidth <= 980;
+    const onMove = (me) => {
+      if (isBottom) {
+        const rect = body.getBoundingClientRect();
+        const h = Math.round(Math.max(180, Math.min(rect.height * 0.82, rect.bottom - me.clientY)));
+        body.style.setProperty("--insp-h", `${h}px`);
+        localStorage.setItem("pralite.insp.height", String(h));
+      } else {
+        const w = Math.round(Math.max(300, Math.min(window.innerWidth * 0.82, window.innerWidth - me.clientX)));
+        body.style.setProperty("--insp-w", `${w}px`);
+        localStorage.setItem("pralite.insp.width", String(w));
+      }
+    };
+    const onUp = () => {
+      res.classList.remove("is-dragging");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  });
+  res.addEventListener("dblclick", () => {
+    body.style.removeProperty("--insp-w");
+    body.style.removeProperty("--insp-h");
+    localStorage.removeItem("pralite.insp.width");
+    localStorage.removeItem("pralite.insp.height");
+  });
 }
 
 document.addEventListener("click", async (ev) => {
@@ -647,7 +691,7 @@ document.addEventListener("click", async (ev) => {
   if (!t) return;
   const d = t.dataset;
   try {
-    if (d.goal) return selectGoal(d.goal);
+    if (d.goal) return page === "goal" ? selectGoal(d.goal) : go(`goal/${d.goal}`);
     if (d.toggle) {
       if (openCells.has(d.toggle)) openCells.delete(d.toggle);
       else { openCells.add(d.toggle); loadSteps(d.toggle); }
@@ -659,11 +703,15 @@ document.addEventListener("click", async (ev) => {
     if (d.act) { await api(`/api/goals/${sel}/${d.act}`); return soon(0); }
     if (d.fuNow) { t.disabled = true; await api(`/api/followups/${d.fuNow}/fire`); return soon(0); }
     if (d.fuCancel) { await api(`/api/followups/${d.fuCancel}/cancel`); return soon(0); }
-    if (d.file) return showDiff(d.file);
     if (d.memRm) { await api("/api/memory", { op: "remove", target: d.memRm, old: d.text }); return soon(0); }
-    if (d.tab) return setTab(d.tab);
     if (d.view) { view.set(sel, d.view); if (d.view === "hasil") loadHasil(); return renderNotebook(); }
-    if (d.preview) return preview(d.preview);
+    if (d.preview) {
+      if (page === "goal" || page === "chat") {
+        togglePanel(true);
+        return inspector.openFile(d.preview, { pin: true, focusEditor: true });
+      }
+      return preview(d.preview);
+    }
     if (d.download) return download(d.download);
     if (t.id === "prevClose") return $("#prevDlg").close();
     if (t.id === "prevDownload") return download($("#prevDlg").dataset.path);
@@ -777,14 +825,23 @@ document.addEventListener("keydown", async (ev) => {
     try { await gallery.cycleLayout(); } catch {}
     return;
   }
-  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName ?? "") || document.querySelector("dialog[open]");
-  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); $("#sessionFilter").focus(); return; }
-  if (ev.key === "Escape" && document.activeElement?.blur) document.activeElement.blur();
+  const ae = document.activeElement;
+  const typing = /INPUT|TEXTAREA|SELECT/.test(ae?.tagName ?? "") || Boolean(ae?.isContentEditable) || Boolean(ae?.closest?.(".cm-editor")) || document.querySelector("dialog[open]");
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k" && !ae?.closest?.(".cm-editor")) { ev.preventDefault(); $("#sessionFilter").focus(); return; }
+  if (ev.key === "Escape" && !ae?.closest?.(".cm-editor") && ae?.blur) ae.blur();
   if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
   const PAGE_KEY = { b: "beranda", c: "chat", a: "asisten", o: "goal", u: "pemakaian", s: "sistem" };
   if (PAGE_KEY[ev.key]) { ev.preventDefault(); go(PAGE_KEY[ev.key]); return; }
   if (ev.key === "g") { ev.preventDefault(); gallery.toggle(); return; }
   if (pages.key(page, ev)) return;
+  if (page === "goal" || page === "chat") {
+    if (ev.key === "\\") { togglePanel(); return; }
+    if ("123456".includes(ev.key)) {
+      togglePanel(true);
+      setTab(["files", "changes", "commits", "memori", "runs", "log"][Number(ev.key) - 1]);
+      return;
+    }
+  }
   if (page !== "goal") return; // tombol di bawah khusus halaman goal
   const ids = S?.goals.map((x) => x.id) ?? [];
   const i = ids.indexOf(sel);
@@ -792,10 +849,8 @@ document.addEventListener("keydown", async (ev) => {
   else if (ev.key === "k" && ids.length) selectGoal(ids[Math.max(0, i - 1)]);
   else if (ev.key === "/") { ev.preventDefault(); $("#instrText").focus(); }
   else if (ev.key === "n") { ev.preventDefault(); openNew(); }
-  else if ("1234".includes(ev.key)) { togglePanel(true); setTab(["file", "memori", "runs", "log"][Number(ev.key) - 1]); }
   else if (ev.key === "h") { if (sel) { view.set(sel, "hasil"); loadHasil(); renderNotebook(); } }
   else if (ev.key === "p") { if (sel) { view.set(sel, "proses"); renderNotebook(); } }
-  else if (ev.key === "\\") togglePanel();
   else return;
 });
 
@@ -807,7 +862,9 @@ setInterval(() => {
 }, 1000);
 
 function toast(e) {
-  feed({ ts: new Date().toISOString(), type: "ui.error", data: { error: e.message ?? String(e) } });
+  const msg = e?.message ?? String(e);
+  feed({ ts: new Date().toISOString(), type: "ui.error", data: { error: msg } });
+  showLookToast(`⚠ ${msg}`, true);
 }
 
 const clock = () => ($("#slClock").textContent = new Date().toLocaleString("id-ID", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }));
@@ -876,7 +933,9 @@ await refresh();
   const gl = goal();
   if (gl) for (const b of cellsOf(gl)) if (b.status === "in_progress" || b.status === "blocked") { openCells.add(b.id); loadSteps(b.id); }
 }
-setTab(tab);
+initOuterResizer();
+inspector.init();
+renderInspector();
 if (panelUserOverride !== null) togglePanel(panelUserOverride === "1");
 loadHasil();
 loadModels();

@@ -21,6 +21,7 @@
   </script>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="gallery.css" />
+  <link rel="stylesheet" href="inspector.css" />
 </head>
 <body>
   <header class="top">
@@ -39,57 +40,67 @@
     <label class="sr" for="globalModel">model default</label>
     <select id="globalModel" class="goal-only" title="model default semua goal"></select>
     <button id="modelRefresh" class="icon goal-only" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
-    <button id="panelToggle" class="goal-only" aria-pressed="false" title="panel detail: file, memori, runs, log  (\)">panel</button>
+    <button id="panelToggle" class="insp-only" aria-pressed="false" title="inspektur workspace: files, changes, commits, memori, runs, log  (\)">panel</button>
     <button id="galleryBtn" title="Galeri Tema, Layout & Mod  (g · ctrl+shift+l)">galeri</button>
     <button id="pinBtn" title="atur PIN login dashboard">pin</button>
     <button id="logoutBtn" class="hidden" title="keluar sesi">keluar</button>
     <span id="conn" class="conn" title="koneksi live">● live</span>
   </header>
 
-  <div class="shell">
-    <nav class="side" aria-label="sesi">
-      <label class="sr" for="sessionFilter">cari sesi</label>
-      <input id="sessionFilter" placeholder="cari sesi  (ctrl+k)" autocomplete="off" />
-      <div id="modSidebarSlot" class="mod-slot-col"></div>
-      <div class="lbl">SESI</div>
-      <ul id="sessions" class="sessions"></ul>
-      <button id="newSession" class="dashed">+ sesi baru <kbd>n</kbd></button>
-      <div class="lbl">FOLLOW-UP</div>
-      <ul id="fus" class="fus"></ul>
-      <div class="keys muted">
-        <div><kbd>j</kbd><kbd>k</kbd> pindah sesi</div>
-        <div><kbd>h</kbd> hasil · <kbd>p</kbd> proses</div>
-        <div><kbd>/</kbd> instruksi · <kbd>g</kbd> galeri</div>
-        <div><kbd>b</kbd> beranda · <kbd>c</kbd> chat · <kbd>a</kbd> asisten</div>
-        <div><kbd>u</kbd> pemakaian · <kbd>s</kbd> sistem</div>
-        <div><kbd>\</kbd> panel · <kbd>ctrl</kbd>+<kbd>k</kbd> cari</div>
-      </div>
-    </nav>
+  <div class="app-body">
+    <div class="app-main">
+      <div class="shell">
+        <nav class="side" aria-label="sesi">
+          <label class="sr" for="sessionFilter">cari sesi</label>
+          <input id="sessionFilter" placeholder="cari sesi  (ctrl+k)" autocomplete="off" />
+          <div id="modSidebarSlot" class="mod-slot-col"></div>
+          <div class="lbl">SESI</div>
+          <ul id="sessions" class="sessions"></ul>
+          <button id="newSession" class="dashed">+ sesi baru <kbd>n</kbd></button>
+          <div class="lbl">FOLLOW-UP</div>
+          <ul id="fus" class="fus"></ul>
+          <div class="keys muted">
+            <div><kbd>j</kbd><kbd>k</kbd> pindah sesi</div>
+            <div><kbd>h</kbd> hasil · <kbd>p</kbd> proses</div>
+            <div><kbd>/</kbd> instruksi · <kbd>g</kbd> galeri</div>
+            <div><kbd>b</kbd> beranda · <kbd>c</kbd> chat · <kbd>a</kbd> asisten</div>
+            <div><kbd>u</kbd> pemakaian · <kbd>s</kbd> sistem</div>
+            <div><kbd>\</kbd> panel · <kbd>ctrl</kbd>+<kbd>k</kbd> cari</div>
+          </div>
+        </nav>
 
-    <main class="nb">
-      <div id="nbBody" class="nb-body"></div>
-      <form id="instr" class="instr">
-        <label for="instrText" class="lbl">INSTRUKSI KE AGEN</label>
-        <div class="row">
-          <input id="instrText" autocomplete="off" placeholder="mis. fokus ke sumber resmi saja" />
-          <label class="sr" for="goalModel">model goal ini</label>
-          <select id="goalModel" title="model untuk goal ini"></select>
-          <button type="submit" class="primary">kirim ⏎</button>
-        </div>
-      </form>
-    </main>
-
-    <aside class="insp" aria-label="inspektur">
-      <div class="tabs" role="tablist">
-        <button role="tab" data-tab="file" aria-selected="true">file</button>
-        <button role="tab" data-tab="memori" aria-selected="false">memori</button>
-        <button role="tab" data-tab="runs" aria-selected="false">runs</button>
-        <button role="tab" data-tab="log" aria-selected="false">log</button>
+        <main class="nb">
+          <div id="nbBody" class="nb-body"></div>
+          <form id="instr" class="instr">
+            <label for="instrText" class="lbl">INSTRUKSI KE AGEN</label>
+            <div class="row">
+              <input id="instrText" autocomplete="off" placeholder="mis. fokus ke sumber resmi saja" />
+              <label class="sr" for="goalModel">model goal ini</label>
+              <select id="goalModel" title="model untuk goal ini"></select>
+              <button type="submit" class="primary">kirim ⏎</button>
+            </div>
+          </form>
+        </main>
       </div>
-      <section class="pane" data-pane="file">
-        <ul id="files" class="files"></ul>
-        <pre id="diff" class="diff hidden"></pre>
-      </section>
+
+      <main id="page" class="page hidden">
+        <section class="pg" data-page="beranda" id="pgBeranda" aria-label="beranda"></section>
+        <section class="pg pg-chat" data-page="chat" id="pgChat" aria-label="chat asisten"></section>
+        <section class="pg" data-page="asisten" id="pgAsisten" aria-label="asisten"></section>
+        <section class="pg" data-page="pemakaian" id="usagePage" aria-label="pemakaian model">
+          <div class="pg-h"><h1>pemakaian model</h1></div>
+          <div class="u-body"></div>
+        </section>
+        <section class="pg" data-page="sistem" id="pgSistem" aria-label="sistem">
+          <div class="pg-h"><h1>sistem</h1><span class="muted small">koneksi, proses, log & config</span><span class="right"><button data-c-reload>↻ muat ulang</button></span></div>
+          <div id="connPage"><div class="c-body"></div></div>
+          <div id="sysBody"></div>
+        </section>
+      </main>
+    </div>
+
+    <div id="inspOuterResizer" class="insp-outer-resizer" role="separator" title="Geser untuk atur lebar panel · klik ganda untuk reset"></div>
+    <aside id="inspector" class="insp" aria-label="inspektur">
       <section class="pane hidden" data-pane="memori">
         <div id="memBars"></div>
         <form id="memForm" class="row">
@@ -112,21 +123,6 @@
       </section>
     </aside>
   </div>
-
-  <main id="page" class="page hidden">
-    <section class="pg" data-page="beranda" id="pgBeranda" aria-label="beranda"></section>
-    <section class="pg pg-chat" data-page="chat" id="pgChat" aria-label="chat asisten"></section>
-    <section class="pg" data-page="asisten" id="pgAsisten" aria-label="asisten"></section>
-    <section class="pg" data-page="pemakaian" id="usagePage" aria-label="pemakaian model">
-      <div class="pg-h"><h1>pemakaian model</h1></div>
-      <div class="u-body"></div>
-    </section>
-    <section class="pg" data-page="sistem" id="pgSistem" aria-label="sistem">
-      <div class="pg-h"><h1>sistem</h1><span class="muted small">koneksi, proses, log & config</span><span class="right"><button data-c-reload>↻ muat ulang</button></span></div>
-      <div id="connPage"><div class="c-body"></div></div>
-      <div id="sysBody"></div>
-    </section>
-  </main>
 
   <footer class="status">
     <span id="slModel"></span><span id="slRuns"></span><span id="slTok"></span><span id="slProc"></span><span id="slVer" title="versi Pralite"></span>
