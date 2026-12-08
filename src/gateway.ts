@@ -15,12 +15,15 @@ import { channelsReport, sessionTranscript } from "./channels.ts";
 import { parseWhen } from "./followups.ts";
 import type { Harness } from "./harness.ts";
 import { renderLoginPage } from "./login-page.ts";
-import { assistantItems, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, delegationsReport, itemAction, outboxList, overview, systemEvents, systemInfo } from "./monitor.ts";
+import {
+  assistantItems, assistantModelInfo, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, delegationsReport, itemAction, outboxList, overview, setAssistantModel, systemEvents, systemInfo,
+} from "./monitor.ts";
 import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
 import { checkPin, hashPin, LoginRateLimiter, resolvePin, sameText, signSessionCookie, verifySessionCookie } from "./pin.ts";
+import { updateProfileModels } from "./profiles.ts";
 import { AuthStore } from "./providers/auth-store.ts";
 import { runCalls, runMessages, usageReport, usageRuns } from "./usage.ts";
-import { parsePick } from "./providers/index.ts";
+import { parsePick, pickToString } from "./providers/index.ts";
 import {
   checkGalleryFiles,
   cloneGalleryItem,
@@ -149,10 +152,21 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       void h.goals.start(g.id);
       return json(g, 201);
     }
-    if (p === "/api/models") return json({ current: h.state().model, providers: await h.provider.models(url.searchParams.has("refresh")) });
+    if (p === "/api/models")
+      return json({
+        current: h.state().model,
+        assistant: assistantModelInfo(h),
+        providers: await h.provider.models(url.searchParams.has("refresh")),
+        profiles: h.state().profiles,
+      });
     if (p === "/api/model" && m === "POST") {
+      if (body.model != null && typeof body.model !== "string") return json({ error: "model harus string atau null" }, 400);
       h.setModel(parsePick(body.model));
-      return json({ model: body.model ?? null });
+      return json({ model: h.state().model });
+    }
+    if (p === "/api/assistant/model" && m === "POST") {
+      if (body.model != null && typeof body.model !== "string") return json({ error: "model harus string atau null" }, 400);
+      return json(setAssistantModel(h, body.model ?? null));
     }
     if (p === "/api/usage") return json(h.usageSince(Date.now() - Number(url.searchParams.get("days") ?? 1) * 864e5));
     if (p === "/api/usage/report") return json(usageReport(h, { days: Number(url.searchParams.get("days") ?? 7), source: url.searchParams.get("source") }));
@@ -165,6 +179,22 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if (p === "/api/channels") return json(channelsReport(h, { host: hostname, port: server.port }));
     if ((r = p.match(/^\/api\/channels\/sessions\/([\w-]+)$/))) return json(sessionTranscript(h, r[1]));
     if (p === "/api/profiles") return json(h.state().profiles);
+    if ((r = p.match(/^\/api\/profiles\/([\w-]+)\/model$/)) && m === "POST") {
+      const patch: Record<string, string | null> = {};
+      for (const key of ["main", "summarize", "classify"] as const) {
+        if (!(key in body)) continue;
+        const v = body[key];
+        if (v === null || v === "") { patch[key] = null; continue; }
+        if (typeof v !== "string") return json({ error: `models.${key} harus string atau null` }, 400);
+        const pick = parsePick(v);
+        if (!pick || !pick.model) return json({ error: `models.${key} harus format "provider/model"` }, 400);
+        h.provider.validatePick(pick);
+        patch[key] = pickToString(pick);
+      }
+      const updated = updateProfileModels(h.cfg, r[1], patch);
+      h.bus.emit("model.changed", {}, { scope: "profile", profile: updated.name, models: updated.models ?? {} });
+      return json({ name: updated.name, mode: updated.mode, description: updated.description, tools: updated.tools ?? null, models: updated.models ?? {} });
+    }
 
     // ---- pantauan: beranda, chat asisten, item asisten, sistem
     const sp = url.searchParams;

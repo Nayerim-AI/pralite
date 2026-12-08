@@ -7,16 +7,19 @@
  * asisten) dan outbox (diambil + dikirim oleh proses asisten, jadi riwayat sesi tetap utuh).
  */
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fireAt, Items, previewEvents, type Item } from "./assistant/items.ts";
 import { describeOffset, describeRepeat, parseAlerts } from "./recur.ts";
 import { channelsReport } from "./channels.ts";
 import { hasFts, kvGet, OUTBOX_SQL, type DB } from "./db.ts";
 import type { Harness } from "./harness.ts";
+import { writeAtomic } from "./memory.ts";
 import { canonicalModel, costUsd, priceFor } from "./pricing.ts";
+import { loadProfile, updateProfileModels } from "./profiles.ts";
+import { parsePick, pickToString } from "./providers/index.ts";
 import { fmtLocal, lastBoundary } from "./time.ts";
-import { usageReport, usageSources } from "./usage.ts";
+import { assistantDir, usageReport, usageSources } from "./usage.ts";
 
 export function assistantDb(h: Harness): DB | undefined {
   return usageSources(h).find((s) => s.kind === "assistant")?.db;
@@ -371,6 +374,73 @@ export function redactConfig(v: unknown, key = ""): unknown {
   return v;
 }
 
+export interface AssistantModelInfo {
+  model: string | null;
+  settingsModel: string | null;
+  profile: string;
+  profileModel: string | null;
+  summarizeModel: string | null;
+  sameWorkspace: boolean;
+}
+
+const realPath = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+const assistantSettingsPath = (h: Harness) => join(assistantDir(h), ".pralite", "settings.json");
+
+function readJsonObj(file: string): Record<string, any> {
+  try { return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}; } catch { return {}; }
+}
+
+function assistantProfileName(h: Harness): string {
+  const localCfg = readJsonObj(join(assistantDir(h), "pralite.config.json"));
+  return typeof localCfg?.assistant?.profile === "string" && localCfg.assistant.profile ? localCfg.assistant.profile : h.cfg.assistant.profile;
+}
+
+/** Info model aktif untuk proses asisten (gabungan settings asisten + profile asisten). */
+export function assistantModelInfo(h: Harness): AssistantModelInfo {
+  const sameWorkspace = realPath(h.cfg.workspace) === realPath(assistantDir(h));
+  const settingsModel = sameWorkspace ? h.state().model : (readJsonObj(assistantSettingsPath(h)).model ?? null);
+  const profile = assistantProfileName(h);
+  let profileModel: string | null = null;
+  let summarizeModel: string | null = null;
+  try {
+    const p = loadProfile(h.cfg, profile);
+    profileModel = p.models?.main ?? null;
+    summarizeModel = p.models?.summarize ?? null;
+  } catch {}
+  return {
+    model: profileModel ?? settingsModel ?? null,
+    settingsModel: settingsModel ?? null,
+    profile,
+    profileModel,
+    summarizeModel,
+    sameWorkspace,
+  };
+}
+
+/** Ganti model default asisten dan hapus override profile.models.main jika ada agar pilihan langsung berlaku. */
+export function setAssistantModel(h: Harness, rawModel?: string | null): AssistantModelInfo {
+  const pick = parsePick(rawModel);
+  h.provider.validatePick(pick);
+  const normalized = pickToString(pick);
+  const sameWorkspace = realPath(h.cfg.workspace) === realPath(assistantDir(h));
+  if (sameWorkspace) {
+    h.setModel(pick);
+  } else {
+    const file = assistantSettingsPath(h);
+    const cur = readJsonObj(file);
+    if (normalized) cur.model = normalized;
+    else delete cur.model;
+    writeAtomic(file, JSON.stringify(cur, null, 2));
+    h.bus.emit("model.changed", {}, { scope: "assistant", model: normalized });
+  }
+  const profile = assistantProfileName(h);
+  try {
+    const p = loadProfile(h.cfg, profile);
+    if (p.models?.main) updateProfileModels(h.cfg, p.name, { main: null });
+  } catch {}
+  return assistantModelInfo(h);
+}
+
 export function systemInfo(h: Harness) {
   const st = h.state();
   const { pricing, ...cfg } = h.cfg as any;
@@ -385,6 +455,8 @@ export function systemInfo(h: Harness) {
     workspace: st.workspace,
     providers: st.providers,
     model: st.model,
+    assistantModel: assistantModelInfo(h),
+    profiles: st.profiles,
     sources: usageSources(h).map((s) => ({ id: s.id, label: s.label, kind: s.kind, path: s.path })),
     config: redactConfig(cfg),
     pricedModels: Object.keys(pricing ?? {}).length,
@@ -440,6 +512,7 @@ export function overview(h: Harness, listen: { host?: string; port?: number } = 
     channels: conn.channels,
     providers: st.providers,
     model: st.model,
+    assistantModel: assistantModelInfo(h).model,
     usage,
     goals: {
       total: st.goals.length,
