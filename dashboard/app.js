@@ -1,4 +1,6 @@
 // Pralite ADE — notebook. Vanilla JS: /api/state + SSE /api/events.
+import { createGalleryController } from "./gallery.js";
+
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const fmt = new Intl.NumberFormat("id-ID");
@@ -41,6 +43,110 @@ const view = new Map(); // goalId -> "hasil" | "proses"
 const showAll = new Set(); // beadId -> tampilkan semua langkah
 let insertAt = null; // beadId setelah mana form sisip muncul ("" = akhir)
 let selFile = null;
+let lookPayload = null;
+let lastAppliedLayoutId = null;
+let panelUserOverride = localStorage.getItem("pralite.panel");
+const osLightMq = window.matchMedia("(prefers-color-scheme: light)");
+const elapsedFmt = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(s / 60), r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+};
+
+let toastT;
+function showLookToast(msg) {
+  const el = $("#lookToast");
+  if (!el) return;
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastT);
+  toastT = setTimeout(() => { el.hidden = true; }, 2600);
+}
+
+function applyResolvedLook(payload) {
+  lookPayload = payload;
+  const r = payload?.resolved;
+  if (!r) return;
+  const app = r.appearance === "light" || r.appearance === "dark" ? r.appearance : (osLightMq.matches ? "light" : "dark");
+  const variant = r.variants[app] ?? r.variants.dark;
+  const root = document.documentElement;
+  const layoutChanged = lastAppliedLayoutId !== null && lastAppliedLayoutId !== r.layoutId;
+  lastAppliedLayoutId = r.layoutId;
+  if (layoutChanged) {
+    panelUserOverride = null;
+    localStorage.removeItem("pralite.panel");
+  }
+
+  const allVars = {
+    ...variant.vars,
+    "--mono": r.monoFont,
+    "--ui-font": r.uiFont,
+    "--font-size": `${r.fontSize}px`,
+    "--radius": `${r.radius}px`,
+    "--gap": `${r.gap}px`,
+    "--backdrop": r.backdrop || variant.vars["--canvas"],
+  };
+  for (const [k, v] of Object.entries(allVars)) root.style.setProperty(k, v);
+  root.style.colorScheme = variant.isLight ? "light" : "dark";
+
+  const inspEffective = panelUserOverride === "1" ? (r.structure.inspector === "hidden" ? "right" : r.structure.inspector)
+    : panelUserOverride === "0" ? "hidden"
+    : r.structure.inspector;
+  const attrs = {
+    layout: r.layoutId,
+    surface: r.surface,
+    appearance: variant.appearance,
+    sidebar: r.structure.sidebar,
+    inspector: inspEffective,
+    density: r.structure.density,
+    rail: r.structure.rail ? "1" : "0",
+    statusbar: r.structure.statusBar ? "1" : "0",
+  };
+  for (const [k, v] of Object.entries(attrs)) root.dataset[k] = v;
+  document.body.classList.toggle("noinsp", inspEffective === "hidden");
+  $("#panelToggle")?.setAttribute("aria-pressed", String(inspEffective !== "hidden"));
+
+  let styleEl = document.getElementById("praliteLookCss");
+  if (!styleEl) {
+    styleEl = document.createElement("style");
+    styleEl.id = "praliteLookCss";
+    document.head.appendChild(styleEl);
+  }
+  styleEl.textContent = [r.customCss, r.modCss].filter(Boolean).join("\n\n");
+
+  const gBtn = $("#galleryBtn");
+  if (gBtn) {
+    const errN = r.errors?.length ?? 0;
+    gBtn.textContent = errN ? `galeri (${errN}!)` : "galeri";
+    gBtn.classList.toggle("bad", errN > 0);
+    gBtn.title = `Galeri Tema & Layout: ${r.layoutTitle} (${variant.themeId})  (g · ctrl+shift+l)`;
+  }
+  try {
+    localStorage.setItem("pralite.look.cache", JSON.stringify({ vars: allVars, colorScheme: root.style.colorScheme, attrs }));
+  } catch {}
+  if (S) renderModWidgets();
+}
+
+const gallery = createGalleryController({
+  api,
+  onApplyLook: applyResolvedLook,
+  onRunPrompt: async (prompt) => {
+    renderModelSelects();
+    const form = $("#goalForm");
+    form.elements.namedItem("title").value = "Kustomisasi tampilan Pralite";
+    form.elements.namedItem("criteria").value = prompt;
+    $("#newDlg").showModal();
+    form.elements.namedItem("title").focus();
+  },
+  showToast: showLookToast,
+});
+
+async function loadLook() {
+  try {
+    const res = await get("/api/look");
+    gallery.setLook(res);
+  } catch {}
+}
 
 // ---------- data ----------
 async function refresh() {
@@ -140,14 +246,56 @@ function render() {
   $("#slTok").textContent = `${short(T.tin + T.tcr + T.tcw + T.tout)} token 24 jam · cache ${Math.round(T.hitRate * 100)}%${T.cost ? ` · $${T.cost.toFixed(2)}` : ""}`;
   $("#slTok").title = `input ${fmt.format(T.tin)} · cache read ${fmt.format(T.tcr)} · cache write ${fmt.format(T.tcw)} · output ${fmt.format(T.tout)}`;
   $("#slProc").textContent = `${(S.process.rss / 1e6).toFixed(0)} MB · ${S.owner.split(":")[0]}`;
+  renderModWidgets();
+}
+
+function renderModWidgets() {
+  const mods = new Set((lookPayload?.resolved?.enabledMods ?? []).map((m) => m.widget ?? m.id));
+  const hdr = $("#modHeaderSlot");
+  const side = $("#modSidebarSlot");
+  const foot = $("#modFooterSlot");
+  if (!hdr || !side || !foot || !S) return;
+
+  const hdrParts = [];
+  if (mods.has("token-meter")) {
+    const gl = goal();
+    if (gl && gl.budget_tokens > 0) {
+      const pct = Math.min(100, Math.round((gl.used_tokens / gl.budget_tokens) * 100));
+      const cls = pct >= 90 ? "err" : pct >= 70 ? "warn" : "";
+      hdrParts.push(`<span class="mod-chip ${cls}" title="${fmt.format(gl.used_tokens)} / ${fmt.format(gl.budget_tokens)} token"><span class="mod-meter"><i style="width:${pct}%"></i></span>${pct}% tok</span>`);
+    }
+  }
+  const needAttn = S.goals.filter((x) => ["waiting", "needs_review", "failed", "budget_exhausted"].includes(x.status));
+  if (mods.has("attention-spotlight") && needAttn.length) {
+    hdrParts.push(`<button class="mod-chip warn" data-goal="${needAttn[0].id}" title="Lompat ke goal yang butuh perhatian">${needAttn.length} butuh perhatian</button>`);
+    side.innerHTML = `<div class="mod-attn"><div class="h"><span>PERLU PERHATIAN</span><span>${needAttn.length}</span></div>${needAttn.slice(0, 4).map((x) => `<button data-goal="${x.id}">${g(x.status)} ${esc(x.title)}</button>`).join("")}</div>`;
+  } else {
+    side.innerHTML = "";
+  }
+  hdr.innerHTML = hdrParts.join("");
+
+  if (mods.has("command-strip")) {
+    foot.innerHTML = `<span class="mod-cmdstrip"><button data-cmd-act="new" title="Sesi baru (n)">+ sesi</button><button data-cmd-act="hasil" title="Tab Hasil (h)">hasil</button><button data-cmd-act="proses" title="Tab Proses (p)">proses</button><button data-cmd-act="panel" title="Panel (\\)">panel</button><button data-cmd-act="gallery" title="Galeri (g)">galeri</button></span>`;
+  } else {
+    foot.innerHTML = "";
+  }
 }
 
 function renderSessions() {
   const q = $("#sessionFilter").value.toLowerCase();
+  const hasTimers = (lookPayload?.resolved?.enabledMods ?? []).some((m) => (m.widget ?? m.id) === "session-timers");
+  const runningByGoal = new Map();
+  if (hasTimers) {
+    for (const r of S.runs) if (r.status === "running" && r.goal_id && !runningByGoal.has(r.goal_id)) runningByGoal.set(r.goal_id, Date.parse(r.started_at));
+  }
   $("#sessions").innerHTML =
     S.goals
       .filter((x) => !q || x.title.toLowerCase().includes(q))
-      .map((x) => `<li><button data-goal="${x.id}" aria-current="${x.id === sel}" title="${esc(x.title)} · ${LABEL[x.status] ?? x.status}">${g(x.status)}<span class="t">${esc(x.title)}</span></button></li>`)
+      .map((x) => {
+        const started = runningByGoal.get(x.id);
+        const timerHtml = started ? `<span class="mod-timer" data-started="${started}">${elapsedFmt(Date.now() - started)}</span>` : "";
+        return `<li><button data-goal="${x.id}" aria-current="${x.id === sel}" title="${esc(x.title)} · ${LABEL[x.status] ?? x.status}">${g(x.status)}<span class="t">${esc(x.title)}</span>${timerHtml}</button></li>`;
+      })
       .join("") || `<li class="muted small">belum ada sesi</li>`;
   const fus = S.followups.filter((f) => f.status === "pending").sort((a, b) => a.due_at - b.due_at);
   $("#fus").innerHTML =
@@ -471,6 +619,7 @@ function connect() {
     if (e.type === "tool.end" && e.bead_id && openCells.has(e.bead_id)) loadSteps(e.bead_id);
     if (e.type === "tool.end" && tab === "file" && /write_file|shell/.test(e.data?.name ?? "")) loadFiles();
     if (e.type === "model.changed") loadModels();
+    if (e.type === "look.changed") loadLook();
     if (e.type !== "tool.start") soon();
     if (e.goal_id === sel && /^(tool\.end|llm\.response|goal\.status|run\.done|beads\.changed)$/.test(e.type)) loadHasil(800);
   };
@@ -491,9 +640,13 @@ function selectGoal(id) {
 }
 
 function togglePanel(force) {
-  const on = force ?? document.body.classList.contains("noinsp");
+  const curHidden = document.body.classList.contains("noinsp") || document.documentElement.dataset.inspector === "hidden";
+  const on = force ?? curHidden;
+  panelUserOverride = on ? "1" : "0";
+  localStorage.setItem("pralite.panel", panelUserOverride);
   document.body.classList.toggle("noinsp", !on);
-  localStorage.setItem("pralite.panel", on ? "1" : "0");
+  const preferred = lookPayload?.resolved?.structure?.inspector;
+  document.documentElement.dataset.inspector = on ? (preferred && preferred !== "hidden" ? preferred : "right") : "hidden";
   $("#panelToggle").setAttribute("aria-pressed", String(on));
   if (on && tab === "file") loadFiles();
 }
@@ -523,8 +676,16 @@ document.addEventListener("click", async (ev) => {
     if (d.download) return download(d.download);
     if (t.id === "prevClose") return $("#prevDlg").close();
     if (t.id === "prevDownload") return download($("#prevDlg").dataset.path);
+    if (t.id === "galleryBtn") return gallery.toggle();
     if (t.id === "panelToggle") return togglePanel();
     if (t.id === "modelRefresh") return loadModels(true);
+    if (d.cmdAct) {
+      if (d.cmdAct === "new") return openNew();
+      if (d.cmdAct === "hasil" && sel) { view.set(sel, "hasil"); loadHasil(); return renderNotebook(); }
+      if (d.cmdAct === "proses" && sel) { view.set(sel, "proses"); return renderNotebook(); }
+      if (d.cmdAct === "panel") return togglePanel();
+      if (d.cmdAct === "gallery") return gallery.toggle();
+    }
     if (t.id === "pinBtn") return openPinDlg();
     if (t.id === "logoutBtn") { await api("/api/logout", {}); location.replace("/login"); return; }
     if (d.run) return openRun(d.run);
@@ -609,8 +770,22 @@ async function openRun(id) {
 $("#runClose").onclick = () => $("#runDlg").close();
 $("#runStop").onclick = async () => { if (runOpen) await api(`/api/runs/${runOpen}/stop`); $("#runDlg").close(); };
 
-// keyboard: j/k sesi, / instruksi, 1-4 tab, n sesi baru, ctrl+k cari
-document.addEventListener("keydown", (ev) => {
+// keyboard: j/k sesi, / instruksi, 1-4 tab, n sesi baru, g galeri, ctrl+k cari, ctrl+shift+l layout
+document.addEventListener("keydown", async (ev) => {
+  if (ev.ctrlKey && ev.altKey && ev.shiftKey && ev.key === "Escape") {
+    ev.preventDefault();
+    try {
+      const res = await api("/api/look", { op: "reset" });
+      gallery.setLook(res);
+      showLookToast("Escape hatch: tampilan dikembalikan ke default");
+    } catch {}
+    return;
+  }
+  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "l") {
+    ev.preventDefault();
+    try { await gallery.cycleLayout(); } catch {}
+    return;
+  }
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName ?? "") || document.querySelector("dialog[open]");
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); $("#sessionFilter").focus(); return; }
   if (ev.key === "Escape" && document.activeElement?.blur) document.activeElement.blur();
@@ -621,12 +796,20 @@ document.addEventListener("keydown", (ev) => {
   else if (ev.key === "k" && ids.length) selectGoal(ids[Math.max(0, i - 1)]);
   else if (ev.key === "/") { ev.preventDefault(); $("#instrText").focus(); }
   else if (ev.key === "n") { ev.preventDefault(); openNew(); }
+  else if (ev.key === "g") { ev.preventDefault(); gallery.toggle(); }
   else if ("1234".includes(ev.key)) { togglePanel(true); setTab(["file", "memori", "runs", "log"][Number(ev.key) - 1]); }
   else if (ev.key === "h") { if (sel) { view.set(sel, "hasil"); loadHasil(); renderNotebook(); } }
   else if (ev.key === "p") { if (sel) { view.set(sel, "proses"); renderNotebook(); } }
   else if (ev.key === "\\") togglePanel();
   else return;
 });
+
+osLightMq.addEventListener("change", () => { if (lookPayload) applyResolvedLook(lookPayload); });
+setInterval(() => {
+  for (const el of document.querySelectorAll(".mod-timer[data-started]")) {
+    el.textContent = elapsedFmt(Date.now() - Number(el.dataset.started));
+  }
+}, 1000);
 
 function toast(e) {
   feed({ ts: new Date().toISOString(), type: "ui.error", data: { error: e.message ?? String(e) } });
@@ -636,6 +819,7 @@ const clock = () => ($("#slClock").textContent = new Date().toLocaleString("id-I
 clock();
 setInterval(clock, 15_000);
 
+await loadLook();
 async function syncAuthUi() {
   try {
     const p = await get("/api/auth/pin");
@@ -698,7 +882,7 @@ await refresh();
   if (gl) for (const b of cellsOf(gl)) if (b.status === "in_progress" || b.status === "blocked") { openCells.add(b.id); loadSteps(b.id); }
 }
 setTab(tab);
-togglePanel(localStorage.getItem("pralite.panel") === "1");
+if (panelUserOverride !== null) togglePanel(panelUserOverride === "1");
 loadHasil();
 loadModels();
 syncAuthUi();

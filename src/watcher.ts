@@ -14,7 +14,9 @@ import type { Harness } from "./harness.ts";
 export class Watcher {
   private timer?: ReturnType<typeof setInterval>;
   private fsw?: FSWatcher;
+  private lookFsw?: FSWatcher;
   private debounce?: ReturnType<typeof setTimeout>;
+  private lookDebounce?: ReturnType<typeof setTimeout>;
   constructor(private h: Harness) {}
 
   start() {
@@ -31,13 +33,23 @@ export class Watcher {
         }, 300);
       });
     } catch {}
+    try {
+      this.lookFsw = watch(this.h.cfg.dataDir, (_ev, filename) => {
+        if (filename && !/^(settings\.json|themes|layouts|mods)/.test(String(filename))) return;
+        clearTimeout(this.lookDebounce);
+        this.lookDebounce = setTimeout(() => this.h.syncSettings(), 250);
+      });
+    } catch {}
     this.h.bus.emit("watcher.started", {}, { owner: this.h.owner });
     void this.tick();
   }
 
   stop() {
     clearInterval(this.timer);
+    clearTimeout(this.debounce);
+    clearTimeout(this.lookDebounce);
     this.fsw?.close();
+    this.lookFsw?.close();
   }
 
   /** Run "running" yang heartbeat-nya basi = prosesnya mati → interrupted */

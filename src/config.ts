@@ -7,6 +7,7 @@ export type ProviderName = "chatgpt" | "opencode-go" | "claude" | "claude-code" 
 export interface Config {
   workspace: string;
   dataDir: string; // <workspace>/.pralite
+  globalLookDir: string; // ~/.pralite (tema, layout, mod global user)
   authFile: string; // ~/.pralite/auth.json (global, di luar repo)
   /** folder global: USER.md, profiles/, workspaces.json, assistant/ (default ~/.pralite, env PRALITE_HOME) */
   homeDir: string;
@@ -122,7 +123,7 @@ export const DEFAULT_PRICING: Config["pricing"] = {
   "claude-fable-5-2": { in: 8, out: 40, cacheRead: 0.2, cacheWrite: 10 },
 };
 
-export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "authFile" | "homeDir"> = {
+export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | "authFile" | "homeDir"> = {
   port: 18790,
   timezone: "Asia/Jakarta",
   gateway: { host: "127.0.0.1", allowedHosts: [] },
@@ -178,6 +179,7 @@ export function loadConfig(workspace = process.cwd(), overrides: Partial<Config>
   merged.workspace = ws;
   merged.homeDir = home;
   merged.dataDir = overrides.dataDir ?? join(ws, ".pralite");
+  merged.globalLookDir = overrides.globalLookDir ?? process.env.PRALITE_LOOK_DIR ?? home;
   merged.authFile = overrides.authFile ?? process.env.PRALITE_AUTH_FILE ?? join(home, "auth.json");
   mkdirSync(merged.dataDir, { recursive: true });
   mkdirSync(home, { recursive: true });
