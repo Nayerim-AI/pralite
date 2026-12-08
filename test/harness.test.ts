@@ -7,6 +7,7 @@ import { loadConfig, type Config } from "../src/config.ts";
 import { Harness } from "../src/harness.ts";
 import { AgentMemory } from "../src/memory.ts";
 import type { ChatRequest, ChatResponse, Msg, Provider } from "../src/providers/types.ts";
+import { toolsFor, validateArgs } from "../src/agent/tools.ts";
 
 const dirs: string[] = [];
 const hs: Harness[] = [];
@@ -117,6 +118,55 @@ describe("memori agen", () => {
     m.replace("project", "bun", "pakai bun");
     expect(m.entries("project")).toEqual(["pakai bun"]);
     expect(m.usage().project.cap).toBe(30);
+  });
+
+  test("memory_search scopes profile and target and is exposed as a tool", async () => {
+    const cfg = ws();
+    const { h } = make(cfg);
+    const coder = h.memory.forProfile("coder");
+    coder.add("project", "Bun SQLite FTS5 powers local memory search.");
+    coder.add("profile", "Bun tests must pass before merging.");
+    h.memory.forProfile("reviewer").add("profile", "reviewer-private-memory-marker");
+    const hits = coder.search(h.db, "SQLite FTS5", "project");
+    expect(hits).toEqual([{ target: "project", text: "Bun SQLite FTS5 powers local memory search." }]);
+    expect(coder.search(h.db, "reviewer-private-memory-marker")).toEqual([]);
+    const tool = toolsFor("work", cfg).find((item) => item.def.name === "memory_search")!;
+    const addTool = toolsFor("work", cfg).find((item) => item.def.name === "memory_add")!;
+    expect(validateArgs(addTool.def.parameters, { target: "user", text: "pref: response_style=singkat" })).toMatch(/profile, project/);
+    const raw = await tool.run(
+      { query: "SQLite memory", target: "project" },
+      { cfg, beads: h.beads, memory: coder, followups: h.followups, db: h.db },
+    );
+    expect(JSON.parse(raw).results).toEqual(hits);
+  });
+
+  test("search prompt retrieves on demand and always includes bounded user pins", () => {
+    const cfg = ws({ memory: { promptMode: "search" } });
+    const { h } = make(cfg);
+    const memory = h.memory.forProfile("coder");
+    memory.add("profile", "long-term-profile-marker");
+    memory.add("project", "long-term-project-marker");
+    memory.pin("Jangan menyimpan token API ke memori.");
+    const system = h.goals.prompt("work").system;
+    expect(system).toContain("memory_search");
+    expect(system).toContain("Jangan menyimpan token API ke memori.");
+    expect(system).not.toContain("long-term-profile-marker");
+    expect(system).not.toContain("long-term-project-marker");
+    expect(memory.search(h.db, "profile marker", "profile")).toEqual([
+      { target: "profile", text: "long-term-profile-marker" },
+    ]);
+    expect(() => memory.pin("p".repeat(2001))).toThrow(/2000 karakter/);
+    expect(memory.unpin(1)).toBe(0);
+  });
+
+  test("memory entries reject delimiters, secrets, empty writes, and ambiguous edits", () => {
+    const m = new AgentMemory(ws());
+    m.add("project", "bun runs tests");
+    m.add("project", "bun formats source");
+    expect(() => m.remove("project", "bun")).toThrow(/lebih dari satu/i);
+    expect(() => m.add("project", "")).toThrow(/kosong/);
+    expect(() => m.add("project", "entry\n§\nentry")).toThrow(/pemisah/);
+    expect(() => m.add("project", "token=sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456")).toThrow(/kredensial/);
   });
 });
 

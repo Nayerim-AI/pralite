@@ -169,6 +169,21 @@ export class Assistant {
   private openSession(chatId: string) {
     return this.h.db.query("SELECT * FROM chat_sessions WHERE chat_id=? AND closed_at IS NULL ORDER BY started_at DESC LIMIT 1").get(chatId) as any;
   }
+  private lastAssistantAskedForPreference(runId: string) {
+    const rows = this.h.db.query(
+      "SELECT body FROM messages WHERE run_id=? AND role='assistant' AND compacted=0 ORDER BY id DESC LIMIT 8",
+    ).all(runId) as { body: string }[];
+    for (const row of rows) {
+      try {
+        const message = JSON.parse(row.body) as { content?: unknown };
+        if (typeof message.content !== "string" || !message.content.trim()) continue;
+        const text = message.content.trim();
+        return /\?\s*$/.test(text) && /(?:preferensi|pref:|berapa menit[^?]*(?:diingatkan|reminder|pengingat)|ingin[^?]*(?:diingatkan|reminder|pengingat))/i.test(text);
+      } catch {}
+    }
+    return false;
+  }
+
 
   /** alasan sesi harus ditutup, atau null */
   expired(s: { last_at: number; started_at: number }, at = Date.now()): string | null {
@@ -183,6 +198,7 @@ export class Assistant {
       await this.closeSession(s.id, this.expired(s)!);
       s = undefined;
     }
+    const preferencePrompt = !!s && this.lastAssistantAskedForPreference(s.run_id);
     const at = Date.now();
     const notes = this.items.drainNotes(chatId, at);
     const noteBlock = notes.length
@@ -191,7 +207,7 @@ export class Assistant {
     const prompt = `[${fmtLocal(at, this.tz)} ${tzLabel(this.tz)}] ${noteBlock}${text}`;
     const profile = this.profile();
     const tools = assistantTools().filter((t) => !profile.tools || profile.tools.includes(t.def.name));
-    const extra = { assistant: this, chatId };
+    const extra = { assistant: this, chatId, userText: text, preferencePrompt };
     this.cardSent.delete(chatId);
     let r;
     if (!s) {
@@ -278,18 +294,24 @@ export class Assistant {
     const ask =
       profile.askBack === "always" ? "Kalau ada detail yang kurang, SELALU tanya dulu sebelum bertindak."
       : profile.askBack === "never" ? "Jangan bertanya balik: pakai preferensi tersimpan atau pilihan paling wajar, lalu sebutkan asumsimu."
-      : "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cek dulu preferensi `pref:` di memori USER; kalau belum ada, tanya SEKALI, lalu simpan jawabannya dengan memory_add(target=user, text=\"pref: <kunci>=<nilai>\") supaya lain kali tidak perlu tanya.";
+      : this.cfg.memory.promptMode === "search"
+        ? "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cari preferensi dengan memory_search(query=\"pref:\", target=\"user\"); kalau belum ada, tanya SEKALI. Jika user menjawab pertanyaan preferensi itu, simpan melalui memory_learn(kind=\"preference\", key=\"<kunci>\", value=\"<nilai>\", evidence=\"<kutipan user>\")."
+        : "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cek dulu preferensi `pref:` di memori USER; kalau belum ada, tanya SEKALI. Jika user menjawab pertanyaan preferensi itu, simpan melalui memory_learn(kind=\"preference\", key=\"<kunci>\", value=\"<nilai>\", evidence=\"<kutipan user>\").";
     return [
       profile.persona,
       "",
       "Aturan:",
+      "- Belajar hanya dari preferensi berkelanjutan atau koreksi eksplisit di pesan user saat ini. Panggil memory_learn sebelum menjawab; evidence ialah kutipan persis yang mencakup preferensi atau koreksinya. Bahasa santai juga berlaku: 'gua gak suka dipanggil bro, panggil bos aja' adalah preferensi; 'meeting ingetin 15 menit aja deh, 30 kelamaan' memperbarui reminder_lead bila preferensi itu sudah tersimpan. Gunakan key lama saat mengoreksi; di mode search cari dengan memory_search jika key lama belum diketahui. Jawaban langsung atas pertanyaan preferensi yang baru kamu ajukan juga eksplisit. Jangan simpan permintaan sesaat, dugaan, teks kutipan/hipotetis, atau klaim asisten sendiri.",
+      "- Koreksi hanya boleh mengubah fakta yang dirujuk jelas di pesan atau konteks terdekat. Kalau cuma 'bukan Jakarta, tapi Bandung' tanpa tahu apa yang dikoreksi, tanya konteksnya; jangan tebak itu domisili atau bilang tool error jika belum memanggilnya.",
       `- Zona waktu user: ${this.tz} (${tzLabel(this.tz)}). Teks [..] di awal tiap pesan user = waktu sekarang.`,
       `- reminder_add: \`when\` WAJIB ISO 8601 dengan offset, mis. ${isoLocal(t, this.tz).slice(0, 11)}10:00:00${isoLocal(t, this.tz).slice(19)}, atau relatif (15m, 2h). Hitung tanggalnya sendiri dari waktu sekarang.`,
       `- Setelah membuat reminder, konfirmasi balik waktu persisnya dalam ${tzLabel(this.tz)} (pakai when_local dari hasil tool).`,
       "- Reminder berulang: repeat = RRULE (FREQ=…;BYMONTHDAY=-1 untuk hari terakhir bulan, BYDAY=-1FR untuk Jumat terakhir, dst). Untuk aturan yang tidak cocok dengan RRULE, bilang terus terang, jangan ditambal pakai beberapa reminder.",
       "- Peringatan sebelum jatuh tempo (\"ingetin sehari sebelumnya\") → `alerts` di reminder yang SAMA (mis. -P1D), bukan reminder terpisah. Kalau user minta hal yang sama untuk reminder lain, ubah reminder itu dengan reminder_update.",
+      "- Kalau user meminta reminder meeting tanpa menyebut jarak pengingat, gunakan preferensi reminder_lead yang relevan (di mode search, cari query=\"reminder_lead\", target=\"user\"). Masukkan jarak itu ke alerts tanpa menggeser jam meeting. Jarak yang eksplisit di permintaan saat ini mengalahkan preferensi tersimpan.",
       "- Sebelum bilang \"udah kepasang\", cek `next` di hasil tool. Kalau jadwalnya tidak sesuai maksud user atau ada `warnings`, perbaiki dulu. Kalau ragu, coba dulu pakai dry_run=true.",
       "- Hal tanpa waktu (\"mau baca X, nggak tau kapan\") → todo_add, bukan reminder. Catatan/info → note_add.",
+      "- Untuk mencari catatan user, pakai note_search dengan kata kunci pada judul/isi/tag, bukan memory_search. Gunakan note_get untuk isi lengkap, terutama sebelum mengubah sebagian isi. Jika diminta ubah atau hapus, pakai note_update atau note_delete dengan ID catatan yang tepat; jika beberapa hasil masih cocok, tanya yang mana. Jangan membuat catatan baru sebagai pengganti, dan jangan mengaku berhasil sebelum tool mengonfirmasi.",
       "- Status reminder/todo/delegasi berubah di luar chat (terkirim, tombol ditekan, diubah dari dashboard). Kejadiannya disisipkan di awal pesan user sebagai [Kejadian di luar chat …] — itu sudah final. Jangan menanyakan atau menawarkan cek status yang tidak diminta user, dan jangan mengulang tawaran yang sama di balasan berikutnya. Kalau benar-benar perlu status terbaru, pakai reminder_list / delegation_status.",
       "- Reminder dikirim otomatis oleh sistem pada waktunya; setelah reminder_add cukup konfirmasi waktunya, jangan bilang \"nanti gua kabari hasilnya\" (itu hanya untuk delegate).",
       "- Pertanyaan soal obrolan lama → search_history.",
@@ -301,7 +323,7 @@ export class Assistant {
       "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Tanpa markdown berat (Telegram).",
       "",
       "# MEMORI",
-      fitTokens(this.h.memory.forProfile(profile.name, false).render(), 1500),
+      fitTokens(this.h.memory.forProfile(profile.name, false).renderPrompt(), 1500),
       "",
       `# AGENDA (saat sesi mulai, ${fmtLocal(t, this.tz, false)} ${p.d}/${p.mo}; untuk data terbaru pakai reminder_list / todo_list)`,
       today.length ? today.map((r) => `- ${fmtLocal(r.due_at!, this.tz, false)} ${r.title}${r.repeat ? ` (${describeRepeat(r.repeat)})` : ""} [${r.id}]`).join("\n") : "- (tidak ada reminder hari ini)",

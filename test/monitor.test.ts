@@ -124,11 +124,16 @@ describe("item asisten dari dashboard", () => {
     itemAction(h, { op: "update", id: r.id, title: "minum obat pagi", repeat: "" });
     const t = itemAction(h, { op: "create", kind: "todo", title: "baca buku" }) as any;
     itemAction(h, { op: "update", id: t.id, progress: "bab 2" });
-    itemAction(h, { op: "create", kind: "note", title: "wifi kantor", body: "pass: rahasia" });
+    const n = itemAction(h, { op: "create", kind: "note", title: "wifi kantor", body: "rak B2", tags: "kantor" });
     let all = assistantItems(h);
     expect(all.reminders[0]).toMatchObject({ title: "minum obat pagi", repeat: null });
     expect(all.todos[0]).toMatchObject({ progress: "bab 2" });
-    expect(all.notes[0]).toMatchObject({ title: "wifi kantor", body: "pass: rahasia" });
+    expect(all.notes[0]).toMatchObject({ title: "wifi kantor", body: "rak B2" });
+    itemAction(h, { op: "update", id: n.id, title: "wifi cabang", tags: "" });
+    expect(assistantItems(h).notes[0]).toMatchObject({ id: n.id, title: "wifi cabang", body: "rak B2", tags: "" });
+    itemAction(h, { op: "cancel", id: n.id });
+    expect(assistantItems(h).notes).toEqual([]);
+    expect(() => itemAction(h, { op: "update", id: n.id, title: "wifi baru" })).toThrow(/tidak ditemukan/);
     itemAction(h, { op: "snooze", id: r.id, minutes: 10 });
     itemAction(h, { op: "done", id: t.id });
     all = assistantItems(h);

@@ -30,7 +30,7 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Follow-up** | Agen: `followup_schedule(when, note, block_bead)`. User: dashboard / CLI. Saat jatuh tempo bead dibuka lagi dan goal dibangunkan. Heartbeat opsional dari `HEARTBEAT.md`. |
 | **.beads + Kanban** | `.beads/issues.jsonl` format ekspor `bd` (id `hx-abc`, anak `hx-abc.1`, dependency `blocks/parent-child/discovered-from/related`). Kanban drag-and-drop di dashboard. |
 | **Profile** | Persona + allowlist tool + model per keperluan + aturan nanya-balik. Bawaan: `coder`, `reviewer` (tanpa shell, tidak mengedit), `researcher` (tanpa shell), `ops`, `asisten` (chat). Timpa/tambah di `~/.pralite/profiles/<nama>/profile.json`. Evaluasi goal dikerjakan `reviewer` (coder → reviewer). |
-| **Memori 3 lapis** | `~/.pralite/USER.md` (preferensi user, semua profile) · `~/.pralite/profiles/<nama>/MEMORY.md` (pelajaran profile, lintas proyek) · `<workspace>/.pralite/memory/PROJECT.md` (fakta proyek). Berbatas karakter, ditulis atomik. Memori 2 file lama dimigrasi otomatis. |
+| **Memori 3 lapis** | `~/.pralite/USER.md` (preferensi user, semua profile) · `~/.pralite/profiles/<nama>/MEMORY.md` (pelajaran profile) · `<workspace>/.pralite/memory/PROJECT.md` (fakta proyek). `promptMode: "full"` mempertahankan injeksi penuh; `"search"` mengambil catatan via `memory_search` saat dibutuhkan. Instruksi user yang wajib selalu ada dipisah di `~/.pralite/STANDING.md`. |
 | **Hemat token** | Prompt caching (bagian stabil system di depan + breakpoint; Claude `cache_control`, ChatGPT `prompt_cache_key`). Output tool lama dipangkas jadi stub **per batch** (`recall("#m<id>")` mengambil isi lengkap). Compaction di batas absolut (default 40k token) memakai model murah. Catatan serah-terima antar-bead. |
 | **Biaya & pemakaian** | Tiap panggilan LLM dicatat di tabel `llm_calls` (waktu, run, tujuan: utama/kompaksi/ringkasan sesi, provider, model asli, token `input / cacheRead / cacheWrite / output`, biaya, latensi). Alias Claude Code (`sonnet`/`opus`/`haiku`) dipetakan ke tabel harga `pricing`; provider langganan (`claude-code`, `chatgpt`) dicatat sebagai **setara harga API**, dipisah dari biaya yang benar-benar ditagih. Laporan menggabungkan workspace ini, asisten (Telegram), dan workspace terdaftar: `pralite usage --days 7 [--source S] [--runs 20]`, `/usage 7` di Telegram, tombol **pemakaian** di dashboard (grafik harian per model, hemat dari cache, riwayat run + transkrip). Budget goal dihitung dalam token berbobot (+ `budget_usd` opsional). |
 | **Pantauan** | Halaman **beranda** (status, biaya hari ini, chat terbaru, agenda, error, timeline), **chat** (semua sesi Telegram/terminal/dashboard: transkrip, pencarian, live, kirim pesan lewat outbox asisten), **asisten** (reminder/todo/catatan/delegasi/memori), **sistem** (koneksi, proses, log event, config). |
@@ -38,6 +38,23 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Asisten** | Proses terpisah `pralite assistant` (Telegram): reminder (dikirim tanpa LLM, tidak dobel, berulang, snooze, tanda "terlambat"), todo someday + rekap mingguan, catatan, `search_history`, sesi auto-reset harian/diam lama/`/new`, delegasi ke worker di proyek lain. |
 | **Keamanan shell** | Kredensial (token provider/bot) tidak diwariskan ke shell agen. Opsional `tools.sandbox: "bwrap" \| "docker"`: hanya workspace yang bisa ditulis, `~/.pralite`, `~/.ssh`, kredensial Anthropic/OpenCode disembunyikan, jaringan bisa diputus. |
 | **Dashboard** | KPI, goals (progres, budget, biaya, profile), aktivitas live (SSE), kanban, runs + transkrip (+ cache hit & biaya), follow-up, memori 3 lapis, alokasi context & pemakaian 24 jam. |
+
+Catatan asisten terpisah dari memori preferensi. Di chat, kamu bisa bilang “cari catatan Wi-Fi kantor”, “ubah isi catatan Wi-Fi kantor”, atau “hapus catatan Wi-Fi kantor”. Pencarian mencocokkan kata kunci di judul, isi, dan tag; catatan yang dihapus tidak muncul lagi.
+
+### Memori retrieval dan instruksi terpin
+
+Mode default tetap `full` agar kompatibel. Untuk mengambil catatan sesuai kebutuhan, atur `memory.promptMode` ke `"search"` di `~/.pralite/config.json` atau `pralite.config.json`. Agen memakai `memory_search` untuk mencari tiga lapis memori; file Markdown tetap sumber kebenaran.
+Pembelajaran preferensi di chat aktif di kedua mode; `search` hanya mengubah cara asisten mengambil memori. Chat menyimpan preferensi eksplisit dan koreksi melalui `memory_learn`, termasuk bahasa sehari-hari seperti “gua gak suka dipanggil bro, panggil bos aja”. Koreksi dengan key yang sama memperbarui nilai lama. Permintaan “kali ini” tidak disimpan.
+
+Aturan user yang harus selalu masuk ke prompt dikelola terpisah dan tidak dapat ditulis lewat tool agen:
+
+```sh
+pralite memory pin "Gunakan bahasa Indonesia untuk jawaban."
+pralite memory pins
+pralite memory unpin 1
+```
+
+Instruksi terpin dibatasi 20 entri/2.000 karakter dan tetap disaring dari pola kredensial umum.
 
 **Catatan fallback Claude Console:** login memakai OAuth Claude Console (CLI resmi `ant`), ditagih ke organisasi Console per token — bukan ke langganan claude.ai Pro/Max. Default model `claude-opus-5-5`, effort `high`, thinking adaptif, server-side fallback saat ditolak classifier. Atur di `provider.claude` pada config.
 

@@ -373,7 +373,7 @@ export class Goals {
       "- Fokus pada satu bead. Catat progres penting dengan bead_update(note).",
       "- Tool bead_* (bead_create/bead_update/bead_close) selalu tersedia dan wajib dipakai untuk mencatat & menutup bead — abaikan kriteria atau catatan yang bilang sebaliknya.",
       "- Tutup bead hanya setelah hasilnya terverifikasi (jalankan/baca ulang).",
-      "- Simpan pengetahuan yang berguna untuk run berikutnya dengan memory_add (singkat): project = fakta proyek, profile = pelajaran caramu bekerja, user = preferensi user. Memori berbatas: rangkum entri lama kalau penuh.",
+      "- Simpan fakta proyek (project) dan pelajaran profile yang berguna lagi lewat memory_add; worker tidak boleh menulis USER layer. Preferensi/koreksi user hanya dipelajari asisten melalui memory_learn dengan kutipan eksplisit.",
       "- Kalau harus menunggu (build, deploy, balasan orang), gunakan followup_schedule, jangan menunggu aktif.",
       "- Output tool lama bisa dipangkas jadi stub; ambil lagi dengan recall(\"#m<id>\") kalau perlu.",
       askBackRule(profile.askBack),
@@ -399,7 +399,7 @@ export class Goals {
     }
     if (bead) brief += `\n\n## BEAD AKTIF ${bead.id}\n${bead.title}\n${bead.description ?? ""}${bead.notes ? `\nCatatan:\n${scrubToolMisfire(bead.notes.slice(-2000))}` : ""}`;
     brief += `\n\nWaktu sekarang: ${isoLocal(Date.now(), h.cfg.timezone)}`;
-    const stable = `${fitTokens(base, b.system)}\n\n# MEMORI\n${fitTokens(h.memory.forProfile(profile.name).render(), b.memory)}\n\n`;
+    const stable = `${fitTokens(base, b.system)}\n\n# MEMORI\n${fitTokens(h.memory.forProfile(profile.name).renderPrompt(), b.memory)}\n\n`;
     return { system: stable + fitTokens(brief, b.brief), systemStableChars: stable.length, profile: profile.name };
   }
 
