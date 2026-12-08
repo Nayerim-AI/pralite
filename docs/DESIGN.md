@@ -25,7 +25,7 @@ Nama field JSONL belum diverifikasi — cek README/spec repo sebelum implementas
   `bun build --compile` → satu executable. Fallback: Node 22+ (`node:sqlite`) jika ada masalah di Windows.
 - Storage: SQLite (`bun:sqlite`) + `.beads/issues.jsonl`.
 - Validasi: `zod` untuk skema tool & config.
-- Provider default: **ChatGPT plan** (Sign in with ChatGPT, OAuth PKCE + dynamic client registration, `api.openai.com/v1/responses`) → failover ke **OpenCode Go** → **Claude** (OAuth Claude Console via `ant auth login`, SDK `@anthropic-ai/sdk`, `claude-opus-5-5`) (`opencode.ai/inference/go/openai/v1`, chat completions, header `x-opencode-session`).
+- Provider default: **Claude Code** (CLI resmi, login dengan langganan Claude) → failover ke **Claude Console** (OAuth via `ant auth login` atau API key, lewat SDK `@anthropic-ai/sdk`). ChatGPT dan OpenCode Go tetap bisa dipilih lewat `provider.order`.
 - MCP: belum (rencana).
 - Dashboard: HTML + JS polos (tanpa build), disajikan gateway; real-time via SSE.
 - Satu paket: `src/` (core, beads, watcher, scheduler, gateway, providers) + `dashboard/`. Tanpa dependency runtime.
