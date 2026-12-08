@@ -21,7 +21,6 @@ export interface AuthData {
   /** opsional; default pakai profil OAuth `ant auth login` */
   claude?: { apiKey?: string };
   discord?: { token: string };
-  telegram?: { token: string };
 }
 
 export class AuthStore {

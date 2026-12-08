@@ -108,11 +108,8 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
 
     if (p === "/api/goals" && m === "POST") {
       if (!body.title) return json({ error: "title wajib" }, 400);
-      const g = h.goals.create({
-        title: body.title, criteria: body.criteria, check_cmd: body.check_cmd || undefined, profile: body.profile || undefined,
-        budget_tokens: body.budget_tokens ? Number(body.budget_tokens) : undefined, budget_usd: body.budget_usd ? Number(body.budget_usd) : undefined,
-        model: body.model || undefined,
-      });
+      const g = h.goals.create({ title: body.title, criteria: body.criteria, check_cmd: body.check_cmd || undefined, budget_tokens: body.budget_tokens ? Number(body.budget_tokens) : undefined });
+      if (body.model) h.goals.setModel(g.id, body.model);
       void h.goals.start(g.id);
       return json(g, 201);
     }
@@ -121,17 +118,11 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       h.setModel(parsePick(body.model));
       return json({ model: body.model ?? null });
     }
-    if (p === "/api/usage") return json(h.usageSince(Date.now() - Number(url.searchParams.get("days") ?? 1) * 864e5));
-    if (p === "/api/profiles") return json(h.state().profiles);
-    if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(model|instruct|steps|profile)$/)) && m === "POST") {
+    if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(model|instruct|steps)$/)) && m === "POST") {
       const [, id, act] = r;
       if (!h.goals.get(id)) return json({ error: "goal tidak ada" }, 404);
       if (act === "model") {
         h.goals.setModel(id, body.model || null);
-        return json(h.goals.get(id));
-      }
-      if (act === "profile") {
-        h.goals.setProfile(id, String(body.profile ?? ""));
         return json(h.goals.get(id));
       }
       const text = String(body.text ?? body.title ?? "").trim();
@@ -148,7 +139,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       const [, id, act] = r;
       if (act === "pause") h.goals.pause(id);
       if (act === "resume") void h.goals.resume(id);
-      if (act === "budget") h.goals.setBudget(id, Number(body.budget_tokens), body.budget_usd === undefined ? undefined : body.budget_usd === null || body.budget_usd === "" ? null : Number(body.budget_usd));
+      if (act === "budget") h.goals.setBudget(id, Number(body.budget_tokens));
       return json(h.goals.get(id));
     }
 
@@ -169,7 +160,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     }
 
     if (p === "/api/followups" && m === "POST") {
-      const f = h.followups.schedule({ dueAt: parseWhen(body.when ?? "15m", h.cfg.timezone), note: body.note, goalId: body.goal_id || null, beadId: body.bead_id || null, by: "user" });
+      const f = h.followups.schedule({ dueAt: parseWhen(body.when ?? "15m"), note: body.note, goalId: body.goal_id || null, beadId: body.bead_id || null, by: "user" });
       return json(f, 201);
     }
     if ((r = p.match(/^\/api\/followups\/([\w-]+)\/(cancel|fire)$/)) && m === "POST") {
@@ -182,9 +173,9 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     }
 
     if (p === "/api/memory" && m === "POST") {
-      const mem = h.memory.forProfile(body.profile || h.cfg.goal.defaultProfile);
-      if (body.op === "remove") return json(mem.remove(body.target, body.old));
-      return json(mem.add(body.target, body.text));
+      const t = body.target === "user" ? "user" : "memory";
+      if (body.op === "remove") return json(h.memory.remove(t, body.old));
+      return json(h.memory.add(t, body.text));
     }
     return json({ error: "not found" }, 404);
   };

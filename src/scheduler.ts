@@ -42,7 +42,7 @@ export class Scheduler {
   async fireDue() {
     const h = this.h;
     for (const f of h.followups.due()) {
-      if (!h.followups.markFired(f.id)) continue; // sudah diambil proses lain
+      h.followups.markFired(f.id);
       h.bus.emit("followup.fired", { goal_id: f.goal_id, bead_id: f.bead_id }, { id: f.id, note: f.note });
       const goal = f.goal_id ? h.goals.get(f.goal_id) : null;
       const bead = f.bead_id ? h.beads.get(f.bead_id) : undefined;
@@ -58,7 +58,7 @@ export class Scheduler {
         void runAgent(h, {
           kind: "followup",
           toolset: "followup",
-          ...h.goals.prompt("followup"),
+          system: h.goals.system("followup"),
           prompt: `Follow-up terjadwal jatuh tempo (${f.id}): ${f.note}`,
           beadId: bead?.id,
         });
@@ -76,7 +76,7 @@ export class Scheduler {
     const r = await runAgent(h, {
       kind: "heartbeat",
       toolset: "followup",
-      ...h.goals.prompt("followup"),
+      system: h.goals.system("followup"),
       prompt: `Heartbeat. Baca instruksi di bawah dan kerjakan yang perlu. Jangan ulangi tugas lama. Kalau tidak ada yang perlu dilakukan, jawab persis HEARTBEAT_OK.\n\n${readFileSync(file, "utf8")}`,
       maxSteps: 15,
     });

@@ -12,7 +12,7 @@ import type { ChatRequest, ChatResponse, Msg, Provider } from "../src/providers/
 
 let n = 0;
 const call = (name: string, args: object) => ({ id: `c${++n}`, name, args: JSON.stringify(args) });
-const res = (text: string, toolCalls: any[] = []): ChatResponse => ({ text, toolCalls, usage: { input: 300 + Math.round(Math.random() * 200), cacheRead: 1500 + Math.round(Math.random() * 600), cacheWrite: 0, output: 150 } });
+const res = (text: string, toolCalls: any[] = []): ChatResponse => ({ text, toolCalls, usage: { input: 1800 + Math.round(Math.random() * 600), output: 150 } });
 
 class DemoProvider implements Provider {
   name = "demo";
@@ -38,7 +38,7 @@ class DemoProvider implements Provider {
       const step = tools.length;
       if (step === 0) return res("Melihat isi workspace dulu.", [call("list_dir", { path: "." })]);
       if (step === 1) return res("Menulis hasil.", [call("write_file", { path: file, content: `# ${m[2]}\n\nDikerjakan oleh demo agent.\n` })]);
-      if (step === 2) return res("Mencatat progres.", [call("bead_update", { id: m[1], note: `menulis ${file}` }), ...(Math.random() < 0.5 ? [call("memory_add", { target: "project", text: `Hasil bead disimpan di folder out/ (${m[1]})` })] : [])]);
+      if (step === 2) return res("Mencatat progres.", [call("bead_update", { id: m[1], note: `menulis ${file}` }), ...(Math.random() < 0.5 ? [call("memory_add", { target: "memory", text: `Hasil bead disimpan di folder out/ (${m[1]})` })] : [])]);
       if (step <= 4) return res("Verifikasi.", [call("read_file", { path: file })]);
       if (!tools.some((t) => t.name === "bead_close")) return res("", [call("bead_close", { id: m[1], reason: `${file} dibuat & diverifikasi` })]);
       return res("Bead selesai.");
@@ -49,8 +49,7 @@ class DemoProvider implements Provider {
 }
 
 const dir = mkdtempSync(join(tmpdir(), "pralite-demo-"));
-// homeDir sementara: USER.md & profile global milik user tidak tersentuh demo
-const cfg = loadConfig(dir, { provider: { order: ["mock"] } as any, port: 18799, homeDir: join(dir, "home"), authFile: join(dir, "auth.json") });
+const cfg = loadConfig(dir, { provider: { order: ["mock"] } as any, port: 18799 });
 const h = new Harness(cfg, { providers: { mock: new DemoProvider() } });
 h.memory.add("user", "User lebih suka jawaban singkat dalam bahasa Indonesia");
 h.start();

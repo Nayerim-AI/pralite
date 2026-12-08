@@ -11,7 +11,7 @@ export const USER_AGENT = "pralite/0.1";
 
 export class OpencodeGoProvider implements Provider {
   readonly name = "opencode-go";
-  constructor(private store: AuthStore, readonly model: string, private baseUrl: string, readonly cheapModel?: string) {}
+  constructor(private store: AuthStore, readonly model: string, private baseUrl: string) {}
 
   async listModels() {
     const r = await fetch(this.baseUrl.replace(/\/openai\/v1\/?$/, "/v1") + "/models", { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(10_000) });
@@ -78,10 +78,7 @@ export class OpencodeGoProvider implements Provider {
     return {
       text: msg.content ?? "",
       toolCalls: (msg.tool_calls ?? []).map((c: any) => ({ id: c.id, name: c.function?.name, args: c.function?.arguments ?? "{}" })),
-      usage: (() => {
-        const cached = j.usage?.prompt_tokens_details?.cached_tokens ?? 0;
-        return { input: Math.max(0, (j.usage?.prompt_tokens ?? 0) - cached), output: j.usage?.completion_tokens ?? 0, cacheRead: cached, cacheWrite: 0 };
-      })(),
+      usage: { input: j.usage?.prompt_tokens ?? 0, output: j.usage?.completion_tokens ?? 0 },
     };
   }
 }

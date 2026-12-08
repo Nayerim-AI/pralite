@@ -6,26 +6,14 @@
 import { now, shortId } from "../db.ts";
 import type { Harness } from "../harness.ts";
 import { contextBudget, estimateTokens } from "../memory.ts";
-import { costUsd, normUsage, priceFor, weightedTokens } from "../pricing.ts";
-import { loadProfile, type Profile } from "../profiles.ts";
-import { parsePick, type ModelPick } from "../providers/index.ts";
-import type { ChatResponse, Msg } from "../providers/types.ts";
-import { toolsFor, validateArgs, type Tool, type ToolCtx, type Toolset } from "./tools.ts";
+import { parsePick } from "../providers/index.ts";
+import type { Msg } from "../providers/types.ts";
+import { toolsFor, validateArgs, type ToolCtx, type Toolset } from "./tools.ts";
 
 export interface RunSpec {
   kind: "plan" | "work" | "review" | "followup" | "heartbeat" | "chat";
   toolset: Toolset;
   system: string;
-  /** posisi awal bagian system yang sering berubah (lihat ChatRequest.systemStableChars) */
-  systemStableChars?: number;
-  /** profile run ini (persona sudah ada di system; di sini untuk tool, model & memori) */
-  profile?: string;
-  /** daftar tool eksplisit (mode chat) — menggantikan preset toolset */
-  tools?: Tool[];
-  /** konteks tambahan untuk tool (mis. chat_id asisten) */
-  extra?: Record<string, unknown>;
-  /** lanjutkan percakapan (chat): pesan user ditambahkan apa adanya, tanpa catatan "terputus" */
-  continue?: boolean;
   /** pesan user pertama (run baru) */
   prompt: string;
   goalId?: string;
@@ -44,130 +32,46 @@ export interface RunResult {
   error?: string;
 }
 
-/** stub untuk output tool lama: deterministik (prefix tetap sama antar-langkah → cache tetap kena) */
-export function stubFor(id: number, name: string, content: string) {
-  const first = content.split("\n", 1)[0].slice(0, 160);
-  return `[output ${name} dipangkas · ${content.length} chars · awal: ${first}${content.length > first.length ? " …" : ""} · isi lengkap: recall("#m${id}")]`;
-}
-
-const STUB_MIN = 400;
-
-/**
- * Pesan yang dikirim ke model. Pesan asli tidak pernah diubah di DB:
- * - pesan yang sudah dikompaksi disembunyikan (ringkasannya di depan)
- * - output tool dengan id < runs.stub_before dirender sebagai stub (lihat maybeStub)
- */
 export function loadMessages(h: Harness, runId: string): Msg[] {
-  const stubBefore = (h.db.query("SELECT stub_before FROM runs WHERE id=?").get(runId) as any)?.stub_before ?? 0;
-  return (h.db.query("SELECT id, body FROM messages WHERE run_id=? AND compacted=0 ORDER BY (summary_of IS NULL), id").all(runId) as any[]).map((r) => {
-    const m = JSON.parse(r.body) as Msg;
-    if (m.role === "tool" && r.id < stubBefore && m.content.length > STUB_MIN) return { ...m, content: stubFor(r.id, m.name, m.content) };
-    return m;
-  });
+  return (h.db.query("SELECT body FROM messages WHERE run_id=? AND compacted=0 ORDER BY (summary_of IS NULL), id").all(runId) as any[]).map((r) =>
+    JSON.parse(r.body),
+  );
 }
 
 function addMessage(h: Harness, runId: string, m: Msg, summaryOf?: string) {
   h.db.query("INSERT INTO messages (run_id,role,body,summary_of,created_at) VALUES (?,?,?,?,?)").run(runId, m.role, JSON.stringify(m), summaryOf ?? null, now());
 }
 
-/** catat usage satu respons ke run & goal (token mentah, cache, biaya, token berbobot untuk budget) */
-export function account(h: Harness, runId: string, goalId: string | undefined, res: ChatResponse & { provider: string; model: string }) {
-  const u = normUsage(res.usage);
-  const price = priceFor(h.cfg, res.provider, res.model);
-  const cost = costUsd(price, u);
-  h.db
-    .query("UPDATE runs SET tokens_in=tokens_in+?, tokens_out=tokens_out+?, tokens_cache_read=tokens_cache_read+?, tokens_cache_write=tokens_cache_write+?, cost_usd=cost_usd+? WHERE id=?")
-    .run(u.input, u.output, u.cacheRead, u.cacheWrite, cost, runId);
-  if (goalId)
-    h.db.query("UPDATE goals SET used_tokens=used_tokens+?, used_cost_usd=used_cost_usd+?, updated_at=? WHERE id=?").run(weightedTokens(price, u), cost, now(), goalId);
-  return { usage: u, cost };
-}
-
-/**
- * Pangkas output tool lama PER BATCH: baru jalan kalau output tool yang lebih tua dari
- * `stubKeepTools` pesan tool terakhir sudah ≥ `stubBatchTokens`. Prefix berubah sekali per batch,
- * bukan tiap langkah (stub bergulir tiap langkah = cache hit ≈ 0).
- */
-export function maybeStub(h: Harness, runId: string) {
-  const cfg = h.cfg.memory;
-  const stubBefore = (h.db.query("SELECT stub_before FROM runs WHERE id=?").get(runId) as any)?.stub_before ?? 0;
-  const tools = h.db.query("SELECT id, body FROM messages WHERE run_id=? AND compacted=0 AND role='tool' ORDER BY id").all(runId) as { id: number; body: string }[];
-  if (tools.length <= cfg.stubKeepTools) return false;
-  const boundary = tools[tools.length - cfg.stubKeepTools].id;
-  let tokens = 0;
-  let n = 0;
-  for (const t of tools) {
-    if (t.id >= boundary || t.id < stubBefore) continue;
-    const c = (JSON.parse(t.body) as any).content as string;
-    if (c.length > STUB_MIN) { tokens += estimateTokens(c); n++; }
-  }
-  if (tokens < cfg.stubBatchTokens) return false;
-  h.db.query("UPDATE runs SET stub_before=? WHERE id=?").run(boundary, runId);
-  h.bus.emit("context.stubbed", { run_id: runId }, { outputs: n, tokens, before: boundary });
-  return true;
-}
-
-export interface ModelChoice {
-  main?: ModelPick;
-  /** pilihan eksplisit untuk ringkasan (dari profile) */
-  summarize?: ModelPick;
-}
-
-/**
- * Kompaksi history: ringkas pesan lama, simpan lineage, pesan asli tidak dihapus.
- * Batas = min(compactAt × jatah history, compactTokens) → window besar tidak membuat biaya meledak.
- * Meringkas memakai model murah (profile.models.summarize, atau cheapModel provider).
- */
-export async function maybeCompact(
-  h: Harness,
-  runId: string,
-  goalId: string | undefined,
-  models: ModelChoice,
-  signal?: AbortSignal,
-  force?: { keep: number },
-) {
+/** Kompaksi history saat melewati jatah: ringkas pesan lama, simpan lineage, pesan asli tidak dihapus. */
+async function maybeCompact(h: Harness, runId: string, system: string, signal: AbortSignal) {
   const rows = h.db.query("SELECT id, body FROM messages WHERE run_id=? AND compacted=0 ORDER BY (summary_of IS NULL), id").all(runId) as { id: number; body: string }[];
-  const limit = Math.min(contextBudget(h.cfg).history * h.cfg.memory.compactAt, h.cfg.memory.compactTokens);
-  const rendered = loadMessages(h, runId);
-  const used = rendered.reduce((s, m) => s + estimateTokens(JSON.stringify(m)), 0);
-  const keep = force?.keep ?? h.cfg.memory.keepRecent;
-  if ((!force && used <= limit) || rows.length <= keep + 2) return;
+  const budget = contextBudget(h.cfg).history;
+  const used = rows.reduce((s, r) => s + estimateTokens(r.body), 0);
+  const keep = h.cfg.memory.keepRecent;
+  if (used <= budget * h.cfg.memory.compactAt || rows.length <= keep + 2) return;
   let cut = rows.length - keep;
   // jangan memisahkan tool call dari hasilnya
   while (cut > 1 && JSON.parse(rows[cut].body).role === "tool") cut--;
   const old = rows.slice(0, cut);
   const transcript = old.map((r) => {
     const m = JSON.parse(r.body) as Msg;
-    if (m.role === "tool") return `[tool ${m.name} #m${r.id}] ${m.content.slice(0, 1500)}`;
+    if (m.role === "tool") return `[tool ${m.name}] ${m.content.slice(0, 1500)}`;
     if (m.role === "assistant") return `[assistant] ${m.content}${m.toolCalls?.length ? ` → ${m.toolCalls.map((c) => `${c.name}(${c.args.slice(0, 300)})`).join(", ")}` : ""}`;
     return `[user] ${m.content}`;
   }).join("\n");
-  const res = await h.provider.chat(
-    {
-      system:
-        "Kamu meringkas riwayat kerja agen. Pertahankan: keputusan, file yang diubah, hasil perintah penting, error, apa yang sudah selesai dan langkah berikutnya. " +
-        "Sebutkan rujukan #m<id> untuk output penting supaya bisa diambil lagi dengan recall. Maksimal 400 kata.",
-      messages: [{ role: "user", content: transcript.slice(-Math.min(limit, contextBudget(h.cfg).history) * 4) }],
-      tools: [],
-      sessionId: `${runId}-compact`,
-      signal,
-    },
-    models.summarize ?? models.main ?? h.provider.preferred,
-    { purpose: "summarize", explicit: !!models.summarize },
-  );
-  account(h, runId, goalId, res);
+  const res = await h.provider.chat({
+    system: "Kamu meringkas riwayat kerja agen. Pertahankan: keputusan, file yang diubah, hasil perintah penting, error, apa yang sudah selesai dan langkah berikutnya. Maksimal 400 kata.",
+    messages: [{ role: "user", content: transcript.slice(-contextBudget(h.cfg).history * 4) }],
+    tools: [],
+    sessionId: runId,
+    signal,
+  });
   const lineage = `${old[0].id}-${old[old.length - 1].id}`;
   h.db.transaction(() => {
     h.db.query(`UPDATE messages SET compacted=1 WHERE run_id=? AND id IN (${old.map((r) => r.id).join(",")})`).run(runId);
     addMessage(h, runId, { role: "user", content: `[Ringkasan konteks sebelumnya — lineage pesan #${lineage}]\n${res.text}` }, lineage);
   })();
-  h.bus.emit("context.compacted", { run_id: runId }, { before: used, messages: old.length, lineage, model: res.model });
-}
-
-/** profile run (default: profile goal → default config) */
-export function profileFor(h: Harness, spec: { profile?: string; goalId?: string }): Profile {
-  const name = spec.profile ?? (spec.goalId ? (h.db.query("SELECT profile FROM goals WHERE id=?").get(spec.goalId) as any)?.profile : null) ?? h.cfg.goal.defaultProfile;
-  return loadProfile(h.cfg, name);
+  h.bus.emit("context.compacted", { run_id: runId }, { before: used, messages: old.length, lineage });
 }
 
 export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
@@ -182,19 +86,16 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     if (last?.role === "assistant" && last.toolCalls?.length)
       for (const c of last.toolCalls)
         addMessage(h, runId, { role: "tool", toolCallId: c.id, name: c.name, content: "[harness] proses terputus sebelum hasil tool tercatat — verifikasi dulu efeknya sebelum mengulang." });
-    if (spec.continue) {
-      addMessage(h, runId, { role: "user", content: spec.prompt });
-      h.bus.emit("run.continued", { run_id: runId, goal_id: spec.goalId }, {});
-    } else addMessage(h, runId, {
+    addMessage(h, runId, {
       role: "user",
       content: spec.prompt || `[harness] Run ini dilanjutkan setelah terputus (status sebelumnya: ${prev?.status}, langkah ${prev?.step}). Checkpoint: ${prev?.checkpoint ?? "-"}. Lanjutkan dari langkah terakhir, jangan ulangi pekerjaan yang sudah selesai.`,
     });
-    if (!spec.continue) h.bus.emit("run.resumed", { run_id: runId, goal_id: spec.goalId, bead_id: spec.beadId }, { attempt: (prev?.attempt ?? 1) + 1 });
+    h.bus.emit("run.resumed", { run_id: runId, goal_id: spec.goalId, bead_id: spec.beadId }, { attempt: (prev?.attempt ?? 1) + 1 });
   } else {
     runId = shortId("run");
     h.db
-      .query("INSERT INTO runs (id,goal_id,bead_id,kind,status,started_at,heartbeat_at,progress_at,profile) VALUES (?,?,?,?, 'running', ?, ?, ?, ?)")
-      .run(runId, spec.goalId ?? null, spec.beadId ?? null, spec.kind, now(), Date.now(), Date.now(), spec.profile ?? null);
+      .query("INSERT INTO runs (id,goal_id,bead_id,kind,status,started_at,heartbeat_at,progress_at) VALUES (?,?,?,?, 'running', ?, ?, ?)")
+      .run(runId, spec.goalId ?? null, spec.beadId ?? null, spec.kind, now(), Date.now(), Date.now());
     addMessage(h, runId, { role: "user", content: spec.prompt });
     h.bus.emit("run.started", { run_id: runId, goal_id: spec.goalId, bead_id: spec.beadId }, { kind: spec.kind });
   }
@@ -203,22 +104,9 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
   const controller = new AbortController();
   h.aborts.set(runId, controller);
   const hb = setInterval(() => h.db.query("UPDATE runs SET heartbeat_at=? WHERE id=?").run(Date.now(), runId), cfg.watcher.heartbeatMs);
-  let profile: Profile;
-  let tools: Tool[];
-  try {
-    profile = profileFor(h, spec);
-    tools = spec.tools ?? toolsFor(spec.toolset, cfg, profile);
-  } catch (e: any) {
-    clearInterval(hb);
-    h.aborts.delete(runId);
-    h.db.query("UPDATE runs SET status='failed', error=?, ended_at=? WHERE id=?").run(e?.message ?? String(e), now(), runId);
-    h.bus.emit("run.failed", ref, { error: e?.message ?? String(e) });
-    return { runId, status: "failed", text: "", error: e?.message ?? String(e) };
-  }
-  h.db.query("UPDATE runs SET profile=? WHERE id=?").run(profile.name, runId);
-  const ctx: ToolCtx & Record<string, unknown> = {
-    ...(spec.extra ?? {}),
-    cfg, beads: h.beads, memory: h.memory.forProfile(profile.name, profile.mode !== "chat"), followups: h.followups, db: h.db, runId,
+  const tools = toolsFor(spec.toolset, cfg);
+  const ctx: ToolCtx = {
+    cfg, beads: h.beads, memory: h.memory, followups: h.followups,
     goalId: spec.goalId, epicId: spec.epicId, beadId: spec.beadId, signal: controller.signal,
   };
   const finish = (status: RunResult["status"], text: string, error?: string): RunResult => {
@@ -232,29 +120,28 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     const maxSteps = step + (spec.maxSteps ?? cfg.goal.maxStepsPerRun);
     while (step < maxSteps) {
       if (controller.signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
-      const goalModel = spec.goalId ? (h.db.query("SELECT model FROM goals WHERE id=?").get(spec.goalId) as any)?.model : null;
-      const models: ModelChoice = { main: parsePick(goalModel ?? profile.models?.main), summarize: parsePick(profile.models?.summarize) };
-      maybeStub(h, runId);
-      await maybeCompact(h, runId, spec.goalId, models, controller.signal);
+      await maybeCompact(h, runId, spec.system, controller.signal);
       // instruksi user yang masuk saat run berjalan
       const notes = spec.goalId ? h.inbox.get(spec.goalId) : undefined;
       if (notes?.length) {
         h.inbox.delete(spec.goalId!);
         for (const t of notes) addMessage(h, runId, { role: "user", content: `[instruksi user] ${t}` });
       }
+      const goalModel = spec.goalId ? (h.db.query("SELECT model FROM goals WHERE id=?").get(spec.goalId) as any)?.model : null;
       const res = await h.provider.chat({
         system: spec.system,
-        systemStableChars: spec.systemStableChars,
         messages: loadMessages(h, runId),
         tools: tools.map((t) => t.def),
         sessionId: runId,
         signal: controller.signal,
-      }, models.main ?? h.provider.preferred);
+      }, parsePick(goalModel) ?? h.provider.preferred);
       step++;
-      h.db.query("UPDATE runs SET provider=?, model=?, step=?, progress_at=? WHERE id=?").run(res.provider, res.model, step, Date.now(), runId);
-      const acc = account(h, runId, spec.goalId, res);
+      h.db.query("UPDATE runs SET tokens_in=tokens_in+?, tokens_out=tokens_out+?, provider=?, model=?, step=?, progress_at=? WHERE id=?")
+        .run(res.usage.input, res.usage.output, res.provider, res.model, step, Date.now(), runId);
+      if (spec.goalId)
+        h.db.query("UPDATE goals SET used_tokens=used_tokens+?, updated_at=? WHERE id=?").run(res.usage.input + res.usage.output, now(), spec.goalId);
       addMessage(h, runId, { role: "assistant", content: res.text, ...(res.toolCalls.length ? { toolCalls: res.toolCalls } : {}), ...(res.raw ? { raw: res.raw } : {}) });
-      h.bus.emit("llm.response", ref, { step, text: res.text.slice(0, 600), tools: res.toolCalls.map((c) => c.name), usage: acc.usage, cost: acc.cost, provider: res.provider, model: res.model });
+      h.bus.emit("llm.response", ref, { step, text: res.text.slice(0, 600), tools: res.toolCalls.map((c) => c.name), usage: res.usage, provider: res.provider, model: res.model });
 
       if (!res.toolCalls.length) return finish("done", res.text);
 

@@ -14,9 +14,6 @@ import type { Bead } from "./beads.ts";
 import { now, shortId } from "./db.ts";
 import type { Harness } from "./harness.ts";
 import { contextBudget, fitTokens } from "./memory.ts";
-import { HANDOFF } from "./agent/tools.ts";
-import { loadProfile, type AskBack, type Profile } from "./profiles.ts";
-import { isoLocal } from "./time.ts";
 
 export type GoalStatus = "active" | "waiting" | "paused" | "done" | "failed" | "budget_exhausted" | "needs_review";
 
@@ -36,12 +33,6 @@ export interface Goal {
   last_error: string | null;
   /** override model goal ini: "provider/model" */
   model: string | null;
-  /** profile worker (default cfg.goal.defaultProfile) */
-  profile: string | null;
-  /** asal goal: null (user) | "assistant" (delegasi) */
-  origin: string | null;
-  used_cost_usd: number;
-  budget_usd: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -50,27 +41,14 @@ export class Goals {
   private loops = new Map<string, Promise<void>>();
   constructor(private h: Harness) {}
 
-  create(input: {
-    title: string;
-    criteria?: string;
-    check_cmd?: string;
-    budget_tokens?: number;
-    budget_usd?: number;
-    status?: GoalStatus;
-    profile?: string;
-    origin?: string;
-    model?: string;
-  }): Goal {
+  create(input: { title: string; criteria?: string; check_cmd?: string; budget_tokens?: number; status?: GoalStatus }): Goal {
     const id = shortId("goal");
     const criteria = input.criteria?.trim() || input.title;
-    const profile = loadProfile(this.h.cfg, input.profile || this.h.cfg.goal.defaultProfile);
-    if (profile.mode !== "worker") throw new Error(`profile "${profile.name}" bukan profile worker`);
     const epic = this.h.beads.create({ title: input.title, description: `Goal ${id}\nKriteria selesai:\n${criteria}`, issue_type: "epic", priority: 1, labels: ["goal"] });
     this.h.db
       .query("INSERT INTO goals (id,title,criteria,check_cmd,status,epic_id,budget_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
-      .run(id, input.title, criteria, input.check_cmd ?? null, input.status ?? "active", epic.id, input.budget_tokens ?? profile.budgetTokens ?? this.h.cfg.goal.defaultBudgetTokens, now(), now());
-    this.h.db.query("UPDATE goals SET profile=?, origin=?, budget_usd=?, model=? WHERE id=?").run(profile.name, input.origin ?? null, input.budget_usd ?? null, input.model || null, id);
-    this.h.bus.emit("goal.created", { goal_id: id, bead_id: epic.id }, { title: input.title, profile: profile.name, origin: input.origin });
+      .run(id, input.title, criteria, input.check_cmd ?? null, input.status ?? "active", epic.id, input.budget_tokens ?? this.h.cfg.goal.defaultBudgetTokens, now(), now());
+    this.h.bus.emit("goal.created", { goal_id: id, bead_id: epic.id }, { title: input.title });
     return this.get(id)!;
   }
 
@@ -149,25 +127,10 @@ export class Goals {
     return b;
   }
 
-  setBudget(id: string, tokens: number, usd?: number | null) {
+  setBudget(id: string, tokens: number) {
     this.h.db.query("UPDATE goals SET budget_tokens=?, updated_at=? WHERE id=?").run(tokens, now(), id);
-    if (usd !== undefined) this.h.db.query("UPDATE goals SET budget_usd=? WHERE id=?").run(usd, id);
     const g = this.get(id);
-    if (g?.status === "budget_exhausted" && !this.overBudget(g)) this.setStatus(id, "paused");
-  }
-
-  /** alasan budget habis, atau null (token berbobot dan/atau USD) */
-  overBudget(g: Goal): string | null {
-    if (g.used_tokens >= g.budget_tokens) return `${g.used_tokens}/${g.budget_tokens} token (berbobot) terpakai`;
-    if (g.budget_usd != null && g.used_cost_usd >= g.budget_usd) return `$${g.used_cost_usd.toFixed(4)}/$${g.budget_usd} terpakai`;
-    return null;
-  }
-
-  setProfile(id: string, profile: string) {
-    const p = loadProfile(this.h.cfg, profile);
-    if (p.mode !== "worker") throw new Error(`profile "${p.name}" bukan profile worker`);
-    this.h.db.query("UPDATE goals SET profile=?, updated_at=? WHERE id=?").run(p.name, now(), id);
-    this.h.bus.emit("goal.profile", { goal_id: id }, { profile: p.name });
+    if (g?.status === "budget_exhausted" && g.used_tokens < tokens) this.setStatus(id, "paused");
   }
 
   private acquire(id: string) {
@@ -205,8 +168,7 @@ export class Goals {
     while (true) {
       const g = this.get(id);
       if (!g || g.status !== "active") return;
-      const over = this.overBudget(g);
-      if (over) return this.setStatus(id, "budget_exhausted", { last_error: over });
+      if (g.used_tokens >= g.budget_tokens) return this.setStatus(id, "budget_exhausted", { last_error: `${g.used_tokens}/${g.budget_tokens} token terpakai` });
       h.beads.reloadIfChanged();
       const kids = h.beads.children(g.epic_id);
 
@@ -265,7 +227,7 @@ export class Goals {
       toolset: "plan",
       goalId: g.id,
       epicId: g.epic_id,
-      ...this.prompt("plan", g),
+      system: this.system("plan", g),
       resumeRunId: this.resumable(g.id, null, "plan"),
       prompt:
         "Pecah goal ini menjadi 2–8 bead konkret dengan bead_create. Setiap bead: judul jelas + deskripsi berisi kriteria selesai yang bisa diverifikasi. " +
@@ -290,12 +252,12 @@ export class Goals {
       goalId: g.id,
       epicId: g.epic_id,
       beadId: bead.id,
-      ...this.prompt("work", g, bead),
+      system: this.system("work", g, bead),
       resumeRunId: resume,
       prompt: resume
         ? ""
         : `Kerjakan bead ${bead.id}: "${bead.title}".\n${bead.description ?? ""}\n\n` +
-          "Kerjakan sampai selesai dan verifikasi hasilnya. Selesai → bead_close dengan ringkasan & bukti + handoff (catatan serah-terima untuk bead berikutnya). " +
+          "Kerjakan sampai selesai dan verifikasi hasilnya. Selesai → bead_close dengan ringkasan & bukti. " +
           "Tidak bisa lanjut → bead_update status=blocked + alasan. Harus menunggu sesuatu → followup_schedule(block_bead=true). " +
           "Kalau menemukan pekerjaan lain di luar bead ini, buat bead baru dengan discovered_from.",
     });
@@ -303,7 +265,7 @@ export class Goals {
     if (r.status === "done" && after?.status === "in_progress") {
       // agen berhenti tanpa menutup/memblok bead → dorong sekali
       const n = await runAgent(h, {
-        kind: "work", toolset: "work", goalId: g.id, epicId: g.epic_id, beadId: bead.id, ...this.prompt("work", g, bead),
+        kind: "work", toolset: "work", goalId: g.id, epicId: g.epic_id, beadId: bead.id, system: this.system("work", g, bead),
         resumeRunId: r.runId, maxSteps: 10,
         prompt: `[harness] Bead ${bead.id} masih in_progress. Kalau sudah selesai, panggil bead_close dengan bukti. Kalau belum, lanjutkan; kalau tidak bisa, bead_update status=blocked dengan alasan.`,
       });
@@ -321,25 +283,23 @@ export class Goals {
     let check = "";
     let checkOk = true;
     if (g.check_cmd) {
-      const r = await runShell(g.check_cmd, h.cfg.workspace, h.cfg.tools.shellTimeoutMs, undefined, h.cfg);
+      const r = await runShell(g.check_cmd, h.cfg.workspace, h.cfg.tools.shellTimeoutMs);
       checkOk = r.code === 0;
       check = `Hasil perintah cek \`${g.check_cmd}\`: exit=${r.code}\n${r.out.slice(-3000)}`;
       h.bus.emit("goal.check", { goal_id: g.id }, { ok: checkOk, code: r.code });
     }
     const before = h.beads.children(g.epic_id).length;
-    // coder → reviewer: evaluasi dikerjakan profile reviewer (tanpa shell, tidak mengedit kode)
-    const reviewer = h.cfg.goal.reviewProfile ?? g.profile ?? h.cfg.goal.defaultProfile;
     const r = await runAgent(h, {
       kind: "review",
       toolset: "review",
       goalId: g.id,
       epicId: g.epic_id,
-      ...this.prompt("review", g, undefined, reviewer),
+      system: this.system("review", g),
       resumeRunId: this.resumable(g.id, null, "review"),
       prompt:
         `Semua bead goal ini sudah closed. Evaluasi apakah KRITERIA GOAL benar-benar terpenuhi (periksa file / jalankan perintah bila perlu).\n${check}\n\n` +
         "Kalau belum terpenuhi: buat bead baru untuk setiap kekurangan, lalu goal_complete(met=false).\n" +
-        `Kalau terpenuhi: TULIS HASIL AKHIR untuk user ke file \`${hasilPath(g.id)}\` dengan write_report — markdown, langsung menjawab goal ` +
+        `Kalau terpenuhi: TULIS HASIL AKHIR untuk user ke file \`${hasilPath(g.id)}\` dengan write_file — markdown, langsung menjawab goal ` +
         "(jawaban/temuan utama di atas, lalu rincian, sumber/bukti dan lokasi file hasil kerja lain). Baca ulang filenya, lalu goal_complete(met=true) dengan ringkasan 1–2 kalimat.",
       maxSteps: 20,
     });
@@ -356,26 +316,18 @@ export class Goals {
     return false;
   }
 
-  /**
-   * System prompt dengan alokasi context: system / memori / brief.
-   * Urutan dari yang paling stabil (persona + aturan + AGENTS.md + memori) ke yang paling sering berubah
-   * (brief goal/bead + waktu). `stableChars` menandai batasnya → breakpoint cache di provider.
-   */
-  prompt(kind: "plan" | "work" | "review" | "followup", g?: Goal, bead?: Bead, profileName?: string): { system: string; systemStableChars: number; profile: string } {
+  /** System prompt dengan alokasi context: system / memori / brief. */
+  system(kind: "plan" | "work" | "review" | "followup", g?: Goal, bead?: Bead): string {
     const h = this.h;
     const b = contextBudget(h.cfg);
-    const profile = loadProfile(h.cfg, profileName ?? g?.profile ?? h.cfg.goal.defaultProfile);
     const agentsMd = join(h.cfg.workspace, "AGENTS.md");
     const base = [
-      `Kamu agen otonom di Pralite. Mode: ${kind}. Profile: ${profile.name}. Workspace: ${h.cfg.workspace} (${process.platform}).`,
-      profile.persona,
+      `Kamu agen otonom di Pralite. Mode: ${kind}. Workspace: ${h.cfg.workspace} (${process.platform}). Waktu: ${now()}.`,
       "Aturan:",
       "- Fokus pada satu bead. Catat progres penting dengan bead_update(note).",
       "- Tutup bead hanya setelah hasilnya terverifikasi (jalankan/baca ulang).",
-      "- Simpan pengetahuan yang berguna untuk run berikutnya dengan memory_add (singkat): project = fakta proyek, profile = pelajaran caramu bekerja, user = preferensi user. Memori berbatas: rangkum entri lama kalau penuh.",
+      "- Simpan pengetahuan yang berguna untuk run berikutnya dengan memory_add (singkat). Memori berbatas: rangkum entri lama kalau penuh.",
       "- Kalau harus menunggu (build, deploy, balasan orang), gunakan followup_schedule, jangan menunggu aktif.",
-      "- Output tool lama bisa dipangkas jadi stub; ambil lagi dengan recall(\"#m<id>\") kalau perlu.",
-      askBackRule(profile.askBack),
       "- Jawab dan tulis catatan dalam bahasa Indonesia.",
       existsSync(agentsMd) ? `\n# AGENTS.md\n${readFileSync(agentsMd, "utf8")}` : "",
     ].join("\n");
@@ -384,38 +336,12 @@ export class Goals {
       const kids = h.beads.children(g.epic_id);
       const p = h.beads.progress(g.epic_id);
       brief += `# GOAL ${g.id}: ${g.title}\nKriteria selesai:\n${g.criteria}\n${g.check_cmd ? `Perintah cek otomatis: ${g.check_cmd}\n` : ""}`;
-      brief += `Budget: ${g.used_tokens}/${g.budget_tokens} token${g.budget_usd != null ? ` · $${g.used_cost_usd.toFixed(3)}/$${g.budget_usd}` : ""}. Progres: ${p.closed}/${p.total} bead closed.\n\n## Bead (epic ${g.epic_id})\n`;
+      brief += `Budget: ${g.used_tokens}/${g.budget_tokens} token. Progres: ${p.closed}/${p.total} bead closed.\n\n## Bead (epic ${g.epic_id})\n`;
       brief += kids.map((k) => `- ${k.id} [${k.status}] p${k.priority} ${k.title}${h.beads.blockers(k).length ? ` (blocked by ${h.beads.blockers(k).map((x) => x.id).join(",")})` : ""}${k.close_reason ? ` → ${k.close_reason.slice(0, 160)}` : ""}`).join("\n") || "(belum ada)";
-      // catatan serah-terima dari bead yang sudah selesai (context run lama sudah dibuang)
-      const handoffs = kids
-        .filter((k) => k.status === "closed" && k.id !== bead?.id)
-        .map((k) => ({ k, note: handoffOf(k.notes) }))
-        .filter((x) => x.note)
-        .slice(-4);
-      if (handoffs.length) brief += `\n\n## Catatan serah-terima\n${handoffs.map((x) => `- ${x.k.id} ${x.k.title}: ${x.note!.slice(0, 600)}`).join("\n")}`;
       const fu = h.followups.pending(g.id);
-      if (fu.length) brief += `\n\n## Follow-up pending\n${fu.map((f) => `- ${f.id} ${isoLocal(f.due_at, h.cfg.timezone)} ${f.note}`).join("\n")}`;
+      if (fu.length) brief += `\n\n## Follow-up pending\n${fu.map((f) => `- ${f.id} ${new Date(f.due_at).toISOString()} ${f.note}`).join("\n")}`;
     }
     if (bead) brief += `\n\n## BEAD AKTIF ${bead.id}\n${bead.title}\n${bead.description ?? ""}${bead.notes ? `\nCatatan:\n${bead.notes.slice(-2000)}` : ""}`;
-    brief += `\n\nWaktu sekarang: ${isoLocal(Date.now(), h.cfg.timezone)}`;
-    const stable = `${fitTokens(base, b.system)}\n\n# MEMORI\n${fitTokens(h.memory.forProfile(profile.name).render(), b.memory)}\n\n`;
-    return { system: stable + fitTokens(brief, b.brief), systemStableChars: stable.length, profile: profile.name };
+    return `${fitTokens(base, b.system)}\n\n# MEMORI AGEN\n${fitTokens(h.memory.render(), b.memory)}\n\n${fitTokens(brief, b.brief)}`;
   }
-
-  /** kompatibilitas: system prompt saja */
-  system(kind: "plan" | "work" | "review" | "followup", g?: Goal, bead?: Bead): string {
-    return this.prompt(kind, g, bead).system;
-  }
-}
-
-function handoffOf(notes?: string) {
-  if (!notes) return undefined;
-  const i = notes.lastIndexOf(HANDOFF);
-  return i < 0 ? undefined : notes.slice(i + HANDOFF.length).trim();
-}
-
-function askBackRule(a: AskBack) {
-  if (a === "always") return "- Kalau ada keputusan yang belum jelas, JANGAN menebak: bead_update status=blocked dengan pertanyaan yang jelas untuk user.";
-  if (a === "never") return "- Jangan menunggu user: ambil keputusan yang paling masuk akal sendiri dan catat asumsinya di bead_update(note).";
-  return "- Kalau instruksi ambigu tapi ada pilihan yang wajar, ambil itu dan catat asumsinya. Kalau benar-benar tidak bisa lanjut tanpa keputusan user, bead_update status=blocked dengan pertanyaan yang jelas.";
 }

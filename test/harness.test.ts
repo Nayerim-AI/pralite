@@ -20,7 +20,6 @@ function ws(over: any = {}): Config {
   dirs.push(d);
   return loadConfig(d, {
     authFile: join(d, "auth.json"),
-    homeDir: join(d, "home"),
     provider: { order: ["mock"] } as any,
     watcher: { heartbeatMs: 50, stallMs: 400, tickMs: 50, leaseMs: 1000, maxRetriesPerBead: 3 },
     ...over,
@@ -70,7 +69,7 @@ class Mock implements Provider {
           return res("menunggu", [call("followup_schedule", { when: "1s", note: "cek lagi", block_bead: true })]);
         return res("menunggu follow-up");
       }
-      if (!wrote) return res("", [call("write_file", { path: file, content: `isi ${file}` }), call("memory_add", { target: "project", text: `file ${file} ditulis oleh agen` })]);
+      if (!wrote) return res("", [call("write_file", { path: file, content: `isi ${file}` }), call("memory_add", { target: "memory", text: `file ${file} ditulis oleh agen` })]);
       return res("", [call("bead_close", { id, reason: `${file} dibuat` })]);
     }
     if (mode === "review") return res("", [call("goal_complete", { met: true, reason: "a.txt dan b.txt ada" })]);
@@ -107,11 +106,11 @@ describe("memori agen", () => {
   test("berbatas: menolak kalau melewati kapasitas", () => {
     const cfg = ws({ memory: { memoryChars: 30, userChars: 20 } as any });
     const m = new AgentMemory(cfg);
-    m.add("memory", "pakai bun test"); // alias lama → project
-    expect(() => m.add("project", "x".repeat(40))).toThrow(/penuh/);
-    m.replace("project", "bun", "pakai bun");
-    expect(m.entries("project")).toEqual(["pakai bun"]);
-    expect(m.usage().project.cap).toBe(30);
+    m.add("memory", "pakai bun test");
+    expect(() => m.add("memory", "x".repeat(40))).toThrow(/penuh/);
+    m.replace("memory", "bun", "pakai bun");
+    expect(m.entries("memory")).toEqual(["pakai bun"]);
+    expect(m.usage().memory.cap).toBe(30);
   });
 });
 
@@ -126,7 +125,7 @@ describe("goals", () => {
     expect(existsSync(join(h.cfg.workspace, "b.txt"))).toBe(true);
     expect(h.beads.progress(g.epic_id)).toMatchObject({ total: 2, closed: 2 });
     expect(after.used_tokens).toBeGreaterThan(0);
-    expect(h.memory.entries("project").length).toBe(2);
+    expect(h.memory.entries("memory").length).toBe(2);
   });
 
   test("check_cmd gagal → bead perbaikan dibuat, tidak langsung done", async () => {
@@ -201,10 +200,10 @@ describe("provider", () => {
       ev({ type: "response.output_text.delta", delta: "Ha" }) +
         ev({ type: "response.output_text.delta", delta: "lo" }) +
         ev({ type: "response.output_item.done", item: { type: "function_call", call_id: "call_1", name: "bead_list", arguments: "{}" } }) +
-        ev({ type: "response.completed", response: { usage: { input_tokens: 11, output_tokens: 7, input_tokens_details: { cached_tokens: 4 } } } }),
+        ev({ type: "response.completed", response: { usage: { input_tokens: 11, output_tokens: 7 } } }),
     ).body!;
     const r = await parseResponsesStream(body);
-    expect(r).toEqual({ text: "Halo", toolCalls: [{ id: "call_1", name: "bead_list", args: "{}" }], usage: { input: 7, output: 7, cacheRead: 4, cacheWrite: 0 } });
+    expect(r).toEqual({ text: "Halo", toolCalls: [{ id: "call_1", name: "bead_list", args: "{}" }], usage: { input: 11, output: 7 } });
     const bad = new Response(ev({ type: "response.output_text.delta", delta: "x" })).body!;
     await expect(parseResponsesStream(bad)).rejects.toThrow(/response.completed/);
     const limit = new Response(ev({ type: "response.failed", response: { error: { code: "subscription_sharing_usage_limit_exceeded" } } })).body!;
@@ -323,9 +322,7 @@ describe("provider claude", () => {
     expect(headers!.get("anthropic-beta")).toContain("thinking-binding-controls-2026-08-01");
     expect(r.text).toBe("Cek dulu.");
     expect(r.toolCalls).toEqual([{ id: "tu1", name: "list_dir", args: '{"path":"."}' }]);
-    expect(r.usage).toEqual({ input: 10, output: 7, cacheRead: 5, cacheWrite: 0 });
-    expect(sent.cache_control).toEqual({ type: "ephemeral" });
-    expect(sent.system).toEqual([{ type: "text", text: "sys", cache_control: { type: "ephemeral" } }]);
+    expect(r.usage).toEqual({ input: 15, output: 7 });
     expect((r.raw!.content as any[])[0]).toMatchObject({ type: "thinking", signature: "sig" });
   });
 

@@ -187,7 +187,7 @@ export async function logoutChatgpt(store: AuthStore) {
 export class ChatgptProvider implements Provider {
   readonly name = "chatgpt";
   private refreshing?: Promise<string>;
-  constructor(private store: AuthStore, private modelOverride?: string, readonly cheapModel?: string) {}
+  constructor(private store: AuthStore, private modelOverride?: string) {}
 
   get model() {
     return this.modelOverride ?? this.store.read().chatgpt?.model ?? "gpt-6.2-sol";
@@ -252,8 +252,6 @@ export class ChatgptProvider implements Provider {
           ...(req.tools.length ? { tools: req.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters })) } : {}),
           store: false,
           stream: true,
-          // arahkan request dengan prefix sama ke cache yang sama
-          prompt_cache_key: req.sessionId,
         }),
       });
     } catch (e: any) {
@@ -274,7 +272,7 @@ export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onD
   let buf = "";
   let text = "";
   const calls: ToolCall[] = [];
-  let usage: ChatResponse["usage"] = { input: 0, output: 0 };
+  let usage = { input: 0, output: 0 };
   let completed = false;
   const handle = (data: string) => {
     if (!data || data === "[DONE]") return;
@@ -289,11 +287,7 @@ export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onD
         break;
       case "response.completed":
         completed = true;
-        {
-          const u = e.response?.usage ?? {};
-          const cached = u.input_tokens_details?.cached_tokens ?? 0;
-          usage = { input: Math.max(0, (u.input_tokens ?? 0) - cached), output: u.output_tokens ?? 0, cacheRead: cached, cacheWrite: 0 };
-        }
+        usage = { input: e.response?.usage?.input_tokens ?? 0, output: e.response?.usage?.output_tokens ?? 0 };
         break;
       case "response.failed":
       case "response.incomplete":

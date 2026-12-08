@@ -24,11 +24,6 @@ export interface ToolDef {
 
 export interface ChatRequest {
   system: string;
-  /**
-   * Posisi karakter di `system` tempat bagian yang sering berubah dimulai (brief goal/bead).
-   * Bagian sebelum posisi ini stabil antar-run → diberi breakpoint cache (Claude).
-   */
-  systemStableChars?: number;
   messages: Msg[];
   tools: ToolDef[];
   sessionId: string;
@@ -41,18 +36,8 @@ export interface ChatRequest {
 export interface ChatResponse {
   text: string;
   toolCalls: ToolCall[];
-  usage: Usage;
+  usage: { input: number; output: number };
   raw?: RawContent;
-}
-
-/** Usage ternormalisasi: `input` = token input yang TIDAK ter-cache. */
-export interface Usage {
-  input: number;
-  output: number;
-  /** token dibaca dari cache (murah) */
-  cacheRead?: number;
-  /** token ditulis ke cache (sedikit lebih mahal dari input) */
-  cacheWrite?: number;
 }
 
 export interface Provider {
@@ -60,8 +45,6 @@ export interface Provider {
   readonly model: string;
   /** provider sudah melakukan retry sendiri (failover tidak perlu retry lagi) */
   readonly handlesRetries?: boolean;
-  /** model murah untuk ringkasan/klasifikasi (opsional) */
-  readonly cheapModel?: string;
   /** apakah kredensial tersedia */
   available(): boolean;
   chat(req: ChatRequest): Promise<ChatResponse>;
