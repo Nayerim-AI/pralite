@@ -44,7 +44,9 @@ export class Scheduler {
     for (const f of h.followups.due()) {
       if (!h.followups.markFired(f.id)) continue; // sudah diambil proses lain
       h.bus.emit("followup.fired", { goal_id: f.goal_id, bead_id: f.bead_id }, { id: f.id, note: f.note });
-      const goal = f.goal_id ? h.goals.get(f.goal_id) : null;
+      const found = f.goal_id ? h.goals.get(f.goal_id) : null;
+      const goal = found?.status === "cancelled" ? null : found;
+      if (found && !goal) continue; // goal dibatalkan: follow-up tidak menghidupkannya lagi
       const bead = f.bead_id ? h.beads.get(f.bead_id) : undefined;
       if (bead && bead.status !== "closed") {
         h.beads.update(bead.id, { status: bead.status === "blocked" ? "open" : bead.status, note: `follow-up ${f.id} jatuh tempo: ${f.note}` });

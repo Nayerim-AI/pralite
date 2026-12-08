@@ -39,7 +39,7 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite goal add "<judul>" [--criteria ".."] [--check "<cmd>"] [--budget N] [--budget-usd X]
            [--profile coder|reviewer|researcher|ops|<nama>] [--run]
   pralite goal run <id>                     jalankan goal di foreground (tanpa server)
-  pralite goal list | pause <id> | resume <id> | budget <id> <token> [--budget-usd X]
+  pralite goal list | pause <id> | resume <id> | cancel <id> [alasan] | budget <id> <token> [--budget-usd X]
   pralite goal profile <id> <profile>
 
   pralite profile list | show <nama>        profile (bawaan + ~/.pralite/profiles/<nama>/profile.json)
@@ -237,7 +237,9 @@ async function main() {
     }
     if (sub === "run") return runForeground(h, rest[0]);
     if (sub === "pause") return (h.goals.pause(rest[0]), console.log("paused"));
+    if (sub === "cancel") return (h.goals.cancel(rest[0], rest.slice(1).join(" ") || undefined), console.log(`✓ goal ${rest[0]} dibatalkan`));
     if (sub === "resume") {
+      if (h.goals.get(rest[0])?.status === "cancelled") throw new Error(`goal ${rest[0]} sudah dibatalkan — buat goal baru`);
       h.db.query("UPDATE goals SET status='active' WHERE id=?").run(rest[0]);
       return runForeground(h, rest[0]);
     }
