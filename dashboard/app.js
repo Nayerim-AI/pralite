@@ -2,7 +2,7 @@
 import { createGalleryController } from "./gallery.js";
 import { createUsageController } from "./usage.js";
 import { createPages } from "./pages.js";
-import { $, esc, fmt, md, short } from "./util.js";
+import { $, esc, fmt, md, modelOptions, short } from "./util.js";
 const tm = (d) => new Date(d).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const when = (ms) => {
   const d = new Date(ms), now = new Date();
@@ -31,7 +31,7 @@ const LABEL = {
 const g = (s) => `<span class="g ${s}" aria-hidden="true">${GLYPH[s] ?? "·"}</span>`;
 
 let S = null;
-let models = { current: null, providers: [] };
+let models = { current: null, assistant: null, providers: [], profiles: [] };
 let sel = localStorage.getItem("pralite.sel") || "";
 let tab = localStorage.getItem("pralite.tab") || "file";
 const openCells = new Set();
@@ -81,13 +81,14 @@ function route() {
 }
 
 let toastT;
-function showLookToast(msg) {
+function showLookToast(msg, isError = false) {
   const el = $("#lookToast");
   if (!el) return;
   el.textContent = msg;
+  el.classList.toggle("err", !!isError);
   el.hidden = false;
   clearTimeout(toastT);
-  toastT = setTimeout(() => { el.hidden = true; }, 2600);
+  toastT = setTimeout(() => { el.hidden = true; }, isError ? 4000 : 2600);
 }
 
 function applyResolvedLook(payload) {
@@ -168,8 +169,50 @@ const gallery = createGalleryController({
   showToast: showLookToast,
 });
 
+const modelCtl = {
+  get: () => models,
+  refresh: (force = true) => loadModels(force),
+  setGlobal: async (model) => {
+    try {
+      await api("/api/model", { model: model || null });
+      await loadModels();
+      soon(0);
+      showLookToast(`Model default workspace → ${model || "otomatis (failover)"}`);
+    } catch (e) {
+      renderModelSelects();
+      pages.onModels?.(models);
+      throw e;
+    }
+  },
+  setAssistant: async (model) => {
+    try {
+      await api("/api/assistant/model", { model: model || null });
+      await loadModels();
+      soon(0);
+      showLookToast(`Model asisten → ${model || "otomatis (failover)"}`);
+    } catch (e) {
+      renderModelSelects();
+      pages.onModels?.(models);
+      throw e;
+    }
+  },
+  setProfile: async (profile, patch) => {
+    try {
+      await api(`/api/profiles/${encodeURIComponent(profile)}/model`, patch);
+      await Promise.all([loadModels(), refresh()]);
+      showLookToast(`Model profile ${profile} diperbarui`);
+    } catch (e) {
+      renderModelSelects();
+      pages.onModels?.(models);
+      throw e;
+    }
+  },
+};
+
 const usage = createUsageController({ get, esc, toast: (e) => toast(e) });
-const pages = createPages({ toast: (e) => toast(e), usage, openGoal: (id) => go(`goal/${id}`) });
+const pages = createPages({ toast: (e) => toast(e), usage, openGoal: (id) => go(`goal/${id}`), modelCtl });
+$("#slModel").onclick = () => go("sistem");
+$("#slModel").style.cursor = "pointer";
 $("#slTok").onclick = () => go("pemakaian");
 $("#slTok").style.cursor = "pointer";
 
@@ -211,6 +254,7 @@ async function loadModels(refresh = false) {
     btn.disabled = false;
   }
   renderModelSelects();
+  pages.onModels?.(models);
 }
 
 let hasilT;
@@ -456,12 +500,15 @@ function renderNotebook() {
   const v = view.get(gl.id) ?? "hasil";
   const done = cs.filter((b) => b.status === "closed").length;
 
+  const glProf = S?.profiles?.find((p) => p.name === (gl.profile ?? "coder"));
+  const modelLabel = gl.model ?? (glProf?.models?.main ? `profile (${glProf.models.main})` : models.current ? `default (${models.current})` : "model default");
+
   body.innerHTML = `
     <div class="gh">
       <h1>${esc(gl.title)}</h1>
       <span class="actions">${canPause ? `<button data-act="pause">jeda</button>` : gl.status !== "done" ? `<button data-act="resume">lanjutkan</button>` : ""}</span>
     </div>
-    <p class="gmeta">${done}/${cs.length} langkah · ${short(gl.used_tokens)} dari ${short(gl.budget_tokens)} token${gl.used_cost_usd ? ` · $${gl.used_cost_usd.toFixed(3)}${gl.budget_usd != null ? ` / $${gl.budget_usd}` : ""}` : ""} · ${esc(gl.profile ?? "coder")}${gl.origin === "assistant" ? " (dari asisten)" : ""} · ${esc(gl.model ?? "model default")}<span class="crit" title="${esc(gl.criteria)}"> · target: ${esc(gl.criteria.slice(0, 120))}</span></p>
+    <p class="gmeta">${done}/${cs.length} langkah · ${short(gl.used_tokens)} dari ${short(gl.budget_tokens)} token${gl.used_cost_usd ? ` · $${gl.used_cost_usd.toFixed(3)}${gl.budget_usd != null ? ` / $${gl.budget_usd}` : ""}` : ""} · ${esc(gl.profile ?? "coder")}${gl.origin === "assistant" ? " (dari asisten)" : ""} · ${esc(modelLabel)}<span class="crit" title="${esc(gl.criteria)}"> · target: ${esc(gl.criteria.slice(0, 120))}</span></p>
     <div class="now ${now.cls}">
       <span class="dot" aria-hidden="true"></span>
       <div class="txt">${esc(now.text)}${now.why ? `<div class="why">${esc(now.why.slice(0, 240))}</div>` : ""}${now.err ? `<div class="why">${esc(now.err)}</div>` : ""}</div>
@@ -478,33 +525,36 @@ function renderNotebook() {
   if ($("#goalModel").dataset.goal !== gl.id || $("#goalModel").value !== (gl.model ?? "")) { $("#goalModel").dataset.goal = gl.id; $("#goalModel").value = gl.model ?? ""; }
 }
 
-function modelOptions(firstLabel, current) {
-  let h = `<option value="">${firstLabel}</option>`;
-  for (const p of models.providers) {
-    if (!p.available) {
-      h += `<optgroup label="${esc(p.provider)} · belum login"><option disabled>pralite login ${esc(p.provider)}</option></optgroup>`;
-      continue;
-    }
-    h += `<optgroup label="${esc(p.provider)}${p.error ? " · daftar gagal dimuat" : ""}">${p.models.map((m) => `<option value="${esc(p.provider + "/" + m)}">${esc(m)}</option>`).join("")}${p.error ? `<option disabled>⚠ ${esc(p.error.slice(0, 80))}</option>` : ""}</optgroup>`;
-  }
-  if (current && !models.providers.some((p) => p.models.some((m) => `${p.provider}/${m}` === current))) h += `<option value="${esc(current)}">${esc(current)}</option>`;
-  return h;
+function syncNewModelDefault() {
+  const nm = $("#newModel");
+  if (!nm) return;
+  const profName = $("#newProfile")?.value || "coder";
+  const prof = (models.profiles?.length ? models.profiles : S?.profiles)?.find((p) => p.name === profName);
+  const label = prof?.models?.main ? `ikut profile ${prof.name} (${prof.models.main})` : "ikut default (atau model profile)";
+  const cur = nm.value;
+  nm.innerHTML = modelOptions(models, label, cur);
+  nm.value = cur;
 }
 function renderModelSelects() {
   const gm = $("#globalModel");
-  gm.innerHTML = modelOptions("otomatis (failover)", models.current);
+  gm.innerHTML = modelOptions(models, "otomatis (failover)", models.current);
   gm.value = models.current ?? "";
   const gl = goal();
+  const glProf = (models.profiles?.length ? models.profiles : S?.profiles)?.find((p) => p.name === (gl?.profile ?? "coder"));
+  const fallback = glProf?.models?.main
+    ? `ikut profile (${glProf.models.main})`
+    : `ikut default${models.current ? ` (${models.current.split("/").pop()})` : ""}`;
   const lm = $("#goalModel");
-  lm.innerHTML = modelOptions(`ikut default${models.current ? ` (${models.current.split("/").pop()})` : ""}`, gl?.model);
+  lm.innerHTML = modelOptions(models, fallback, gl?.model);
   lm.value = gl?.model ?? "";
-  $("#newModel").innerHTML = modelOptions("ikut default (atau model profile)");
   const np = $("#newProfile");
-  if (np && S?.profiles) {
+  const profList = models.profiles?.length ? models.profiles : S?.profiles;
+  if (np && profList) {
     const cur = np.value || "coder";
-    np.innerHTML = S.profiles.filter((p) => p.mode === "worker").map((p) => `<option value="${esc(p.name)}" title="${esc(p.description)}">${esc(p.name)} — ${esc(p.description)}</option>`).join("");
+    np.innerHTML = profList.filter((p) => p.mode === "worker").map((p) => `<option value="${esc(p.name)}" title="${esc(p.description)}">${esc(p.name)} — ${esc(p.description)}</option>`).join("");
     np.value = cur;
   }
+  syncNewModelDefault();
 }
 
 // ---------- inspektur ----------
@@ -688,8 +738,19 @@ document.addEventListener("change", async (ev) => {
   const t = ev.target;
   try {
     if (t.dataset.status) { await api(`/api/beads/${t.dataset.status}`, { status: t.value, note: `status diubah ke ${t.value} dari dashboard` }, "PATCH"); soon(0); }
-    if (t.id === "globalModel") { await api("/api/model", { model: t.value || null }); await loadModels(); soon(0); }
-    if (t.id === "goalModel" && sel) { await api(`/api/goals/${sel}/model`, { model: t.value || null }); soon(0); }
+    if (t.id === "globalModel") return await modelCtl.setGlobal(t.value || null);
+    if (t.id === "goalModel" && sel) {
+      try {
+        await api(`/api/goals/${sel}/model`, { model: t.value || null });
+        soon(0);
+        showLookToast(`Model goal → ${t.value || "ikut default"}`);
+      } catch (e) {
+        renderModelSelects();
+        throw e;
+      }
+      return;
+    }
+    if (t.id === "newProfile") return syncNewModelDefault();
     if (t.id === "logAll") $("#feed").innerHTML = "";
   } catch (e) { toast(e); }
 });
@@ -807,7 +868,9 @@ setInterval(() => {
 }, 1000);
 
 function toast(e) {
-  feed({ ts: new Date().toISOString(), type: "ui.error", data: { error: e.message ?? String(e) } });
+  const msg = e?.message ?? String(e);
+  feed({ ts: new Date().toISOString(), type: "ui.error", data: { error: msg } });
+  showLookToast(`⚠ ${msg}`, true);
 }
 
 const clock = () => ($("#slClock").textContent = new Date().toLocaleString("id-ID", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }));
