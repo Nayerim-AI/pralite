@@ -573,7 +573,8 @@ describe("delegasi asisten → worker", () => {
     const g = w.goals.get(r.goal_id)!;
     const b = w.beads.create({ title: "Inventaris kanban dev", parent: g.epic_id });
     w.beads.update(b.id, { status: "blocked", note: "running: kanban-dev-app-1, kanban-dev-mysql-1" });
-    w.bus.emit("run.done", { goal_id: g.id }, { text: "sudah berhenti: kanban-dev-queue-1" });
+    w.beads.update(b.id, { note: 'agen berhenti tanpa menutup bead: Bead SELESAI tapi TIDAK bisa ditutup. Tool bead_close dan bead_update sama-sama "No such tool available".' });
+    w.bus.emit("run.done", { goal_id: g.id }, { text: 'sudah berhenti: kanban-dev-queue-1. Tool bead_update tidak tersedia (error "No such tool available").' });
     w.goals.setStatus(g.id, "needs_review", { last_error: "semua bead tersisa blocked" });
     await a.tick();
     await a.settle();
@@ -582,6 +583,8 @@ describe("delegasi asisten → worker", () => {
     expect(input).toContain("kanban-dev-mysql-1");
     expect(input).toContain("kanban-dev-queue-1");
     expect(input).not.toContain("tidak ada file laporan");
+    // salah diagnosis "tool tidak tersedia" tidak boleh diwariskan ke asisten (nanti jadi instruksi ke worker)
+    expect(input).not.toMatch(/no such tool|tidak tersedia|bisa ditutup/i);
     expect(sent.some((m) => m.text.includes("app & mysql masih jalan"))).toBe(true);
     expect(a.progressNotes({ path: proj, goal_id: g.id })).toContain("[blocked] Inventaris kanban dev");
   });

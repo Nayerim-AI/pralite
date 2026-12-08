@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { account, maybeCompact, runAgent } from "../agent/loop.ts";
+import { account, maybeCompact, runAgent, scrubToolMisfire } from "../agent/loop.ts";
 import { setChannelState } from "../channels.ts";
 import { loadConfig, type Config, type ProviderName } from "../config.ts";
 import { hasFts, kvGet, kvSet, now, openDb, shortId, type DB } from "../db.ts";
@@ -288,6 +288,7 @@ export class Assistant {
       "- Reminder dikirim otomatis oleh sistem pada waktunya; setelah reminder_add cukup konfirmasi waktunya, jangan bilang \"nanti gua kabari hasilnya\" (itu hanya untuk delegate).",
       "- Pertanyaan soal obrolan lama → search_history.",
       "- Pekerjaan teknis di proyek (kode, bug, server, riset dokumen) → delegate ke worker: coder (kode), researcher (riset/dokumen), ops (server). Hasilnya diperiksa reviewer otomatis; kabari user bahwa nanti dikabari.",
+      "- criteria delegasi berisi hasil yang diinginkan & batasannya saja. Jangan menulis aturan soal tool atau tracker internal worker (bead_*, \"tool tidak tersedia\") — worker mengelolanya sendiri.",
       "- Kalau delegate menjawab menunggu konfirmasi, bilang ke user untuk menekan tombol — jangan bilang sudah jalan.",
       "- Pertanyaan lanjutan soal hasil delegasi (detail, \"yang mati apa aja?\") → delegation_status dengan report=true untuk membaca laporan lengkapnya.",
       `- ${ask}`,
@@ -486,13 +487,13 @@ export class Assistant {
         try { const b = JSON.parse(line); return b?.id?.startsWith(g.epic_id + ".") ? [b] : []; } catch { return []; }
       });
       for (const b of beads) {
-        const detail = b.close_reason || (b.notes ? String(b.notes).slice(-800) : "");
+        const detail = scrubToolMisfire(String(b.close_reason || (b.notes ? String(b.notes).slice(-800) : "")));
         parts.push(`- [${b.status}] ${b.title}${detail ? `\n  ${String(detail).replace(/\n/g, "\n  ")}` : ""}`);
       }
     }
     const last = db.query("SELECT data FROM events WHERE goal_id=? AND type='run.done' ORDER BY id DESC LIMIT 1").get(d.goal_id) as { data: string | null } | null;
     let lastText = "";
-    try { lastText = last?.data ? String(JSON.parse(last.data).text ?? "") : ""; } catch {}
+    try { lastText = last?.data ? scrubToolMisfire(String(JSON.parse(last.data).text ?? "")) : ""; } catch {}
     const out = [
       parts.length ? `Langkah kerja:\n${parts.join("\n")}` : "",
       lastText.trim() ? `Jawaban terakhir worker:\n${lastText.trim()}` : "",

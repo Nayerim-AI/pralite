@@ -6,6 +6,14 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Diperbaiki
+- **Salah diagnosis "tool tidak tersedia" tidak lagi diwariskan.** Progres kerja yang dibaca asisten (sejak 0.6.0)
+  ikut membawa kalimat worker lama "bead_close/bead_update tidak tersedia". Akibatnya asisten menulis
+  "jangan pakai bead_update/bead_close" di kriteria delegasi ulang, dan goal baru macet di needs_review lagi.
+  Sekarang kalimat semacam itu dibuang dari progres delegasi dan catatan bead yang dibaca ulang worker. Asisten juga
+  diminta tidak menulis aturan soal tool/tracker internal di kriteria, dan worker diingatkan bahwa tool bead selalu
+  tersedia.
+
 ## [0.6.0] — 2026-12-08
 
 Reminder lebih fleksibel (aturan ulang RRULE + alert sebelum jatuh tempo), asisten berhenti menanyakan status yang sudah

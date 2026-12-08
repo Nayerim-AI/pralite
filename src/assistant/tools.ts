@@ -211,7 +211,7 @@ const delegateTools: Tool[] = [
         {
           workspace: str("nama workspace (lihat workspace_list)"),
           title: str("judul pekerjaan, jelas & spesifik"),
-          criteria: str("kriteria selesai yang bisa diverifikasi"),
+          criteria: str("kriteria selesai yang bisa diverifikasi (hasil & batasan saja, tanpa aturan soal tool/tracker internal worker)"),
           profile: { type: "string", enum: ["coder", "researcher", "ops"] },
           check_cmd: str("perintah cek otomatis, mis. 'bun test' (opsional)"),
         },
