@@ -27,7 +27,7 @@ export interface Profile {
 
 const MEM = ["memory_add", "memory_replace", "memory_remove", "memory_search"];
 export const ASSISTANT_TOOLS = [
-  "reminder_add", "reminder_list", "reminder_cancel", "reminder_snooze",
+  "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",
   "todo_add", "todo_list", "todo_update",
   "note_add", "note_search", "search_history",
   "memory_learn",

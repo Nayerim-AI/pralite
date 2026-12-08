@@ -1,0 +1,158 @@
+/**
+ * Status koneksi (channel) + sesi chat untuk dashboard.
+ *
+ * Tiap integrasi menulis statusnya ke tabel `kv` DB prosesnya sendiri (`channel:<id>`):
+ * Telegram & heartbeat asisten di DB asisten, Discord di DB workspace yang menjalankan `serve`.
+ * Dashboard membaca keduanya → bisa melihat proses `pralite assistant` yang terpisah.
+ */
+import { kvGet, kvSet, type DB } from "./db.ts";
+import type { Harness } from "./harness.ts";
+import { AuthStore } from "./providers/auth-store.ts";
+import { canonicalModel, costUsd, isSubscription, priceFor } from "./pricing.ts";
+import { usageSources } from "./usage.ts";
+
+export interface ChannelState {
+  status: "online" | "error" | "stopped";
+  detail?: string;
+  bot?: string;
+  at: number;
+  [k: string]: unknown;
+}
+
+/** waktu tulis terakhir per DB (throttle tidak boleh bocor antar-DB) */
+const lastWrite = new WeakMap<DB, Map<string, number>>();
+
+/** tulis status channel; `throttleMs` untuk update rutin (poll sukses) supaya tidak menulis tiap detik */
+export function setChannelState(db: DB, id: string, s: Omit<ChannelState, "at">, throttleMs = 0) {
+  const key = `${id}:${s.status}`;
+  const last = lastWrite.get(db) ?? new Map<string, number>();
+  lastWrite.set(db, last);
+  if (throttleMs && Date.now() - (last.get(key) ?? 0) < throttleMs) return;
+  last.set(key, Date.now());
+  let prev: Partial<ChannelState> = {};
+  try { prev = JSON.parse(kvGet(db, `channel:${id}`) ?? "{}"); } catch {}
+  try {
+    const clean = Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined));
+    const next: Record<string, unknown> = { ...prev, ...clean, at: Date.now() };
+    // pulih dari error tanpa detail baru → buang pesan error lama
+    if (s.status !== "error" && s.detail === undefined && prev.status === "error") delete next.detail;
+    kvSet(db, `channel:${id}`, JSON.stringify(next));
+  } catch {}
+}
+
+export function getChannelState(db: DB | undefined, id: string): ChannelState | undefined {
+  if (!db) return undefined;
+  try {
+    const v = kvGet(db, `channel:${id}`);
+    return v ? JSON.parse(v) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const ALIVE_MS = 120_000;
+
+/** status semua channel + sesi chat (asisten) + delegasi */
+export function channelsReport(h: Harness, listen: { host?: string; port?: number } = {}) {
+  const sources = usageSources(h);
+  const asst = sources.find((s) => s.kind === "assistant");
+  const store = new AuthStore(h.cfg.authFile);
+  const auth = (() => { try { return store.read() as any; } catch { return {}; } })();
+  const now = Date.now();
+  const live = (s?: ChannelState) => !!s && s.status === "online" && now - s.at < ALIVE_MS;
+
+  const hb = getChannelState(asst?.db, "assistant");
+  const assistantAlive = !!hb && now - hb.at < ALIVE_MS;
+  const tg = getChannelState(asst?.db, "telegram");
+  const dc = getChannelState(h.db, "discord");
+  const tgConfigured = !!(process.env.TELEGRAM_BOT_TOKEN ?? auth.telegram?.token);
+  const dcConfigured = !!(process.env.DISCORD_BOT_TOKEN ?? auth.discord?.token);
+
+  const status = (configured: boolean, s: ChannelState | undefined, procAlive = true) =>
+    !configured ? "not_configured" : !procAlive ? "offline" : s?.status === "error" ? "error" : live(s) ? "online" : s?.status === "stopped" ? "offline" : "offline";
+
+  const channels = [
+    {
+      id: "dashboard", label: "Dashboard web", process: "pralite serve", status: "online", configured: true,
+      detail: `${listen.host ?? h.cfg.gateway.host}:${listen.port ?? h.cfg.port} · workspace ${h.cfg.workspace}`, lastSeen: now,
+    },
+    {
+      id: "telegram", label: "Telegram", process: "pralite assistant", configured: tgConfigured,
+      status: status(tgConfigured, tg, assistantAlive), bot: tg?.bot, detail: tg?.detail,
+      lastSeen: tg?.at ?? null, allowUsers: h.cfg.telegram.allowUsers.length || undefined,
+      hint: !tgConfigured ? "pralite login telegram --key <token>" : !assistantAlive ? "proses `pralite assistant` tidak jalan (systemctl status pralite-assistant)" : undefined,
+    },
+    {
+      id: "discord", label: "Discord", process: "pralite serve", configured: dcConfigured,
+      status: status(dcConfigured, dc), bot: dc?.bot, detail: dc?.detail, lastSeen: dc?.at ?? null,
+      channelId: h.cfg.discord.channelId,
+      hint: !dcConfigured ? "pralite login discord --key <token-bot>" : undefined,
+    },
+    {
+      id: "cli", label: "Terminal (pralite chat)", process: "sesaat", configured: true,
+      status: "idle", detail: "dipakai lewat `pralite chat`", lastSeen: null as number | null,
+    },
+  ];
+
+  let sessions: any[] = [];
+  let delegations: any[] = [];
+  let items = { reminders: 0, todos: 0, notes: 0 };
+  if (asst) {
+    try {
+      const hasCh = !!asst.db.query("SELECT 1 FROM pragma_table_info('chat_sessions') WHERE name='channel'").get();
+      sessions = (asst.db
+        .query(`SELECT s.id, s.chat_id, ${hasCh ? "s.channel" : "NULL channel"}, s.run_id, s.started_at, s.last_at, s.closed_at, s.close_reason, s.summary,
+                (SELECT COUNT(*) FROM messages m WHERE m.run_id=s.run_id AND m.role IN ('user','assistant') AND m.summary_of IS NULL) messages,
+                (SELECT COALESCE(SUM(tokens_in),0) FROM llm_calls c WHERE c.run_id=s.run_id) tin,
+                (SELECT COALESCE(SUM(tokens_out),0) FROM llm_calls c WHERE c.run_id=s.run_id) tout,
+                (SELECT COALESCE(SUM(tokens_cache_read),0) FROM llm_calls c WHERE c.run_id=s.run_id) tcr,
+                (SELECT COALESCE(SUM(tokens_cache_write),0) FROM llm_calls c WHERE c.run_id=s.run_id) tcw,
+                (SELECT COALESCE(SUM(cost_usd),0) FROM llm_calls c WHERE c.run_id=s.run_id) cost,
+                (SELECT provider||'/'||model FROM llm_calls c WHERE c.run_id=s.run_id ORDER BY c.id DESC LIMIT 1) model
+                FROM chat_sessions s ORDER BY s.last_at DESC LIMIT 60`)
+        .all() as any[]).map((s) => {
+        const [prov, ...rest] = String(s.model ?? "").split("/");
+        const model = rest.length ? canonicalModel(rest.join("/")) : null;
+        const price = priceFor(h.cfg, prov, model);
+        const cost = s.cost > 0 || !price ? s.cost : costUsd(price, { input: s.tin, output: s.tout, cacheRead: s.tcr, cacheWrite: s.tcw });
+        return { ...s, tokens: s.tin + s.tout + s.tcr + s.tcw, cost, channel: s.channel ?? (s.chat_id === "cli" ? "cli" : "telegram"), open: !s.closed_at, provider: prov || null, model, subscription: isSubscription(prov) };
+      });
+      delegations = asst.db.query("SELECT id, workspace, title, profile, status, goal_id, last_status, created_at, updated_at FROM delegations ORDER BY created_at DESC LIMIT 20").all() as any[];
+      const c = asst.db.query("SELECT SUM(kind='reminder' AND status IN ('pending','sending')) reminders, SUM(kind='todo' AND status='pending') todos, SUM(kind='note') notes FROM items").get() as any;
+      items = { reminders: c?.reminders ?? 0, todos: c?.todos ?? 0, notes: c?.notes ?? 0 };
+    } catch {}
+    const cliLast = sessions.find((s) => s.channel === "cli")?.last_at ?? null;
+    channels[3].lastSeen = cliLast;
+    const tgSessions = sessions.filter((s) => s.channel === "telegram");
+    (channels[1] as any).sessions = tgSessions.length;
+    (channels[3] as any).sessions = sessions.length - tgSessions.length;
+  }
+
+  return {
+    now,
+    assistant: asst ? { found: true, alive: assistantAlive, lastSeen: hb?.at ?? null, pid: hb?.pid ?? null, profile: hb?.profile ?? null, path: asst.path } : { found: false, alive: false },
+    channels,
+    sessions,
+    delegations,
+    items,
+  };
+}
+
+/** transkrip sesi chat asisten (pesan user/asisten/tool + ringkasan) */
+export function sessionTranscript(h: Harness, sessionId: string) {
+  const asst = usageSources(h).find((s) => s.kind === "assistant");
+  if (!asst) throw new Error("DB asisten tidak ditemukan");
+  const s = asst.db.query("SELECT * FROM chat_sessions WHERE id=?").get(sessionId) as any;
+  if (!s) throw new Error("sesi tidak ada");
+  const messages = (asst.db.query("SELECT id, role, body, compacted, summary_of, created_at FROM messages WHERE run_id=? ORDER BY id").all(s.run_id) as any[]).map((m) => ({ ...m, body: JSON.parse(m.body) }));
+  const calls = asst.db.query("SELECT ts, purpose, provider, model, tokens_in tin, tokens_out tout, tokens_cache_read tcr, tokens_cache_write tcw, cost_usd cost, latency_ms FROM llm_calls WHERE run_id=? ORDER BY id").all(s.run_id) as any[];
+  for (const c of calls) {
+    c.model = c.model ? canonicalModel(c.model) : c.model;
+    if (!c.cost) {
+      const price = priceFor(h.cfg, c.provider, c.model);
+      if (price) c.cost = costUsd(price, { input: c.tin, output: c.tout, cacheRead: c.tcr, cacheWrite: c.tcw });
+    }
+  }
+  const { system, ...rest } = s;
+  return { session: { ...rest, channel: s.channel ?? (s.chat_id === "cli" ? "cli" : "telegram") }, messages, calls };
+}

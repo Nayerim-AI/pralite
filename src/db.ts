@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
+import { normalizeRepeat } from "./recur.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS goals (
@@ -76,7 +77,11 @@ CREATE TABLE IF NOT EXISTS items (
   title TEXT NOT NULL,
   body TEXT,
   due_at INTEGER,                  -- epoch ms UTC (reminder)
-  repeat TEXT,                     -- daily | weekdays | weekly:mon,thu | monthly:15
+  repeat TEXT,                     -- RRULE (RFC 5545), mis. FREQ=MONTHLY;BYMONTHDAY=-1
+  alerts TEXT,                     -- offset sebelum jatuh tempo, mis. -P1D,-PT2H
+  alerts_sent INTEGER NOT NULL DEFAULT 0, -- alert kemunculan ini yang sudah lewat/terkirim
+  fire_at INTEGER,                 -- instan aksi berikutnya (alert atau jatuh tempo)
+  fired INTEGER NOT NULL DEFAULT 0,       -- kemunculan yang sudah terkirim (untuk COUNT)
   tz TEXT,
   status TEXT NOT NULL,            -- pending | sending | sent | done | cancelled
   progress TEXT,
@@ -119,7 +124,43 @@ CREATE TABLE IF NOT EXISTS delegations (
   updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+-- satu baris per panggilan LLM (riwayat pemakaian akurat per waktu, termasuk ringkasan/kompaksi)
+CREATE TABLE IF NOT EXISTS llm_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  run_id TEXT,
+  goal_id TEXT,
+  kind TEXT,                       -- jenis run: plan | work | review | chat | ...
+  purpose TEXT NOT NULL,           -- main | compact | session_summary | delegation_report | legacy
+  provider TEXT,
+  model TEXT,
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  tokens_cache_read INTEGER NOT NULL DEFAULT 0,
+  tokens_cache_write INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  latency_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS llm_calls_ts ON llm_calls(ts);
+CREATE INDEX IF NOT EXISTS llm_calls_run ON llm_calls(run_id);
+-- pesan dari dashboard ke asisten (diambil proses asisten): ask = jadi pesan user ke asisten, send = dikirim bot apa adanya
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  mode TEXT NOT NULL,              -- ask | send
+  text TEXT NOT NULL,
+  status TEXT NOT NULL,            -- pending | processing | done | failed
+  reply TEXT,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  claimed_at INTEGER NOT NULL DEFAULT 0,
+  done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS outbox_status ON outbox(status, id);
 `;
+
+/** DDL outbox untuk DB yang dibuka tanpa openDb (mis. DB asisten dibaca dari proses serve) */
+export const OUTBOX_SQL = SCHEMA.slice(SCHEMA.indexOf("CREATE TABLE IF NOT EXISTS outbox"));
 
 const FTS = "CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(content, role UNINDEXED, session_id UNINDEXED, at UNINDEXED)";
 
@@ -141,8 +182,33 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
     "ALTER TABLE runs ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0",
     "ALTER TABLE runs ADD COLUMN stub_before INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE runs ADD COLUMN profile TEXT",
+    "ALTER TABLE chat_sessions ADD COLUMN channel TEXT",
+    "ALTER TABLE items ADD COLUMN alerts TEXT",
+    "ALTER TABLE items ADD COLUMN alerts_sent INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE items ADD COLUMN fire_at INTEGER",
+    "ALTER TABLE items ADD COLUMN fired INTEGER NOT NULL DEFAULT 0",
   ]) {
     try { db.exec(sql); } catch {}
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS items_fire ON items(kind, status, fire_at)");
+  // reminder lama: fire_at = due_at; singkatan repeat (daily, monthly:15, …) → RRULE
+  db.exec("UPDATE items SET fire_at=due_at WHERE kind='reminder' AND fire_at IS NULL AND due_at IS NOT NULL");
+  if (!kvGet(db, "migr:rrule")) {
+    db.transaction(() => {
+      for (const r of db.query("SELECT id, repeat FROM items WHERE repeat IS NOT NULL AND repeat NOT LIKE 'FREQ=%'").all() as { id: string; repeat: string }[]) {
+        try { db.query("UPDATE items SET repeat=? WHERE id=?").run(normalizeRepeat(r.repeat), r.id); } catch {}
+      }
+      kvSet(db, "migr:rrule", now());
+    })();
+  }
+  // riwayat lama (sebelum llm_calls ada): satu baris per run, sekali saja
+  if (!kvGet(db, "migr:llm_calls")) {
+    db.transaction(() => {
+      db.exec(`INSERT INTO llm_calls (ts,run_id,goal_id,kind,purpose,provider,model,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,cost_usd)
+        SELECT started_at,id,goal_id,kind,'legacy',provider,model,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,cost_usd FROM runs
+        WHERE tokens_in+tokens_out+tokens_cache_read+tokens_cache_write > 0 AND id NOT IN (SELECT DISTINCT run_id FROM llm_calls WHERE run_id IS NOT NULL)`);
+      kvSet(db, "migr:llm_calls", now());
+    })();
   }
   try { db.exec(FTS); } catch {} // SQLite tanpa FTS5: search_history jatuh ke LIKE
   return db;

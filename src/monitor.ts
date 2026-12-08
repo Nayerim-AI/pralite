@@ -1,0 +1,458 @@
+/**
+ * Data pantauan dashboard: chat asisten (Telegram / terminal / dashboard), item asisten
+ * (reminder, todo, catatan), delegasi, beranda, dan log sistem lintas proses.
+ *
+ * DB asisten milik proses `pralite assistant`; proses serve membukanya lewat usageSources
+ * (WAL, aman dibaca bersamaan). Tulisan dari dashboard: item (lewat kelas Items, sama dengan
+ * asisten) dan outbox (diambil + dikirim oleh proses asisten, jadi riwayat sesi tetap utuh).
+ */
+import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { fireAt, Items, previewEvents, type Item } from "./assistant/items.ts";
+import { describeOffset, describeRepeat, parseAlerts } from "./recur.ts";
+import { channelsReport } from "./channels.ts";
+import { hasFts, kvGet, OUTBOX_SQL, type DB } from "./db.ts";
+import type { Harness } from "./harness.ts";
+import { canonicalModel, costUsd, priceFor } from "./pricing.ts";
+import { fmtLocal, lastBoundary } from "./time.ts";
+import { usageReport, usageSources } from "./usage.ts";
+
+export function assistantDb(h: Harness): DB | undefined {
+  return usageSources(h).find((s) => s.kind === "assistant")?.db;
+}
+function mustAsst(h: Harness): DB {
+  const db = assistantDb(h);
+  if (!db) throw new Error("DB asisten belum ada — jalankan `pralite assistant` sekali");
+  return db;
+}
+
+const hasTable = (db: DB, name: string) => !!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+const hasCol = (db: DB, table: string, col: string) => !!db.query(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(col);
+const ensureOutbox = (db: DB) => { if (!hasTable(db, "outbox")) db.exec(OUTBOX_SQL); };
+
+const channelOf = (s: { channel?: string | null; chat_id: string }) => s.channel ?? (s.chat_id === "cli" ? "cli" : s.chat_id === "web" ? "dashboard" : "telegram");
+
+/** label chat: nama Telegram (disimpan bot), terminal, atau dashboard */
+export function chatLabel(db: DB, chatId: string): { name: string; username: string | null } {
+  if (chatId === "cli") return { name: "terminal", username: null };
+  if (chatId === "web") return { name: "dashboard", username: null };
+  try {
+    const v = JSON.parse(kvGet(db, `chat:${chatId}`) ?? "null");
+    if (v?.name || v?.username) return { name: v.name ?? `@${v.username}`, username: v.username ?? null };
+  } catch {}
+  return { name: `chat ${chatId}`, username: null };
+}
+
+/** "[Sen 08/12 10:00 WIB] teks" → teks (stempel waktu yang ditambahkan asisten ke prompt) */
+export const stripStamp = (s: string) =>
+  s.replace(/^\[[^\]\n]{0,40}\d{2}:\d{2}[^\]\n]{0,12}\]\s/, "").replace(/^\[Kejadian di luar chat[\s\S]*?\]\n/, "");
+const text = (c: unknown) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((x: any) => x?.text ?? "").join("") : c == null ? "" : String(c));
+
+// ---------------------------------------------------------------- chat
+
+export interface ChatQuery { channel?: string | null; chat?: string | null; limit?: number; days?: number }
+
+/** daftar sesi chat (terbaru dulu) + pratinjau pesan terakhir */
+export function chatSessions(h: Harness, q: ChatQuery = {}) {
+  const db = assistantDb(h);
+  if (!db || !hasTable(db, "chat_sessions")) return { found: !!db, sessions: [], chats: [] };
+  const ch = hasCol(db, "chat_sessions", "channel");
+  const since = q.days ? Date.now() - q.days * 864e5 : 0;
+  const rows = db
+    .query(
+      `SELECT s.id, s.chat_id, ${ch ? "s.channel" : "NULL channel"}, s.run_id, s.started_at, s.last_at, s.closed_at, s.close_reason, s.summary,
+        (SELECT COUNT(*) FROM messages m WHERE m.run_id=s.run_id AND m.role IN ('user','assistant') AND m.summary_of IS NULL AND json_extract(m.body,'$.content') <> '') n,
+        (SELECT body FROM messages m WHERE m.run_id=s.run_id AND m.role IN ('user','assistant') AND m.summary_of IS NULL AND json_extract(m.body,'$.content') <> '' ORDER BY m.id DESC LIMIT 1) last_body,
+        (SELECT COALESCE(SUM(cost_usd),0) FROM llm_calls c WHERE c.run_id=s.run_id) cost,
+        (SELECT COALESCE(SUM(tokens_in+tokens_out+tokens_cache_read+tokens_cache_write),0) FROM llm_calls c WHERE c.run_id=s.run_id) tokens,
+        (SELECT provider||'/'||model FROM llm_calls c WHERE c.run_id=s.run_id ORDER BY c.id DESC LIMIT 1) model
+       FROM chat_sessions s WHERE s.last_at >= ? ${q.chat ? "AND s.chat_id = ?" : ""} ORDER BY s.last_at DESC LIMIT ?`,
+    )
+    .all(...([since, ...(q.chat ? [q.chat] : []), Math.min(q.limit ?? 200, 1000)] as any[])) as any[];
+  const labels = new Map<string, ReturnType<typeof chatLabel>>();
+  const label = (id: string) => labels.get(id) ?? (labels.set(id, chatLabel(db, id)), labels.get(id)!);
+  let sessions = rows.map((r) => {
+    let last: { role: string; text: string } | null = null;
+    try {
+      const b = JSON.parse(r.last_body);
+      last = { role: b.role, text: (b.role === "user" ? stripStamp(text(b.content)) : text(b.content)).slice(0, 160) };
+    } catch {}
+    const { last_body, ...rest } = r;
+    return { ...rest, channel: channelOf(r), open: !r.closed_at, last, chat: label(r.chat_id) };
+  });
+  if (q.channel) sessions = sessions.filter((s) => s.channel === q.channel);
+  const chats = [...new Set(rows.map((r) => r.chat_id))].map((id) => ({ id, ...label(id), channel: channelOf(rows.find((r) => r.chat_id === id)) }));
+  return { found: true, sessions, chats };
+}
+
+export interface ChatItem {
+  id: number | string;
+  kind: "user" | "assistant" | "summary" | "tool" | "outbox";
+  text: string;
+  at: number;
+  compacted?: boolean;
+  tools?: { id: string; name: string; args: string; result: string | null }[];
+  range?: string;
+  mode?: string;
+  status?: string;
+  error?: string | null;
+  via?: string;
+}
+
+/** pesan run → item tampilan: hasil tool ditempel ke panggilannya, stempel waktu dibuang */
+export function chatItems(rows: { id: number; body: string | any; compacted: number; summary_of: string | null; created_at: string }[]): ChatItem[] {
+  const out: ChatItem[] = [];
+  const calls = new Map<string, NonNullable<ChatItem["tools"]>[number]>();
+  for (const m of rows) {
+    const b = typeof m.body === "string" ? JSON.parse(m.body) : m.body;
+    const at = Date.parse(m.created_at);
+    const compacted = !!m.compacted;
+    if (m.summary_of) { out.push({ id: m.id, kind: "summary", text: text(b.content), at, range: m.summary_of, compacted }); continue; }
+    if (b.role === "user") out.push({ id: m.id, kind: "user", text: stripStamp(text(b.content)), at, compacted });
+    else if (b.role === "assistant") {
+      const tools = (b.toolCalls ?? []).map((c: any) => ({ id: c.id, name: c.name, args: String(c.args ?? "").slice(0, 2000), result: null as string | null }));
+      for (const t of tools) calls.set(t.id, t);
+      if (!text(b.content).trim() && !tools.length) continue;
+      out.push({ id: m.id, kind: "assistant", text: text(b.content), at, compacted, tools });
+    } else if (b.role === "tool") {
+      const t = calls.get(b.toolCallId);
+      if (t) t.result = text(b.content).slice(0, 3000);
+      else out.push({ id: m.id, kind: "tool", text: `${b.name}: ${text(b.content).slice(0, 3000)}`, at, compacted });
+    }
+  }
+  return out;
+}
+
+/** transkrip satu sesi + pesan outbox dashboard di rentang waktunya */
+export function chatTranscript(h: Harness, sessionId: string) {
+  const db = mustAsst(h);
+  const s = db.query("SELECT * FROM chat_sessions WHERE id=?").get(sessionId) as any;
+  if (!s) throw new Error("sesi tidak ada");
+  const rows = db.query("SELECT id, body, compacted, summary_of, created_at FROM messages WHERE run_id=? ORDER BY id").all(s.run_id) as any[];
+  const items = chatItems(rows);
+  if (hasTable(db, "outbox")) {
+    const next = db.query("SELECT started_at FROM chat_sessions WHERE chat_id=? AND started_at > ? ORDER BY started_at LIMIT 1").get(s.chat_id, s.started_at) as any;
+    const ob = db
+      .query("SELECT * FROM outbox WHERE chat_id=? AND created_at >= ? AND created_at < ? ORDER BY id")
+      .all(s.chat_id, s.started_at - 60_000, next?.started_at ?? 8.64e15) as any[];
+    for (const o of ob) {
+      // ask yang sudah diproses sudah muncul sebagai pesan user biasa; tampilkan yang belum/gagal + semua "send"
+      if (o.mode === "ask" && o.status === "done") {
+        const u = items.find((i) => i.kind === "user" && !i.via && i.text === o.text && i.at >= o.created_at - 5000);
+        if (u) u.via = "dashboard";
+        continue;
+      }
+      items.push({ id: `ob${o.id}`, kind: "outbox", text: o.text, at: o.created_at, mode: o.mode, status: o.status, error: o.error });
+    }
+    items.sort((a, b) => a.at - b.at);
+  }
+  const calls = db.query("SELECT provider, model, tokens_in tin, tokens_out tout, tokens_cache_read tcr, tokens_cache_write tcw, cost_usd cost FROM llm_calls WHERE run_id=?").all(s.run_id) as any[];
+  let cost = 0, tokens = 0;
+  for (const c of calls) {
+    tokens += c.tin + c.tout + c.tcr + c.tcw;
+    const price = c.cost ? null : priceFor(h.cfg, c.provider, c.model ? canonicalModel(c.model) : c.model);
+    cost += c.cost || (price ? costUsd(price, { input: c.tin, output: c.tout, cacheRead: c.tcr, cacheWrite: c.tcw }) : 0);
+  }
+  const { system, ...rest } = s;
+  return {
+    session: { ...rest, channel: channelOf(s), open: !s.closed_at, chat: chatLabel(db, s.chat_id), calls: calls.length, tokens, cost, systemChars: system?.length ?? 0 },
+    items,
+    neighbors: {
+      prev: (db.query("SELECT id FROM chat_sessions WHERE chat_id=? AND started_at < ? ORDER BY started_at DESC LIMIT 1").get(s.chat_id, s.started_at) as any)?.id ?? null,
+      next: (db.query("SELECT id FROM chat_sessions WHERE chat_id=? AND started_at > ? ORDER BY started_at LIMIT 1").get(s.chat_id, s.started_at) as any)?.id ?? null,
+    },
+  };
+}
+
+/** penanda perubahan (untuk polling ringan dashboard) */
+export function chatPulse(h: Harness) {
+  const db = assistantDb(h);
+  if (!db || !hasTable(db, "chat_sessions")) return { key: "none", lastAt: null };
+  const r = db.query("SELECT (SELECT COALESCE(MAX(id),0) FROM messages) m, (SELECT COALESCE(MAX(last_at),0) FROM chat_sessions) l, (SELECT COUNT(*) FROM chat_sessions WHERE closed_at IS NULL) o").get() as any;
+  const ob = hasTable(db, "outbox") ? (db.query("SELECT COALESCE(MAX(id),0) i, COUNT(*) FILTER (WHERE status IN ('pending','processing')) p, COALESCE(MAX(done_at),0) d FROM outbox").get() as any) : { i: 0, p: 0, d: 0 };
+  return { key: `${r.m}.${r.l}.${r.o}.${ob.i}.${ob.p}.${ob.d}`, lastMsg: r.m, lastAt: r.l || null, open: r.o, pending: ob.p };
+}
+
+/** pencarian riwayat chat (FTS5, fallback LIKE) */
+export function chatSearch(h: Harness, q: string, limit = 40) {
+  const db = mustAsst(h);
+  const words = q.split(/\s+/).map((w) => w.replace(/["*]/g, "")).filter(Boolean);
+  if (!words.length) return [];
+  let rows: any[];
+  if (hasFts(db)) {
+    const match = words.map((w) => `"${w}"*`).join(" ");
+    try {
+      rows = db.query("SELECT snippet(chat_fts, 0, char(1), char(2), '…', 16) snip, role, session_id, at FROM chat_fts WHERE chat_fts MATCH ? ORDER BY at DESC LIMIT ?").all(match, limit) as any[];
+    } catch {
+      rows = [];
+    }
+  } else {
+    rows = (db
+      .query("SELECT m.body, s.id session_id, m.created_at FROM messages m JOIN chat_sessions s ON s.run_id=m.run_id WHERE m.role IN ('user','assistant') AND m.body LIKE ? ORDER BY m.id DESC LIMIT ?")
+      .all(`%${words.join(" ")}%`, limit) as any[]).map((r) => {
+      const b = JSON.parse(r.body);
+      return { snip: text(b.content).slice(0, 200), role: b.role, session_id: r.session_id, at: Date.parse(r.created_at) };
+    });
+  }
+  const ses = new Map<string, any>();
+  return rows.map((r) => {
+    if (!ses.has(r.session_id)) ses.set(r.session_id, db.query("SELECT chat_id, channel, started_at FROM chat_sessions WHERE id=?").get(r.session_id));
+    const s = ses.get(r.session_id);
+    return { ...r, snip: r.role === "user" ? stripStamp(r.snip) : r.snip, at: Number(r.at), chat: s ? chatLabel(db, s.chat_id) : null, channel: s ? channelOf(s) : null };
+  });
+}
+
+/** pesan dari dashboard → outbox (diproses proses asisten) */
+export function chatSend(h: Harness, body: { chat_id?: string; mode?: string; text?: string }) {
+  const db = mustAsst(h);
+  const t = String(body.text ?? "").trim();
+  const chat = String(body.chat_id ?? "").trim();
+  const mode = body.mode === "send" ? "send" : "ask";
+  if (!t) throw new Error("teks wajib");
+  if (t.length > 8000) throw new Error("teks terlalu panjang (maks 8000)");
+  if (!/^(-?\d+|cli|web)$/.test(chat)) throw new Error("chat_id tidak valid");
+  if (mode === "send" && !/^-?\d+$/.test(chat)) throw new Error("kirim langsung hanya untuk chat Telegram");
+  ensureOutbox(db);
+  const r = db.query("INSERT INTO outbox (chat_id, mode, text, status, created_at) VALUES (?,?,?,'pending',?)").run(chat, mode, t, Date.now());
+  return db.query("SELECT * FROM outbox WHERE id=?").get(Number(r.lastInsertRowid));
+}
+
+export function outboxList(h: Harness, limit = 30) {
+  const db = assistantDb(h);
+  if (!db || !hasTable(db, "outbox")) return [];
+  return db.query("SELECT * FROM outbox ORDER BY id DESC LIMIT ?").all(limit);
+}
+
+// ---------------------------------------------------------------- item asisten
+
+export function assistantItems(h: Harness) {
+  const db = assistantDb(h);
+  if (!db || !hasTable(db, "items")) return { found: !!db, reminders: [], sent: [], todos: [], todosDone: [], notes: [] };
+  const q = (sql: string, ...a: any[]) => db.query(sql).all(...a) as any[];
+  // label manusia + alert berikutnya dihitung di server supaya dashboard tidak perlu parser RRULE
+  const label = (r: any) => {
+    const out: any = { ...r, repeat_label: r.repeat ? describeRepeat(r.repeat) : "", alerts_label: "" };
+    try { out.alerts_label = parseAlerts(r.alerts).list.map((o) => `${describeOffset(o)} sebelum`).join(", "); } catch {}
+    try {
+      if (r.due_at != null && r.alerts != null) {
+        const f = fireAt({ ...r, alerts_sent: r.alerts_sent ?? 0 });
+        if (f != null && f < r.due_at) out.next_alert = f;
+      }
+      if (r.due_at != null && (r.status === "pending" || r.status === "sending")) out.upcoming = previewEvents({ ...r, alerts_sent: r.alerts_sent ?? 0, fired: r.fired ?? 0 }, 4);
+    } catch {}
+    return out;
+  };
+  return {
+    found: true,
+    reminders: q("SELECT * FROM items WHERE kind='reminder' AND status IN ('pending','sending') ORDER BY due_at").map(label),
+    sent: q("SELECT * FROM items WHERE kind='reminder' AND status IN ('sent','done','cancelled') ORDER BY updated_at DESC LIMIT 40").map(label),
+    todos: q("SELECT * FROM items WHERE kind='todo' AND status='pending' ORDER BY created_at DESC"),
+    todosDone: q("SELECT * FROM items WHERE kind='todo' AND status IN ('done','cancelled') ORDER BY updated_at DESC LIMIT 40"),
+    notes: q("SELECT * FROM items WHERE kind='note' AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 300"),
+  };
+}
+
+/** aksi item dari dashboard: create | update | done | cancel | snooze | reopen */
+export function itemAction(h: Harness, body: any) {
+  const items = new Items(mustAsst(h));
+  const tz = h.cfg.timezone;
+  const str = (v: unknown) => (v == null || v === "" ? undefined : String(v));
+  // asisten perlu tahu ubahan dari dashboard (lihat Items.note)
+  const noted = (it: Item, verb: string) => {
+    if (it.kind !== "note") items.note(it.chat_id ?? h.cfg.telegram?.allowUsers?.[0], `🖥 user ${verb} ${it.kind} "${it.title}" dari dashboard${it.kind === "reminder" && it.status === "pending" && it.due_at ? ` (jadwal ${fmtLocal(it.due_at, tz)})` : ""} (${it.id})`);
+    return it;
+  };
+  switch (body.op) {
+    case "create": {
+      const title = str(body.title)?.trim();
+      if (!title) throw new Error("judul wajib");
+      if (body.kind === "reminder") {
+        const due = Number(body.due_at);
+        if (!Number.isFinite(due) || due <= 0) throw new Error("waktu reminder wajib");
+        return items.addReminder({ title, dueAt: due, tz, repeat: str(body.repeat) ?? null, alerts: str(body.alerts) ?? null, body: str(body.body) });
+      }
+      if (body.kind === "todo") return items.addTodo({ title, body: str(body.body), tags: str(body.tags) });
+      if (body.kind === "note") return items.addNote({ title, body: str(body.body), tags: str(body.tags) });
+      throw new Error("kind harus reminder | todo | note");
+    }
+    case "update": {
+      const f: Parameters<Items["update"]>[1] = { title: str(body.title), body: body.body === undefined ? undefined : String(body.body ?? ""), progress: str(body.progress), tags: str(body.tags) };
+      if (body.due_at !== undefined) {
+        const it = items.must(body.id);
+        f.due_at = Number(body.due_at);
+        if (it.kind === "reminder" && (it.status === "sent" || it.status === "done") && f.due_at > Date.now()) f.status = "pending";
+      }
+      if (body.repeat !== undefined) f.repeat = str(body.repeat) ?? null;
+      if (body.alerts !== undefined) f.alerts = str(body.alerts) ?? null;
+      return noted(items.update(body.id, f), "mengubah");
+    }
+    case "done": return noted(items.update(body.id, { status: "done" }), "menandai selesai");
+    case "cancel": return noted(items.update(body.id, { status: "cancelled" }), "membatalkan");
+    case "reopen": return noted(items.update(body.id, { status: "pending" }), "membuka lagi");
+    case "snooze": return noted(items.snooze(body.id, Number(body.minutes) || 10), "menunda");
+  }
+  throw new Error("op tidak dikenal");
+}
+
+// ---------------------------------------------------------------- delegasi
+
+const wsHandles = new WeakMap<Harness, Map<string, DB>>();
+function workspaceDb(h: Harness, path: string): DB | undefined {
+  if (path === h.cfg.workspace) return h.db;
+  const cache = wsHandles.get(h) ?? new Map<string, DB>();
+  wsHandles.set(h, cache);
+  if (cache.has(path)) return cache.get(path);
+  const f = join(path, ".pralite", "pralite.db");
+  if (!existsSync(f)) return undefined;
+  try {
+    const db = new Database(f, { readonly: true });
+    db.exec("PRAGMA busy_timeout=3000;");
+    cache.set(path, db);
+    return db;
+  } catch {
+    return undefined;
+  }
+}
+
+export function delegationsReport(h: Harness, limit = 50) {
+  const db = assistantDb(h);
+  if (!db || !hasTable(db, "delegations")) return [];
+  const rows = db.query("SELECT * FROM delegations ORDER BY created_at DESC LIMIT ?").all(limit) as any[];
+  return rows.map((d) => {
+    let goal = null;
+    if (d.goal_id) {
+      try {
+        goal = workspaceDb(h, d.path)?.query("SELECT id, title, status, result, last_error, used_tokens, budget_tokens, used_cost_usd, updated_at FROM goals WHERE id=?").get(d.goal_id) ?? null;
+      } catch {}
+    }
+    return { ...d, goal, local: d.path === h.cfg.workspace };
+  });
+}
+
+// ---------------------------------------------------------------- log sistem
+
+const NOISE = new Set(["tool.start", "tool.end", "llm.response", "llm.request", "llm.delta"]);
+const isError = (type: string, data: any) => /error|failed|stalled|aborted/.test(type) || data?.status === "failed" || data?.ok === false;
+
+export function systemEvents(h: Harness, opts: { level?: string | null; source?: string | null; limit?: number } = {}) {
+  const limit = Math.min(opts.limit ?? 200, 1000);
+  const out: any[] = [];
+  const errors: Record<string, string> = {};
+  for (const s of usageSources(h)) {
+    if (opts.source && opts.source !== "all" && s.id !== opts.source) continue;
+    try {
+      const rows = s.db
+        .query(
+          opts.level === "error"
+            ? "SELECT * FROM events WHERE type LIKE '%error%' OR type LIKE '%failed%' OR type LIKE '%stalled%' OR (type='goal.status' AND data LIKE '%\"failed\"%') ORDER BY id DESC LIMIT ?"
+            : `SELECT * FROM events WHERE type NOT IN (${[...NOISE].map((t) => `'${t}'`).join(",")}) ORDER BY id DESC LIMIT ?`,
+        )
+        .all(limit) as any[];
+      for (const r of rows) {
+        let data: any;
+        try { data = r.data ? JSON.parse(r.data) : undefined; } catch { data = r.data; }
+        out.push({ ...r, data, source: s.id, sourceLabel: s.label, error: isError(r.type, data) });
+      }
+    } catch (e: any) {
+      errors[s.id] = e?.message ?? String(e);
+    }
+  }
+  out.sort((a, b) => b.ts.localeCompare(a.ts));
+  return { events: out.slice(0, limit), sources: usageSources(h).map((s) => ({ id: s.id, label: s.label, error: errors[s.id] })) };
+}
+
+const SECRET = /token|secret|password|passwd|apikey|api_key|key$|pin/i;
+/** config aktif tanpa rahasia */
+export function redactConfig(v: unknown, key = ""): unknown {
+  if (SECRET.test(key) && v != null && typeof v !== "object") return "••••";
+  if (Array.isArray(v)) return v.map((x) => redactConfig(x));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactConfig(x, k)]));
+  return v;
+}
+
+export function systemInfo(h: Harness) {
+  const st = h.state();
+  const { pricing, ...cfg } = h.cfg as any;
+  return {
+    version: st.version,
+    owner: st.owner,
+    uptimeSec: st.uptimeSec,
+    process: st.process,
+    pid: process.pid,
+    bun: Bun.version,
+    platform: `${process.platform}/${process.arch}`,
+    workspace: st.workspace,
+    providers: st.providers,
+    model: st.model,
+    sources: usageSources(h).map((s) => ({ id: s.id, label: s.label, kind: s.kind, path: s.path })),
+    config: redactConfig(cfg),
+    pricedModels: Object.keys(pricing ?? {}).length,
+  };
+}
+
+// ---------------------------------------------------------------- beranda
+
+export function overview(h: Harness, listen: { host?: string; port?: number } = {}) {
+  const st = h.state();
+  const conn = channelsReport(h, listen);
+  const usage = (() => { try { return usageReport(h, { days: 1 }).totals; } catch { return null; } })();
+  const db = assistantDb(h);
+  const now = Date.now();
+  const dayStart = lastBoundary(now, h.cfg.timezone, 0);
+
+  let reminders: any[] = [], todos = 0, notes = 0, chatToday = 0, msgsToday = 0;
+  let recentMsgs: any[] = [];
+  if (db && hasTable(db, "items")) {
+    reminders = db.query("SELECT id, title, due_at, repeat, status FROM items WHERE kind='reminder' AND status IN ('pending','sending') ORDER BY due_at LIMIT 8").all() as any[];
+    const c = db.query("SELECT SUM(kind='todo' AND status='pending') t, SUM(kind='note' AND status<>'cancelled') n FROM items").get() as any;
+    todos = c?.t ?? 0;
+    notes = c?.n ?? 0;
+  }
+  if (db && hasTable(db, "chat_sessions")) {
+    chatToday = (db.query("SELECT COUNT(*) n FROM chat_sessions WHERE last_at >= ?").get(dayStart) as any).n;
+    msgsToday = (db.query("SELECT COUNT(*) n FROM messages m JOIN chat_sessions s ON s.run_id=m.run_id WHERE m.role='user' AND m.summary_of IS NULL AND m.created_at >= ?").get(new Date(dayStart).toISOString()) as any).n;
+    recentMsgs = (db
+      .query("SELECT m.id, m.body, m.created_at, s.id session_id, s.chat_id, s.channel FROM messages m JOIN chat_sessions s ON s.run_id=m.run_id WHERE m.role IN ('user','assistant') AND m.summary_of IS NULL AND json_extract(m.body,'$.content') <> '' ORDER BY m.id DESC LIMIT 12")
+      .all() as any[]).map((r) => {
+      const b = JSON.parse(r.body);
+      return { kind: "chat", at: Date.parse(r.created_at), role: b.role, text: (b.role === "user" ? stripStamp(text(b.content)) : text(b.content)).slice(0, 200), session_id: r.session_id, chat: chatLabel(db, r.chat_id), channel: channelOf(r) };
+    });
+  }
+
+  const ev = systemEvents(h, { limit: 150 }).events;
+  const day = new Date(now - 864e5).toISOString();
+  const errors = ev.filter((e) => e.error && e.ts >= day);
+  const INTERESTING = /^(goal\.status|goal\.created|reminder\.sent|reminder\.failed|assistant\.delegated|assistant\.session_closed|assistant\.outbox|followup\.fired|run\.stalled)$/;
+  const timeline = [
+    ...recentMsgs,
+    ...ev.filter((e) => INTERESTING.test(e.type) || e.error).slice(0, 30).map((e) => ({ kind: "event", at: Date.parse(e.ts), type: e.type, data: e.data, goal_id: e.goal_id, source: e.source, sourceLabel: e.sourceLabel, error: e.error })),
+  ]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 30);
+
+  const attention = st.goals.filter((g: any) => ["waiting", "needs_review", "failed", "budget_exhausted"].includes(g.status));
+  return {
+    now,
+    version: st.version,
+    workspace: st.workspace,
+    assistant: conn.assistant,
+    channels: conn.channels,
+    providers: st.providers,
+    model: st.model,
+    usage,
+    goals: {
+      total: st.goals.length,
+      active: st.goals.filter((g: any) => g.status === "active").length,
+      running: st.runs.filter((r: any) => r.status === "running").length,
+      attention: attention.slice(0, 6).map((g: any) => ({ id: g.id, title: g.title, status: g.status, last_error: g.last_error })),
+      attentionCount: attention.length,
+      recent: st.goals.slice(0, 6).map((g: any) => ({ id: g.id, title: g.title, status: g.status, progress: g.progress, used_cost_usd: g.used_cost_usd })),
+    },
+    followups: st.followups.filter((f: any) => f.status === "pending").sort((a: any, b: any) => a.due_at - b.due_at).slice(0, 5),
+    reminders,
+    counts: { todos, notes, chatToday, msgsToday, errors24h: errors.length, sessionsOpen: conn.sessions.filter((s: any) => s.open).length },
+    errors: errors.slice(0, 6),
+    timeline,
+  };
+}

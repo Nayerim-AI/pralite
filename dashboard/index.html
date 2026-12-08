@@ -25,14 +25,22 @@
 <body>
   <header class="top">
     <strong class="brand">pralite</strong>
-    <span id="ws" class="muted"></span>
-    <div id="rail" class="rail" aria-label="progres goal terpilih"></div>
+    <nav id="pages" class="pages" aria-label="halaman">
+      <a href="#/beranda" data-page-link="beranda" title="beranda: ringkasan semua hal  (b)">beranda</a>
+      <a href="#/chat" data-page-link="chat" title="chat asisten: Telegram, terminal, dashboard  (c)">chat<i class="nav-dot" id="chatDot" hidden></i></a>
+      <a href="#/asisten" data-page-link="asisten" title="reminder, todo, catatan, delegasi, memori asisten  (a)">asisten</a>
+      <a href="#/goal" data-page-link="goal" title="goal & agen kerja  (o)">goal</a>
+      <a href="#/pemakaian" data-page-link="pemakaian" title="pemakaian model: token, biaya, riwayat  (u)">pemakaian</a>
+      <a href="#/sistem" data-page-link="sistem" title="koneksi, proses, log & config  (s)">sistem<i class="nav-dot err" id="sysDot" hidden></i></a>
+    </nav>
+    <span id="ws" class="muted goal-only"></span>
+    <div id="rail" class="rail goal-only" aria-label="progres goal terpilih"></div>
     <div id="modHeaderSlot" class="mod-slot"></div>
     <label class="sr" for="globalModel">model default</label>
-    <select id="globalModel" title="model default semua goal"></select>
-    <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+    <select id="globalModel" class="goal-only" title="model default semua goal"></select>
+    <button id="modelRefresh" class="icon goal-only" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+    <button id="panelToggle" class="goal-only" aria-pressed="false" title="panel detail: file, memori, runs, log  (\)">panel</button>
     <button id="galleryBtn" title="Galeri Tema, Layout & Mod  (g · ctrl+shift+l)">galeri</button>
-    <button id="panelToggle" aria-pressed="false" title="panel detail: file, memori, runs, log  (\)">panel</button>
     <button id="pinBtn" title="atur PIN login dashboard">pin</button>
     <button id="logoutBtn" class="hidden" title="keluar sesi">keluar</button>
     <span id="conn" class="conn" title="koneksi live">● live</span>
@@ -52,6 +60,8 @@
         <div><kbd>j</kbd><kbd>k</kbd> pindah sesi</div>
         <div><kbd>h</kbd> hasil · <kbd>p</kbd> proses</div>
         <div><kbd>/</kbd> instruksi · <kbd>g</kbd> galeri</div>
+        <div><kbd>b</kbd> beranda · <kbd>c</kbd> chat · <kbd>a</kbd> asisten</div>
+        <div><kbd>u</kbd> pemakaian · <kbd>s</kbd> sistem</div>
         <div><kbd>\</kbd> panel · <kbd>ctrl</kbd>+<kbd>k</kbd> cari</div>
       </div>
     </nav>
@@ -103,6 +113,21 @@
     </aside>
   </div>
 
+  <main id="page" class="page hidden">
+    <section class="pg" data-page="beranda" id="pgBeranda" aria-label="beranda"></section>
+    <section class="pg pg-chat" data-page="chat" id="pgChat" aria-label="chat asisten"></section>
+    <section class="pg" data-page="asisten" id="pgAsisten" aria-label="asisten"></section>
+    <section class="pg" data-page="pemakaian" id="usagePage" aria-label="pemakaian model">
+      <div class="pg-h"><h1>pemakaian model</h1></div>
+      <div class="u-body"></div>
+    </section>
+    <section class="pg" data-page="sistem" id="pgSistem" aria-label="sistem">
+      <div class="pg-h"><h1>sistem</h1><span class="muted small">koneksi, proses, log & config</span><span class="right"><button data-c-reload>↻ muat ulang</button></span></div>
+      <div id="connPage"><div class="c-body"></div></div>
+      <div id="sysBody"></div>
+    </section>
+  </main>
+
   <footer class="status">
     <span id="slModel"></span><span id="slRuns"></span><span id="slTok"></span><span id="slProc"></span><span id="slVer" title="versi Pralite"></span>
     <span id="modFooterSlot" class="mod-slot"></span>
@@ -138,6 +163,55 @@
     <div class="dlg-h"><strong id="runTitle">run</strong><span class="right"><button id="runStop">stop</button> <button id="runClose">tutup</button></span></div>
     <div id="runBody" class="transcript"></div>
   </dialog>
+
+
+
+  <dialog id="detailDlg" class="wide">
+    <div class="dlg-h"><strong class="d-title">detail</strong><span class="right"><button class="d-close">tutup</button></span></div>
+    <div class="transcript"></div>
+  </dialog>
+
+  <dialog id="itemDlg">
+    <form id="itemForm" class="newform" method="dialog">
+      <h2 id="itemDlgTitle">ubah</h2>
+      <input type="hidden" name="id" />
+      <input type="hidden" name="kind" />
+      <label>judul <input name="title" required /></label>
+      <label class="f-rem">waktu <input name="due" type="datetime-local" /></label>
+      <label class="f-rem">ulang
+        <input name="repeat" list="repeatOpts" placeholder="kosong = sekali · RRULE, mis. FREQ=MONTHLY;BYMONTHDAY=-1" />
+      </label>
+      <label class="f-rem">alert sebelum
+        <input name="alerts" list="alertOpts" placeholder="kosong = tanpa · -P1D · -PT2H · 1d,2h" />
+      </label>
+      <label class="f-todo">progres <input name="progress" placeholder="mis. bab 3" /></label>
+      <label class="f-body">isi <textarea name="body" rows="5"></textarea></label>
+      <label class="f-tags">tag <input name="tags" placeholder="mis. rumah, kantor" /></label>
+      <p class="err-msg hidden" id="itemErr"></p>
+      <div class="row end">
+        <button type="button" id="itemCancel">batal</button>
+        <button type="submit" class="primary">simpan</button>
+      </div>
+    </form>
+  </dialog>
+  <datalist id="repeatOpts">
+    <option value="FREQ=DAILY">tiap hari</option>
+    <option value="FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR">tiap hari kerja</option>
+    <option value="FREQ=WEEKLY;BYDAY=MO">tiap Senin</option>
+    <option value="FREQ=WEEKLY;INTERVAL=2;BYDAY=MO">tiap 2 minggu (Senin)</option>
+    <option value="FREQ=MONTHLY;BYMONTHDAY=1">tiap tanggal 1</option>
+    <option value="FREQ=MONTHLY;BYMONTHDAY=-1">tiap hari terakhir bulan</option>
+    <option value="FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1">tiap hari kerja terakhir bulan</option>
+    <option value="FREQ=MONTHLY;BYDAY=-1FR">tiap Jumat terakhir bulan</option>
+    <option value="FREQ=YEARLY">tiap tahun</option>
+  </datalist>
+  <datalist id="alertOpts">
+    <option value="-PT15M">15 menit sebelum</option>
+    <option value="-PT1H">1 jam sebelum</option>
+    <option value="-P1D">sehari sebelum</option>
+    <option value="-P3D,-P1D">3 hari & sehari sebelum</option>
+    <option value="-P7D">seminggu sebelum</option>
+  </datalist>
 
   <dialog id="galleryDlg" class="gallery-dlg" aria-label="Galeri Tema, Layout, dan Mod"></dialog>
   <dialog id="galleryDetailDlg" class="gallery-detail-dlg" aria-label="Detail Tampilan"></dialog>

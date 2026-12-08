@@ -43,8 +43,7 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite goal profile <id> <profile>
 
   pralite profile list | show <nama>        profile (bawaan + ~/.pralite/profiles/<nama>/profile.json)
-  pralite usage [--days 1]                  token, cache hit rate, biaya per model & per tool
-  pralite memory [add <target> <teks> | search <query> [--target user|profile|project] | pin <aturan> | pins | unpin <n>]
+  pralite usage [--days 1] [--source S] [--runs N]  token, cache hit, biaya per model/sumber (workspace + asisten), riwayat run
 
   pralite assistant                         asisten pribadi (Telegram + reminder + delegasi), proses terpisah
   pralite chat ["pesan"]                    ngobrol dengan asisten dari terminal (tanpa argumen: mode interaktif)
@@ -73,8 +72,8 @@ const { values: o, positionals: a } = parseArgs({
     profile: { type: "string" },
     name: { type: "string" },
     days: { type: "string" },
-    target: { type: "string" },
-    limit: { type: "string" },
+    source: { type: "string" },
+    runs: { type: "string" },
     run: { type: "boolean" },
     status: { type: "string" },
     in: { type: "string" },
@@ -272,9 +271,12 @@ async function main() {
   }
 
   if (cmd === "usage") {
+    const { usageReport, usageText, usageRuns, shortNum } = await import("./usage.ts");
+    const r = usageReport(h, { days: Number(o.days ?? 1), source: o.source });
+    console.log(usageText(r));
+    if (r.byKind.length) console.table(r.byKind.map((k) => ({ jenis: k.kind, tujuan: k.purpose, panggilan: k.calls, token: shortNum(k.tokens), usd: k.cost.toFixed(4) })));
+    if (o.runs) console.table(usageRuns(h, { days: Number(o.days ?? 1), source: o.source, limit: Number(o.runs) || 20 }).map((x) => ({ waktu: x.last_at.slice(0, 16), sumber: x.source, jenis: x.kind, model: `${x.provider}/${x.model}`, panggilan: x.calls, token: shortNum(x.tin + x.tout + x.tcr + x.tcw), usd: x.cost.toFixed(4) })));
     const u = h.usageSince(Date.now() - Number(o.days ?? 1) * 864e5);
-    console.log(`${o.days ?? 1} hari: ${u.runs} run · input ${u.tin} · cache read ${u.tcr} · cache write ${u.tcw} · output ${u.tout} · cache hit ${(u.hitRate * 100).toFixed(1)}% · $${u.cost.toFixed(4)}`);
-    if (u.byModel.length) console.table(u.byModel.map((m: any) => ({ model: `${m.provider}/${m.model}`, input: m.tin, cacheRead: m.tcr, cacheWrite: m.tcw, output: m.tout, hit: `${(m.hitRate * 100).toFixed(0)}%`, usd: Number(m.cost).toFixed(4) })));
     if (u.byTool.length) console.table(u.byTool);
     return;
   }
@@ -370,7 +372,7 @@ async function runAssistant(mode: "assistant" | "chat") {
     const handle = async (line: string) => {
       if (line.startsWith("/act ")) return console.log(await a.action(chatId, line.slice(5).trim()));
       if (line === "/new") return (await a.newSession(chatId), console.log("🧹 obrolan baru"));
-      console.log(`\n${await a.chat(chatId, line)}`);
+      console.log(`\n${await a.chat(chatId, line, "cli")}`);
     };
     a.start();
     if (one) {

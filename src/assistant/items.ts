@@ -3,14 +3,19 @@
  * kanban proyek tidak tercampur dan query "hari ini / minggu ini" mudah).
  *
  * Reminder:
- * - waktu disimpan epoch ms UTC + zona waktu user; berulang = aturan (daily | weekdays |
- *   weekly:mon,thu | monthly:15), kemunculan berikutnya dihitung setelah satu terkirim.
+ * - waktu disimpan epoch ms UTC + zona waktu user; berulang = RRULE (RFC 5545, lihat recur.ts),
+ *   kemunculan berikutnya dihitung setelah satu terkirim. Jatuh tempo "disnap" ke kemunculan
+ *   pertama aturan saat dibuat/diubah.
+ * - alert = pengingat sebelum jatuh tempo (-P1D, -PT2H …) yang menempel di reminder yang sama;
+ *   `alerts_sent` = berapa alert kemunculan ini yang sudah lewat/terkirim, `fire_at` = instan
+ *   aksi berikutnya (alert berikutnya atau jatuh tempo). Scheduler cukup melihat `fire_at`.
+ * - COUNT pada RRULE dihitung lewat `fired` (jumlah kemunculan yang sudah terkirim/dilewati).
  * - pengiriman andal: klaim dulu (pending → sending) supaya tidak dobel antar-proses;
  *   gagal kirim → kembali pending dengan backoff; klaim basi (proses mati di tengah kirim) dilepas.
  */
 import type { DB } from "../db.ts";
 import { now, shortId } from "../db.ts";
-import { nextOccurrence, parseRepeat } from "../time.ts";
+import { alertTimes, firstOccurrence, nextOccurrence, normalizeRepeat, parseAlerts, ruleOf } from "../recur.ts";
 
 export type ItemKind = "reminder" | "todo" | "note";
 export type ItemStatus = "pending" | "sending" | "sent" | "done" | "cancelled";
@@ -22,6 +27,10 @@ export interface Item {
   body: string | null;
   due_at: number | null;
   repeat: string | null;
+  alerts: string | null;
+  alerts_sent: number;
+  fire_at: number | null;
+  fired: number;
   tz: string | null;
   status: ItemStatus;
   progress: string | null;
@@ -37,8 +46,97 @@ export interface Item {
 
 const STALE_CLAIM_MS = 120_000;
 
+export interface PreviewEvent { at: number; kind: "alert" | "due" }
+type Sched = Pick<Item, "due_at" | "repeat" | "alerts" | "alerts_sent" | "tz" | "fired">;
+
+/** berapa alert untuk jatuh tempo `due` yang waktunya sudah lewat pada `at` */
+const passedAlerts = (due: number, alerts: string | null, tz: string, at: number) => alertTimes(due, alerts, tz).filter((t) => t <= at).length;
+
+/** instan aksi berikutnya: alert yang belum lewat, atau jatuh tempo itu sendiri */
+export function fireAt(it: Pick<Item, "due_at" | "alerts" | "alerts_sent" | "tz">): number | null {
+  if (it.due_at == null) return null;
+  const times = alertTimes(it.due_at, it.alerts, it.tz ?? "UTC");
+  return it.alerts_sent < times.length ? times[it.alerts_sent] : it.due_at;
+}
+
+/**
+ * Hitung jadwal reminder: normalisasi repeat & alerts, snap jatuh tempo ke aturan, tandai alert yang
+ * sudah lewat. Dipakai addReminder, update, dan dry run (tanpa menyimpan).
+ */
+export function planReminder(r: { dueAt: number; tz: string; repeat?: string | null; alerts?: string | null; snap?: boolean }, at = Date.now()) {
+  const repeat = r.repeat ? normalizeRepeat(r.repeat) : null;
+  const alerts = parseAlerts(r.alerts).canon;
+  let due = r.dueAt;
+  if (repeat && r.snap !== false) {
+    const first = firstOccurrence(repeat, r.tz, r.dueAt);
+    if (first == null) throw new Error(`aturan "${repeat}" tidak menghasilkan kemunculan setelah waktu itu (tanggal mustahil atau UNTIL sudah lewat)`);
+    due = first;
+  }
+  const alerts_sent = passedAlerts(due, alerts, r.tz, at);
+  return { due_at: due, repeat, alerts, alerts_sent, fire_at: fireAt({ due_at: due, alerts, alerts_sent, tz: r.tz }) };
+}
+
+/** kemunculan setelah `it.due_at` dengan memperhitungkan COUNT (null = aturan habis) */
+function following(it: Sched, after: number): number | null {
+  if (!it.repeat || it.due_at == null) return null;
+  const rule = ruleOf(it.repeat);
+  if (rule.count && it.fired + 1 >= rule.count) return null;
+  return nextOccurrence(rule, it.tz ?? "UTC", it.due_at, Math.max(after, it.due_at));
+}
+
+/** N kejadian berikutnya (alert & jatuh tempo) dari keadaan sekarang — untuk konfirmasi ke user */
+export function previewEvents(it: Sched, n = 6): PreviewEvent[] {
+  const out: PreviewEvent[] = [];
+  const tz = it.tz ?? "UTC";
+  let cur: Sched = { ...it };
+  for (let guard = 0; cur.due_at != null && out.length < n && guard < 50; guard++) {
+    for (const t of alertTimes(cur.due_at, cur.alerts, tz).slice(cur.alerts_sent)) out.push({ at: t, kind: "alert" });
+    out.push({ at: cur.due_at, kind: "due" });
+    const next = following(cur, cur.due_at);
+    cur = { ...cur, due_at: next, alerts_sent: 0, fired: cur.fired + 1 };
+  }
+  return out.slice(0, n);
+}
+
+/** catatan kejadian di luar chat (reminder terkirim, tombol, kabar delegasi, dashboard) untuk giliran berikutnya */
+const NOTES_SQL = `CREATE TABLE IF NOT EXISTS chat_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  consumed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS chat_notes_open ON chat_notes(chat_id, consumed_at);`;
+const NOTE_TTL_MS = 24 * 3600e3;
+const NOTE_MAX = 12;
+
 export class Items {
-  constructor(private db: DB) {}
+  constructor(private db: DB) {
+    db.exec(NOTES_SQL);
+  }
+
+  // ---------- catatan kejadian di luar chat ----------
+
+  /**
+   * Model hanya melihat isi percakapan. Kejadian yang terjadi di luar giliran chat (reminder terkirim,
+   * tombol ditekan, kabar delegasi, ubahan dari dashboard) dicatat di sini lalu disisipkan ke pesan user
+   * berikutnya. Tanpa ini model mengira reminder yang sudah terkirim masih "perlu dicek".
+   */
+  note(chatId: string | null | undefined, text: string, at = Date.now()) {
+    if (!chatId || !text.trim()) return;
+    this.db.query("INSERT INTO chat_notes (chat_id, at, text) VALUES (?,?,?)").run(chatId, at, text.trim().slice(0, 300));
+  }
+
+  /** ambil & tandai catatan yang belum dibaca untuk chat ini (maks 24 jam terakhir, maks 12 terbaru) */
+  drainNotes(chatId: string, at = Date.now()): { at: number; text: string }[] {
+    const rows = this.db
+      .query("SELECT id, at, text FROM chat_notes WHERE chat_id=? AND consumed_at IS NULL ORDER BY at, id")
+      .all(chatId) as { id: number; at: number; text: string }[];
+    if (!rows.length) return [];
+    this.db.query("UPDATE chat_notes SET consumed_at=? WHERE chat_id=? AND consumed_at IS NULL").run(at, chatId);
+    this.db.query("DELETE FROM chat_notes WHERE consumed_at IS NOT NULL AND consumed_at < ?").run(at - 7 * 24 * 3600e3);
+    return rows.filter((r) => r.at >= at - NOTE_TTL_MS).slice(-NOTE_MAX);
+  }
 
   get(id: string) {
     return this.db.query("SELECT * FROM items WHERE id=?").get(id) as Item | null;
@@ -49,12 +147,12 @@ export class Items {
     return it;
   }
 
-  addReminder(r: { title: string; dueAt: number; tz: string; repeat?: string | null; chatId?: string | null; body?: string }) {
-    if (r.repeat) parseRepeat(r.repeat);
+  addReminder(r: { title: string; dueAt: number; tz: string; repeat?: string | null; alerts?: string | null; chatId?: string | null; body?: string }, at = Date.now()) {
+    const p = planReminder(r, at);
     const id = shortId("r");
     this.db
-      .query("INSERT INTO items (id,kind,title,body,due_at,repeat,tz,status,chat_id,created_at,updated_at) VALUES (?,'reminder',?,?,?,?,?,'pending',?,?,?)")
-      .run(id, r.title, r.body ?? null, r.dueAt, r.repeat || null, r.tz, r.chatId ?? null, now(), now());
+      .query("INSERT INTO items (id,kind,title,body,due_at,repeat,alerts,alerts_sent,fire_at,tz,status,chat_id,created_at,updated_at) VALUES (?,'reminder',?,?,?,?,?,?,?,?,'pending',?,?,?)")
+      .run(id, r.title, r.body ?? null, p.due_at, p.repeat, p.alerts, p.alerts_sent, p.fire_at, r.tz, r.chatId ?? null, now(), now());
     return this.get(id)!;
   }
 
@@ -74,21 +172,63 @@ export class Items {
     return this.get(id)!;
   }
 
-  update(id: string, f: { status?: ItemStatus; progress?: string; title?: string; due_at?: number }) {
+  update(id: string, f: { status?: ItemStatus; progress?: string; title?: string; due_at?: number; body?: string; repeat?: string | null; alerts?: string | null; tags?: string }, at = Date.now()) {
     const it = this.must(id);
+    // jadwal reminder dihitung (dan divalidasi) dulu supaya input salah tidak menyimpan setengah
+    let plan: ReturnType<typeof planReminder> | null = null;
+    const touchesSchedule = f.due_at !== undefined || f.repeat !== undefined || f.alerts !== undefined || f.status === "pending";
+    // batal/selesai/ubah judul tidak menghitung ulang jadwal (reminder lama yang aneh tetap bisa dibatalkan)
+    if (it.kind === "reminder" && it.due_at != null && touchesSchedule) {
+      const timing = f.due_at !== undefined || f.repeat !== undefined;
+      plan = planReminder(
+        {
+          dueAt: f.due_at ?? it.due_at,
+          tz: it.tz ?? "UTC",
+          repeat: f.repeat !== undefined ? f.repeat : it.repeat,
+          alerts: f.alerts !== undefined ? f.alerts : it.alerts,
+          snap: timing, // ubah judul saja tidak menggeser jadwal
+        },
+        at,
+      );
+    }
     this.db
-      .query("UPDATE items SET status=COALESCE(?,status), progress=COALESCE(?,progress), title=COALESCE(?,title), due_at=COALESCE(?,due_at), retry_at=0, attempts=0, updated_at=? WHERE id=?")
-      .run(f.status ?? null, f.progress ?? null, f.title ?? null, f.due_at ?? null, now(), it.id);
+      .query("UPDATE items SET status=COALESCE(?,status), progress=COALESCE(?,progress), title=COALESCE(?,title), due_at=COALESCE(?,due_at), body=COALESCE(?,body), tags=COALESCE(?,tags), retry_at=0, attempts=0, updated_at=? WHERE id=?")
+      .run(f.status ?? null, f.progress ?? null, f.title ?? null, f.due_at ?? null, f.body ?? null, f.tags ?? null, now(), it.id);
+    // repeat boleh dikosongkan (null = sekali jalan), jadi tidak lewat COALESCE
+    if (plan) {
+      // alert yang sudah terkirim untuk kemunculan ini tidak diulang; yang belum lewat dijadwalkan
+      const keepSent = f.due_at === undefined && f.repeat === undefined && f.alerts === undefined;
+      const sent = keepSent ? Math.max(plan.alerts_sent, it.alerts_sent) : plan.alerts_sent;
+      this.db
+        .query("UPDATE items SET due_at=?, repeat=?, alerts=?, alerts_sent=?, fire_at=? WHERE id=?")
+        .run(plan.due_at, plan.repeat, plan.alerts, sent, fireAt({ due_at: plan.due_at, alerts: plan.alerts, alerts_sent: sent, tz: it.tz }), it.id);
+    }
     return this.get(id)!;
   }
 
   /** tunda reminder: jatuh tempo lagi `minutes` menit dari sekarang (juga untuk yang sudah terkirim) */
-  snooze(id: string, minutes: number, at = Date.now()) {
+  snooze(id: string, minutes: number, at = Date.now(), opts: { copy?: boolean } = {}) {
     const it = this.must(id, "reminder");
     if (it.status === "cancelled" || it.status === "done") throw new Error(`reminder ${id} sudah ${it.status}`);
-    // reminder berulang: snooze membuat salinan sekali-jalan, aturan aslinya tetap
-    if (it.repeat) return this.addReminder({ title: it.title, body: it.body ?? undefined, dueAt: at + minutes * 60_000, tz: it.tz ?? "UTC", chatId: it.chat_id });
-    this.db.query("UPDATE items SET status='pending', due_at=?, retry_at=0, attempts=0, updated_at=? WHERE id=?").run(at + minutes * 60_000, now(), id);
+    // berulang / dari alert: snooze membuat salinan sekali-jalan, jadwal aslinya tetap
+    if (it.repeat || opts.copy) return this.addReminder({ title: it.title, body: it.body ?? undefined, dueAt: at + minutes * 60_000, tz: it.tz ?? "UTC", chatId: it.chat_id }, at);
+    const due = at + minutes * 60_000;
+    const sent = passedAlerts(due, it.alerts, it.tz ?? "UTC", at);
+    this.db
+      .query("UPDATE items SET status='pending', due_at=?, alerts_sent=?, fire_at=?, retry_at=0, attempts=0, updated_at=? WHERE id=?")
+      .run(due, sent, fireAt({ due_at: due, alerts: it.alerts, alerts_sent: sent, tz: it.tz }), now(), id);
+    return this.get(id)!;
+  }
+
+  /**
+   * Lewati kemunculan `dueAt` (mis. tombol "udah beres" di alert): berulang → maju ke kemunculan
+   * berikutnya, sekali-jalan → done. Null kalau kemunculan itu sudah tidak aktif (tombol basi).
+   */
+  skip(id: string, dueAt: number, at = Date.now()): Item | null {
+    const it = this.must(id, "reminder");
+    if (it.due_at !== dueAt || (it.status !== "pending" && it.status !== "sending")) return null;
+    if (!it.repeat) return this.update(id, { status: "done" }, at);
+    this.advance(it, at);
     return this.get(id)!;
   }
 
@@ -120,7 +260,7 @@ export class Items {
   }
 
   due(at = Date.now()): Item[] {
-    return this.db.query("SELECT * FROM items WHERE kind='reminder' AND status='pending' AND due_at <= ? AND retry_at <= ? ORDER BY due_at").all(at, at) as Item[];
+    return this.db.query("SELECT * FROM items WHERE kind='reminder' AND status='pending' AND fire_at <= ? AND retry_at <= ? ORDER BY fire_at").all(at, at) as Item[];
   }
 
   /** klaim atomik: true hanya untuk satu proses */
@@ -128,14 +268,47 @@ export class Items {
     return this.db.query("UPDATE items SET status='sending', claimed_at=? WHERE id=? AND status='pending'").run(at, id).changes === 1;
   }
 
-  /** terkirim: sekali-jalan → sent; berulang → jadwal berikutnya */
-  markSent(it: Item, at = Date.now()) {
-    if (it.repeat) {
-      const next = nextOccurrence(it.repeat, it.tz ?? "UTC", it.due_at!, Math.max(at, it.due_at!));
-      this.db.query("UPDATE items SET status='pending', due_at=?, sent_at=?, attempts=0, retry_at=0, updated_at=? WHERE id=?").run(next, now(), now(), it.id);
-      return next;
+  /**
+   * Yang harus dikirim untuk item jatuh tempo: alert (indeks alert terakhir yang sudah lewat — alert
+   * lebih awal yang terlewat saat mesin mati tidak dikirim satu-satu) atau reminder utama. Kalau jatuh
+   * tempo sendiri sudah lewat, alert dilewati.
+   */
+  pendingAction(it: Item, at = Date.now()): { kind: "alert"; index: number; time: number } | { kind: "due" } {
+    const times = alertTimes(it.due_at!, it.alerts, it.tz ?? "UTC");
+    if (it.alerts_sent < times.length && it.due_at! > at) {
+      let i = it.alerts_sent;
+      while (i + 1 < times.length && times[i + 1] <= at) i++;
+      if (times[i] <= at) return { kind: "alert", index: i, time: times[i] };
     }
-    this.db.query("UPDATE items SET status='sent', sent_at=?, updated_at=? WHERE id=?").run(now(), now(), it.id);
+    return { kind: "due" };
+  }
+
+  /** alert ke-`index` terkirim → pending lagi menunggu alert berikutnya / jatuh tempo */
+  markAlertSent(it: Item, index: number) {
+    const sent = index + 1;
+    this.db
+      .query("UPDATE items SET status='pending', alerts_sent=?, fire_at=?, attempts=0, retry_at=0, updated_at=? WHERE id=?")
+      .run(sent, fireAt({ ...it, alerts_sent: sent }), now(), it.id);
+  }
+
+  /** maju ke kemunculan berikutnya (atau selesai kalau aturan habis); mengembalikan jatuh tempo baru */
+  private advance(it: Item, at: number, sentAt?: string): number | null {
+    const next = following(it, at);
+    if (next == null) {
+      this.db.query("UPDATE items SET status='sent', fired=fired+1, sent_at=COALESCE(?,sent_at), updated_at=? WHERE id=?").run(sentAt ?? null, now(), it.id);
+      return null;
+    }
+    const sent = passedAlerts(next, it.alerts, it.tz ?? "UTC", at);
+    this.db
+      .query("UPDATE items SET status='pending', due_at=?, alerts_sent=?, fire_at=?, fired=fired+1, sent_at=COALESCE(?,sent_at), attempts=0, retry_at=0, updated_at=? WHERE id=?")
+      .run(next, sent, fireAt({ due_at: next, alerts: it.alerts, alerts_sent: sent, tz: it.tz }), sentAt ?? null, now(), it.id);
+    return next;
+  }
+
+  /** terkirim: sekali-jalan → sent; berulang → jadwal berikutnya (null kalau aturan habis) */
+  markSent(it: Item, at = Date.now()) {
+    if (it.repeat) return this.advance(it, at, now());
+    this.db.query("UPDATE items SET status='sent', fired=fired+1, sent_at=?, updated_at=? WHERE id=?").run(now(), now(), it.id);
     return null;
   }
 

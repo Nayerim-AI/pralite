@@ -4,13 +4,18 @@
  * - Hanya user di `telegram.allowUsers` yang dilayani; chat grup hanya kalau ada di
  *   `telegram.allowChats` (default: chat pribadi saja). Pesan dari luar allowlist di chat pribadi
  *   dibalas dengan ID-nya (untuk setup), di grup diabaikan.
- * - Perintah: /start /help /new /today /todo — selain itu diteruskan ke asisten.
+ * - Perintah: /start /help /new /today /todo /usage — selain itu diteruskan ke asisten.
+ * - Status koneksi ditulis ke kv `channel:telegram` (dibaca dashboard).
  * - Tombol inline: reminder (selesai / tunda) dan konfirmasi delegasi.
+ * - Lampiran: laporan akhir delegasi dikirim sebagai dokumen (sendDocument).
  *
  * Setup: chat @BotFather → /newbot → token → `pralite login telegram --key <token>`
  * (atau env TELEGRAM_BOT_TOKEN), lalu isi telegram.allowUsers di ~/.pralite/config.json.
  */
 import type { Assistant, Button, Notifier } from "../assistant/assistant.ts";
+import { setChannelState } from "../channels.ts";
+import { kvGet, kvSet } from "../db.ts";
+import { usageReport, usageText } from "../usage.ts";
 
 const MAX = 4000;
 
@@ -37,14 +42,23 @@ export class Telegram implements Notifier {
     return j.result;
   }
 
+  private bot?: string;
+
   start() {
     this.a.notifier = this;
+    void this.api("getMe", {})
+      .then((me) => {
+        this.bot = me?.username ? `@${me.username}` : undefined;
+        setChannelState(this.a.h.db, "telegram", { status: "online", bot: this.bot });
+      })
+      .catch(() => {});
     void this.loop();
   }
 
   stop() {
     this.stopped = true;
     this.poll?.abort();
+    setChannelState(this.a.h.db, "telegram", { status: "stopped", bot: this.bot });
   }
 
   private async loop() {
@@ -52,6 +66,7 @@ export class Telegram implements Notifier {
       try {
         this.poll = new AbortController();
         const ups = await this.api("getUpdates", { offset: this.offset, timeout: 30, allowed_updates: ["message", "callback_query"] }, this.poll.signal);
+        setChannelState(this.a.h.db, "telegram", { status: "online", bot: this.bot }, 20_000);
         for (const u of ups ?? []) {
           this.offset = u.update_id + 1;
           void this.handle(u).catch((e) => this.a.h.bus.emit("telegram.error", {}, { error: e?.message ?? String(e) }));
@@ -59,6 +74,7 @@ export class Telegram implements Notifier {
       } catch (e: any) {
         if (this.stopped) return;
         this.a.h.bus.emit("telegram.error", {}, { error: e?.message ?? String(e) });
+        setChannelState(this.a.h.db, "telegram", { status: "error", bot: this.bot, detail: String(e?.message ?? e).slice(0, 200) });
         if (/HTTP 401|HTTP 404/.test(e?.message ?? "")) return; // token salah: berhenti, jangan spam
         await Bun.sleep(5000);
       }
@@ -86,6 +102,18 @@ export class Telegram implements Notifier {
     }
   }
 
+  /** kirim file lokal sebagai dokumen (multipart, maks 50 MB menurut Bot API) */
+  async sendFile(chatId: string, path: string, caption?: string) {
+    const f = Bun.file(path);
+    const form = new FormData();
+    form.append("chat_id", chatId);
+    form.append("document", f, path.split("/").pop() || "laporan.md");
+    if (caption) form.append("caption", caption.slice(0, 1000));
+    const r = await this.fetcher(`https://api.telegram.org/bot${this.token}/sendDocument`, { method: "POST", body: form });
+    const j: any = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(`Telegram sendDocument: HTTP ${r.status} ${j.description ?? ""}`.trim());
+  }
+
   /** satu update (dipisah supaya bisa dites tanpa jaringan polling) */
   async handle(u: any) {
     if (u.callback_query) return this.onCallback(u.callback_query);
@@ -97,6 +125,7 @@ export class Telegram implements Notifier {
       if (m.chat.type === "private") await this.send(chatId, `⛔ Belum diizinkan. Tambahkan ID kamu (${userId}) ke telegram.allowUsers di ~/.pralite/config.json lalu restart asisten.`);
       return;
     }
+    this.remember(chatId, m);
     const text = String(m.text).trim();
     const cmd = /^\/(\w+)(?:@\w+)?\s*(.*)$/s.exec(text);
     if (cmd) {
@@ -104,11 +133,21 @@ export class Telegram implements Notifier {
       if (reply !== undefined) return this.send(chatId, reply);
     }
     void this.api("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
-    const reply = await this.a.chat(chatId, text);
+    const reply = await this.a.chat(chatId, text, "telegram");
     await this.send(chatId, reply);
   }
 
-  private async command(chatId: string, cmd: string, _arg: string): Promise<string | undefined> {
+  /** nama chat untuk dashboard (kv `chat:<id>`), ditulis hanya kalau berubah */
+  private remember(chatId: string, m: any) {
+    try {
+      const f = m.from ?? {};
+      const name = m.chat.type === "private" ? [f.first_name, f.last_name].filter(Boolean).join(" ") : m.chat.title;
+      const v = JSON.stringify({ name: name || null, username: (m.chat.type === "private" ? f.username : m.chat.username) || null, type: m.chat.type });
+      if (kvGet(this.a.h.db, `chat:${chatId}`) !== v) kvSet(this.a.h.db, `chat:${chatId}`, v);
+    } catch {}
+  }
+
+  private async command(chatId: string, cmd: string, arg: string): Promise<string | undefined> {
     const a = this.a;
     switch (cmd) {
       case "start":
@@ -120,6 +159,7 @@ export class Telegram implements Notifier {
           "• tolong benerin bug login di proyek X",
           "",
           "/today — agenda hari ini · /todo — todo someday · /new — mulai obrolan baru",
+          "/usage [hari] — pemakaian token & biaya model (default 1 hari, mis. /usage 7)",
         ].join("\n");
       case "new":
         await a.newSession(chatId);
@@ -129,6 +169,10 @@ export class Telegram implements Notifier {
         const start = lastBoundary(Date.now(), a.tz, 0);
         const list = a.items.reminders({ from: start, to: start + 864e5 });
         return list.length ? `📅 Hari ini:\n${list.map((r) => `• ${fmtLocal(r.due_at!, a.tz, false)} ${r.title}`).join("\n")}` : "📅 Tidak ada reminder hari ini.";
+      }
+      case "usage": {
+        const days = Number(/\d+/.exec(arg)?.[0] ?? 1);
+        return usageText(usageReport(a.h, { days }));
       }
       case "todo": {
         const list = a.items.todos();

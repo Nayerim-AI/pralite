@@ -6,6 +6,92 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Aturan ulang reminder pakai RRULE (RFC 5545)**: `FREQ` (DAILY/WEEKLY/MONTHLY/YEARLY), `INTERVAL`, `BYDAY` termasuk
+  urutan (`-1FR` = Jumat terakhir), `BYMONTHDAY` termasuk negatif (`-1` = hari terakhir bulan), `BYMONTH`, `BYSETPOS`,
+  `COUNT`, `UNTIL`. Ditulis sendiri tanpa dependency. Waktu yang diberikan otomatis digeser ke kemunculan pertama
+  yang cocok dengan aturan, dan aturan yang tidak mungkin terjadi ditolak.
+- **Alert sebelum jatuh tempo** (`alerts`, mis. `-P1D`, `-PT2H`, atau `1d,2h`) menempel di reminder yang sama, jadi tidak
+  perlu reminder terpisah. Hitungan hari pakai kalender lokal sehingga jamnya tetap sama. Alert dikirim dengan tombol
+  "✓ Udah beres" (jatuh tempo kemunculan itu dilewati) dan "Ingetin 1 jam lagi". Kalau mesin sempat mati, alert yang
+  terlewat diringkas jadi satu, dan dilewati kalau jatuh temponya sudah lewat.
+- Tool `reminder_update` untuk asisten (ubah waktu/judul/aturan/alert tanpa membatalkan lalu membuat ulang).
+- Hasil `reminder_add` / `reminder_update` berisi `next` (6 kejadian berikutnya, alert ditandai ⚠️), `repeat_label`,
+  dan `warnings` untuk jebakan umum (mis. `BYMONTHDAY=31` yang dilewati di bulan pendek). `dry_run=true` menghitung
+  jadwal tanpa menyimpan.
+- Dashboard: label aturan yang mudah dibaca, input alert, dan daftar kejadian berikutnya di tiap reminder.
+
+### Diperbaiki
+- **Asisten tidak lagi menanyakan status reminder berulang-ulang.** Kejadian di luar chat (reminder/alert terkirim,
+  tombol Selesai/Tunda/Udah beres, konfirmasi delegasi, kabar delegasi, ubahan item dari dashboard) dicatat lalu
+  disisipkan sekali di awal pesan user berikutnya, jadi model tahu statusnya sudah final.
+- Pemadatan riwayat chat asisten memakai prompt sendiri: status item tidak dibekukan di ringkasan, dan tindak lanjut
+  basi dari ringkasan lama tidak diwariskan. Sebelumnya ringkasan menyalin "statusnya perlu dicek" terus-menerus.
+- Aturan prompt: jangan menawarkan cek status yang tidak diminta, dan "nanti gua kabari" hanya untuk delegasi.
+
+### Perlu diperhatikan saat upgrade
+- Kolom baru di tabel `items` (`alerts`, `alerts_sent`, `fire_at`, `fired`) ditambahkan otomatis. Singkatan lama
+  (`daily`, `weekdays`, `weekly:mon,thu`, `monthly:15`) diubah sekali jadi RRULE. Singkatan itu masih diterima sebagai
+  input.
+- Kalau `profile.json` asisten menimpa daftar `tools`, tambahkan `reminder_update` secara manual.
+
+## [0.5.0] — 2026-12-08
+
+Kabar hasil delegasi di Telegram jadi rapi dan informatif: dirangkum asisten dari laporan akhir, laporan lengkap
+dilampirkan.
+
+### Diubah
+- **Kabar delegasi di Telegram dirangkum asisten**: saat delegasi selesai / gagal / perlu keputusan / budget habis,
+  asisten membaca laporan akhir (`hasil/<goal>.md`) dan mengirim rangkuman yang rapi untuk HP (temuan utama, yang perlu
+  dicek, langkah lanjut), bukan lagi catatan internal pemeriksa. Laporan lengkap dilampirkan sebagai file. Kalau model
+  gagal / kuota habis, tetap dikabari dengan versi mentah. Pemakaian tercatat dengan purpose `delegation_report`. (#20)
+- `delegation_status` punya opsi `report=true` supaya asisten bisa menjawab pertanyaan lanjutan dari isi laporan. (#20)
+
+## [0.4.0] — 2026-12-08
+
+Dashboard jadi pusat pantauan: semua chat asisten (Telegram, terminal, dashboard) bisa dibaca, dicari, dan dibalas
+dari dashboard; reminder/todo/catatan bisa dikelola; ada beranda ringkasan dan halaman sistem.
+
+### Ditambahkan
+- **Navigasi halaman** (`#/beranda`, `#/chat`, `#/asisten`, `#/goal`, `#/pemakaian`, `#/sistem`) menggantikan dialog
+  pemakaian/koneksi. Pintasan `b` `c` `a` `o` `u` `s`. (#18)
+- **Beranda**: status proses & channel, biaya/token hari ini, chat terbaru, agenda, goal yang butuh perhatian, error 24 jam,
+  dan timeline aktivitas gabungan semua proses. (#18)
+- **Chat**: daftar sesi per hari dengan pratinjau, transkrip bubble (panggilan tool bisa dibuka, ringkasan otomatis,
+  ringkasan sesi), pencarian isi chat (FTS5), filter channel, update live (polling ringan), titik notifikasi pesan baru. (#18)
+- **Kirim dari dashboard** lewat tabel `outbox` yang diproses `pralite assistant`: *tanya asisten* (jadi pesan kamu di
+  sesi itu, balasan juga dikirim ke Telegram), *kirim sebagai bot* (teks apa adanya ke Telegram), atau ngobrol langsung
+  dengan asisten dari dashboard (chat `web`, tidak dikirim ke Telegram). (#18)
+- **Asisten**: tambah/ubah/tunda/selesai/batal reminder (termasuk aturan ulang), todo (+ progres), catatan; daftar
+  delegasi dengan status goal terkini; memori USER & PROFILE asisten. (#18)
+- **Sistem**: koneksi, info proses, sumber data, log event lintas proses (filter error/sumber/teks), config aktif
+  (rahasia disamarkan). (#18)
+- Bot Telegram menyimpan nama chat (kv `chat:<id>`) supaya dashboard menampilkan nama, bukan ID. (#18)
+
+### Perlu diperhatikan saat upgrade
+- Restart **kedua** proses (`pralite serve` dan `pralite assistant`): tabel `outbox` dibuat otomatis, dan pesan dari
+  dashboard hanya diproses oleh asisten versi baru. (#18)
+
+## [0.3.0] — 2026-12-08
+
+Pemakaian model kini tercatat per panggilan dan bisa dilihat dari Telegram, CLI, dan dashboard; biaya Claude Code
+tidak lagi $0 dan cache-nya benar-benar kena antar-request.
+
+### Ditambahkan
+- **Tracking pemakaian per panggilan** (`llm_calls`): waktu, tujuan (utama/kompaksi/ringkasan sesi), model asli, token,
+  biaya, latensi; laporan lintas workspace + asisten lewat `pralite usage --days/--source/--runs`, `/usage [hari]` di
+  Telegram, dan dialog **pemakaian** di dashboard (grafik harian per model, hemat dari cache, riwayat run + transkrip). (#16)
+- **Dialog koneksi** di dashboard: status Telegram/Discord/terminal, heartbeat asisten, sesi chat + transkrip, delegasi. (#16)
+
+### Diperbaiki
+- Biaya Claude Code tidak lagi $0: alias `sonnet`/`opus`/`haiku` dipetakan ke tabel harga, model asli dibaca dari CLI;
+  biaya langganan dicatat sebagai setara harga API, dipisah dari biaya ditagih. (#16)
+- Cache Claude Code kena antar-request (system stabil + daftar tool lewat `--system-prompt-file`). (#16)
+- Ringkasan sesi asisten ikut tercatat di pemakaian. (#16)
+
+### Perlu diperhatikan saat upgrade
+- Migrasi otomatis saat start: tabel `llm_calls` (diisi sekali dari `runs` lama) dan kolom `chat_sessions.channel`. (#16)
+
 ## [0.2.0] — 2026-12-08
 
 Rilis besar pertama setelah MVP: provider Claude, Discord & Telegram, dashboard ADE "Notebook" dengan tab Hasil,
@@ -67,6 +153,9 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.2.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Nayerim-AI/pralite/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/Nayerim-AI/pralite/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/Nayerim-AI/pralite/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Nayerim-AI/pralite/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Nayerim-AI/pralite/releases/tag/v0.1.0

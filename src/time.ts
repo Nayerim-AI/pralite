@@ -95,45 +95,6 @@ export function isoLocal(ms: number, tz: string) {
   return `${p.y}-${pad(p.mo)}-${pad(p.d)}T${pad(p.h)}:${pad(p.mi)}:${pad(p.s)}${sign}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`;
 }
 
-const DAYS: Record<string, number> = { min: 0, sun: 0, sen: 1, mon: 1, sel: 2, tue: 2, rab: 3, wed: 3, kam: 4, thu: 4, jum: 5, fri: 5, sab: 6, sat: 6 };
-
-/** validasi aturan ulang: daily | weekdays | weekly:mon,thu | monthly:15 */
-export function parseRepeat(r: string): { kind: "daily" | "weekdays" | "weekly" | "monthly"; days?: number[]; dom?: number } {
-  const s = r.trim().toLowerCase();
-  if (s === "daily" || s === "harian") return { kind: "daily" };
-  if (s === "weekdays" || s === "hari kerja") return { kind: "weekdays" };
-  let m = /^weekly:([a-z,\s]+)$/.exec(s);
-  if (m) {
-    const days = m[1].split(",").map((x) => DAYS[x.trim().slice(0, 3)]);
-    if (!days.length || days.some((d) => d === undefined)) throw new Error(`hari tidak dikenal di "${r}" (pakai mon,tue,wed,thu,fri,sat,sun)`);
-    return { kind: "weekly", days };
-  }
-  m = /^monthly:(\d{1,2})$/.exec(s);
-  if (m && +m[1] >= 1 && +m[1] <= 31) return { kind: "monthly", dom: +m[1] };
-  throw new Error(`aturan ulang tidak dikenal: "${r}" (daily | weekdays | weekly:mon,thu | monthly:15)`);
-}
-
-/** kemunculan berikutnya SETELAH `after` dengan jam lokal yang sama seperti `anchor` */
-export function nextOccurrence(repeat: string, tz: string, anchor: number, after = anchor): number {
-  const rule = parseRepeat(repeat);
-  const a = zonedParts(anchor, tz);
-  const start = zonedParts(after, tz);
-  for (let i = 0; i <= 400; i++) {
-    // hari kalender lokal ke-i setelah `after` (pakai UTC sebagai kalender murni)
-    const day = new Date(Date.UTC(start.y, start.mo - 1, start.d + i));
-    const y = day.getUTCFullYear(), mo = day.getUTCMonth() + 1, d = day.getUTCDate(), wd = day.getUTCDay();
-    const ok =
-      rule.kind === "daily" ? true
-      : rule.kind === "weekdays" ? wd >= 1 && wd <= 5
-      : rule.kind === "weekly" ? rule.days!.includes(wd)
-      : d === rule.dom;
-    if (!ok) continue;
-    const t = zonedToUtc(y, mo, d, a.h, a.mi, a.s, tz);
-    if (t > after) return t;
-  }
-  throw new Error(`tidak ada kemunculan berikutnya untuk "${repeat}"`);
-}
-
 /** instan terakhir ≤ ms ketika jam lokal = `hour`:00 (batas "hari" untuk reset harian) */
 export function lastBoundary(ms: number, tz: string, hour: number): number {
   const p = zonedParts(ms, tz);

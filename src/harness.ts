@@ -13,6 +13,7 @@ import { listProfiles } from "./profiles.ts";
 import { buildProvider, parsePick, pickToString, type FailoverProvider, type ModelPick, type Provider } from "./providers/index.ts";
 import { Scheduler } from "./scheduler.ts";
 import { loadCatalog, lookSignature, resolveLook, type LookDirs, type LookSettings } from "./themes.ts";
+import { closeUsageSources } from "./usage.ts";
 import { Watcher } from "./watcher.ts";
 import { VERSION } from "./version.ts";
 
@@ -174,16 +175,17 @@ export class Harness {
     this.watcher.stop();
     this.scheduler.stop();
     for (const c of this.aborts.values()) c.abort("shutdown");
+    closeUsageSources(this);
   }
 
-  /** ringkasan pemakaian sejak `since` (epoch ms): token, cache hit rate, biaya, per model & per jenis tool */
+  /** ringkasan pemakaian DB ini sejak `since` (epoch ms): token, cache hit rate, biaya, per model & per jenis tool */
   usageSince(since: number) {
     const iso = new Date(since).toISOString();
     const t = this.db
-      .query("SELECT COALESCE(SUM(tokens_in),0) tin, COALESCE(SUM(tokens_out),0) tout, COALESCE(SUM(tokens_cache_read),0) tcr, COALESCE(SUM(tokens_cache_write),0) tcw, COALESCE(SUM(cost_usd),0) cost, COUNT(*) runs FROM runs WHERE started_at >= ?")
+      .query("SELECT COALESCE(SUM(tokens_in),0) tin, COALESCE(SUM(tokens_out),0) tout, COALESCE(SUM(tokens_cache_read),0) tcr, COALESCE(SUM(tokens_cache_write),0) tcw, COALESCE(SUM(cost_usd),0) cost, COUNT(DISTINCT run_id) runs, COUNT(*) calls FROM llm_calls WHERE ts >= ?")
       .get(iso) as any;
     const byModel = this.db
-      .query("SELECT provider, model, SUM(tokens_in) tin, SUM(tokens_out) tout, SUM(tokens_cache_read) tcr, SUM(tokens_cache_write) tcw, SUM(cost_usd) cost FROM runs WHERE started_at >= ? AND model IS NOT NULL GROUP BY provider, model ORDER BY cost DESC, tin DESC")
+      .query("SELECT provider, model, COUNT(*) calls, SUM(tokens_in) tin, SUM(tokens_out) tout, SUM(tokens_cache_read) tcr, SUM(tokens_cache_write) tcw, SUM(cost_usd) cost FROM llm_calls WHERE ts >= ? AND model IS NOT NULL GROUP BY provider, model ORDER BY cost DESC, tin DESC")
       .all(iso) as any[];
     // token terbesar per jenis tool (perkiraan dari panjang output tool)
     const byTool = this.db

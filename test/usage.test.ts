@@ -1,0 +1,253 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { account } from "../src/agent/loop.ts";
+import { channelsReport, getChannelState, sessionTranscript, setChannelState } from "../src/channels.ts";
+import { loadConfig } from "../src/config.ts";
+import { openDb } from "../src/db.ts";
+import { Harness } from "../src/harness.ts";
+import { cacheSavingsUsd, canonicalModel, priceFor } from "../src/pricing.ts";
+import { parseCliUsage, splitForCli } from "../src/providers/claude-code.ts";
+import type { ChatRequest, ChatResponse, Provider } from "../src/providers/types.ts";
+import { usageReport, usageRuns, usageText } from "../src/usage.ts";
+
+const cleanup: (() => void)[] = [];
+afterEach(() => { for (const f of cleanup.splice(0).reverse()) try { f(); } catch {} });
+const tmp = () => {
+  const d = mkdtempSync(join(tmpdir(), "pralite-usage-"));
+  cleanup.push(() => rmSync(d, { recursive: true, force: true }));
+  return d;
+};
+
+class Fixed implements Provider {
+  name = "mock";
+  model = "mock-1";
+  constructor(private reply: (req: ChatRequest) => Partial<ChatResponse> = () => ({ text: "ok" })) {}
+  available() { return true; }
+  async chat(req: ChatRequest): Promise<ChatResponse> {
+    return { text: "ok", toolCalls: [], usage: { input: 10, output: 5, cacheRead: 100, cacheWrite: 20 }, ...this.reply(req) };
+  }
+}
+
+function harness(home: string, ws = tmp(), over: any = {}) {
+  const cfg = loadConfig(ws, { homeDir: home, authFile: join(home, "auth.json"), provider: { order: ["mock"] } as any, ...over });
+  const h = new Harness(cfg, { providers: { mock: new Fixed() } });
+  cleanup.push(() => { h.stop(); h.db.close(); });
+  return h;
+}
+
+describe("harga & alias", () => {
+  test("alias Claude Code dipetakan ke tabel harga; hemat cache dihitung", () => {
+    expect(canonicalModel("sonnet")).toBe("claude-sonnet-5-5");
+    expect(canonicalModel("opus[1m]")).toBe("claude-opus-5-5");
+    expect(canonicalModel("gpt-6")).toBe("gpt-6");
+    const cfg = loadConfig(tmp(), { homeDir: tmp() });
+    expect(priceFor(cfg, "claude-code", "haiku")).toEqual(cfg.pricing["claude-haiku-5-5"]);
+    const p = cfg.pricing["claude-sonnet-5-5"]; // in 2, cacheRead 0.1, cacheWrite 2.5
+    expect(cacheSavingsUsd(p, { cacheRead: 1e6 })).toBeCloseTo(1.9);
+    expect(cacheSavingsUsd(p, { cacheWrite: 1e6 })).toBeCloseTo(-0.5);
+  });
+});
+
+describe("provider claude-code", () => {
+  test("system stabil + tool ke file prompt, bagian berubah ke input", () => {
+    const tools = [{ name: "x", description: "d", parameters: {} }];
+    const { stable, volatile } = splitForCli({ system: "STABIL## BEAD 1", systemStableChars: 6, tools });
+    expect(stable).toContain("STABIL");
+    expect(stable).toContain('"name":"x"');
+    expect(stable).not.toContain("BEAD");
+    expect(volatile).toBe("## BEAD 1");
+    expect(splitForCli({ system: "semua", tools: [] }).volatile).toBe("");
+  });
+
+  test("usage dari modelUsage: nama model asli, semua panggilan internal, biaya CLI", () => {
+    const r = parseCliUsage({
+      usage: { input_tokens: 2, output_tokens: 6, cache_read_input_tokens: 0, cache_creation_input_tokens: 100 },
+      modelUsage: {
+        "claude-sonnet-5-5": { inputTokens: 50, outputTokens: 80, cacheReadInputTokens: 9000, cacheCreationInputTokens: 700, canonicalModel: "claude-sonnet-5-5" },
+        "claude-haiku-5-5": { inputTokens: 1100, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+      },
+      total_cost_usd: 0.0123,
+    }, "sonnet");
+    expect(r.model).toBe("claude-sonnet-5-5");
+    expect(r.usage).toEqual({ input: 1150, output: 100, cacheRead: 9000, cacheWrite: 700 });
+    expect(r.costUsd).toBe(0.0123);
+    // CLI lama tanpa modelUsage
+    expect(parseCliUsage({ usage: { input_tokens: 3, output_tokens: 4 } }, "haiku")).toMatchObject({ model: undefined, usage: { input: 3, output: 4 } });
+  });
+});
+
+describe("laporan pemakaian", () => {
+  test("llm_calls per panggilan, alias & biaya dari provider, lintas sumber (workspace + asisten + terdaftar)", () => {
+    const home = tmp();
+    const h = harness(home);
+    // asisten & workspace lain di DB terpisah
+    const asstWs = join(home, "assistant");
+    mkdirSync(asstWs, { recursive: true });
+    const a = harness(home, asstWs);
+    const other = tmp();
+    writeFileSync(join(home, "workspaces.json"), JSON.stringify({ lain: other }));
+    const o = harness(home, other);
+
+    const run = (hh: Harness, kind: string) => {
+      const id = `run_${kind}_${Math.random().toString(36).slice(2, 8)}`;
+      hh.db.query("INSERT INTO runs (id,kind,status,started_at,heartbeat_at) VALUES (?,?,'done',?,0)").run(id, kind, new Date().toISOString());
+      return id;
+    };
+    const r1 = run(h, "work");
+    account(h, r1, undefined, { text: "", toolCalls: [], usage: { input: 1000, output: 500, cacheRead: 9000, cacheWrite: 1000 }, provider: "claude-code", model: "sonnet" }, { latencyMs: 2000 });
+    const r2 = run(a, "chat");
+    a.db.query("INSERT INTO chat_sessions (id,chat_id,run_id,started_at,last_at,channel) VALUES ('ses_1','42',?,?,?,'telegram')").run(r2, Date.now(), Date.now());
+    account(a, r2, undefined, { text: "", toolCalls: [], usage: { input: 10, output: 10 }, provider: "claude-code", model: "claude-haiku-5-5" });
+    account(a, r2, undefined, { text: "", toolCalls: [], usage: { input: 5, output: 5 }, provider: "claude-code", model: "claude-haiku-5-5" }, { purpose: "session_summary" });
+    const r3 = run(o, "plan");
+    // model tanpa harga: biaya dari provider
+    account(o, r3, undefined, { text: "", toolCalls: [], usage: { input: 100, output: 100 }, provider: "opencode-go", model: "kimi-k3", costUsd: 0.5 });
+
+    const rep = usageReport(h, { days: 7 });
+    expect(rep.sources.map((s) => s.id).sort()).toEqual(["assistant", `ws:${h.cfg.workspace.split("/").pop()}`, "ws:lain"].sort());
+    expect(rep.totals.calls).toBe(4);
+    expect(rep.totals.runs).toBe(3);
+    const sonnet = rep.byModel.find((m) => m.model === "claude-sonnet-5-5")!;
+    expect(sonnet.provider).toBe("claude-code");
+    expect(sonnet.subscription).toBe(true);
+    expect(sonnet.cost).toBeCloseTo((1000 * 2 + 500 * 10 + 9000 * 0.1 + 1000 * 2.5) / 1e6);
+    expect(sonnet.savings).toBeGreaterThan(0);
+    expect(rep.byModel.find((m) => m.model === "kimi-k3")!.cost).toBeCloseTo(0.5);
+    expect(rep.totals.costBilled).toBeCloseTo(0.5);
+    expect(rep.byKind.some((k) => k.purpose === "session_summary")).toBe(true);
+    expect(rep.daily.length).toBeGreaterThan(0);
+    expect(rep.dayList).toHaveLength(7);
+    expect(rep.totals.avgLatencyMs).toBe(2000);
+
+    const only = usageReport(h, { days: 1, source: "assistant" });
+    expect(only.totals.calls).toBe(2);
+
+    const runs = usageRuns(h, { days: 7 });
+    expect(runs).toHaveLength(3);
+    expect(runs.find((x) => x.source === "assistant")!.channel).toBe("telegram");
+    expect(usageText(rep)).toContain("claude-code/claude-sonnet-5-5");
+    expect(usageText(usageReport(h, { days: 1, source: "ws:lain" }))).toContain("opencode-go/kimi-k3");
+  });
+
+  test("riwayat lama (runs tanpa llm_calls) dipindah sekali; biaya alias dihitung ulang", () => {
+    const dir = tmp();
+    const db = openDb(dir);
+    db.exec("DELETE FROM kv; DELETE FROM llm_calls;");
+    db.query("INSERT INTO runs (id,kind,status,provider,model,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,started_at,heartbeat_at) VALUES ('run_old','chat','done','claude-code','sonnet',4,156,664,8640,?,0)").run(new Date().toISOString());
+    db.close();
+    const h = harness(tmp(), dir.replace(/\/\.pralite$/, ""), { dataDir: dir });
+    const rows = h.db.query("SELECT * FROM llm_calls").all() as any[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0].purpose).toBe("legacy");
+    const rep = usageReport(h, { days: 1 });
+    expect(rep.byModel[0].model).toBe("claude-sonnet-5-5");
+    expect(rep.byModel[0].cost).toBeGreaterThan(0);
+    // tidak dobel saat dibuka lagi
+    const again = openDb(dir);
+    expect((again.query("SELECT COUNT(*) n FROM llm_calls").get() as any).n).toBe(1);
+    again.close();
+  });
+});
+
+describe("koneksi", () => {
+  test("status channel dari proses asisten, sesi telegram & transkrip", async () => {
+    const home = tmp();
+    const h = harness(home);
+    const { Assistant } = await import("../src/assistant/assistant.ts");
+    const a = Assistant.load(
+      { homeDir: home, provider: { order: ["mock"] } as any, telegram: { allowUsers: ["42"], allowChats: [] }, assistant: { hostWorkers: false } as any },
+      { providers: { mock: new Fixed(() => ({ text: "halo!" })) } as any },
+    );
+    cleanup.push(() => a.close());
+    writeFileSync(join(home, "auth.json"), JSON.stringify({ telegram: { token: "T" } }));
+    expect(await a.chat("42", "hai", "telegram")).toBe("halo!");
+    await a.tick();
+
+    let rep = channelsReport(h);
+    expect(rep.assistant.alive).toBe(true);
+    const tg = rep.channels.find((c) => c.id === "telegram")!;
+    expect(tg.configured).toBe(true);
+    expect(tg.status).toBe("offline"); // proses jalan tapi bot belum polling
+    setChannelState(a.h.db, "telegram", { status: "online", bot: "@bot_test" });
+    rep = channelsReport(h);
+    expect(rep.channels.find((c) => c.id === "telegram")).toMatchObject({ status: "online", bot: "@bot_test", sessions: 1 });
+    expect(rep.channels.find((c) => c.id === "discord")!.status).toBe("not_configured");
+    expect(rep.sessions[0]).toMatchObject({ channel: "telegram", chat_id: "42", open: true, messages: 2 });
+    expect(rep.sessions[0].tokens).toBeGreaterThan(0);
+
+    setChannelState(a.h.db, "telegram", { status: "error", detail: "HTTP 401" });
+    expect(getChannelState(a.h.db, "telegram")).toMatchObject({ status: "error", detail: "HTTP 401", bot: "@bot_test" });
+    setChannelState(a.h.db, "telegram", { status: "online" });
+    expect(getChannelState(a.h.db, "telegram")!.detail).toBeUndefined();
+    // throttle per DB: tulisan di DB lain tidak menahan DB ini
+    const other = openDb(tmp());
+    cleanup.push(() => other.close());
+    setChannelState(other, "x", { status: "online" }, 60_000);
+    setChannelState(a.h.db, "x", { status: "online" }, 60_000);
+    expect(getChannelState(a.h.db, "x")).toBeTruthy();
+
+    const t = sessionTranscript(h, rep.sessions[0].id);
+    expect(t.messages.map((m: any) => m.body.role)).toEqual(["user", "assistant"]);
+    expect(t.calls).toHaveLength(1);
+    expect((t.session as any).system).toBeUndefined();
+  });
+
+  test("telegram /usage membalas ringkasan tanpa memanggil LLM", async () => {
+    const home = tmp();
+    const { Assistant } = await import("../src/assistant/assistant.ts");
+    const p = new Fixed();
+    let calls = 0;
+    const orig = p.chat.bind(p);
+    p.chat = async (r) => { calls++; return orig(r); };
+    const a = Assistant.load({ homeDir: home, provider: { order: ["mock"] } as any, telegram: { allowUsers: ["42"], allowChats: [] }, assistant: { hostWorkers: false } as any }, { providers: { mock: p } as any });
+    cleanup.push(() => a.close());
+    await a.chat("42", "hai");
+    const before = calls;
+    const { Telegram } = await import("../src/integrations/telegram.ts");
+    const sent: any[] = [];
+    const tg = new Telegram(a, "TOKEN", (async (url: string, init: any) => {
+      sent.push({ method: url.split("/").pop(), body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ ok: true, result: true }));
+    }) as any);
+    await tg.handle({ update_id: 1, message: { text: "/usage 7", from: { id: 42 }, chat: { id: 42, type: "private" } } });
+    expect(calls).toBe(before);
+    const text = sent.find((s) => s.method === "sendMessage")!.body.text;
+    expect(text).toContain("Pemakaian 7 hari");
+    expect(text).toContain("mock/mock-1");
+  });
+});
+
+describe("gateway", () => {
+  test("endpoint pemakaian & koneksi", async () => {
+    const home = tmp();
+    const h = harness(home);
+    const id = "run_gw";
+    h.db.query("INSERT INTO runs (id,kind,status,started_at,heartbeat_at) VALUES (?,'work','done',?,0)").run(id, new Date().toISOString());
+    account(h, id, undefined, { text: "", toolCalls: [], usage: { input: 1, output: 1 }, provider: "mock", model: "mock-1" });
+    const { serve } = await import("../src/gateway.ts");
+    const s = serve(h, 0, "127.0.0.1");
+    cleanup.push(() => s.stop(true));
+    const base = `http://127.0.0.1:${s.port}`;
+    const rep = await (await fetch(`${base}/api/usage/report?days=1`)).json();
+    expect(rep.totals.calls).toBe(1);
+    const runs = await (await fetch(`${base}/api/usage/runs?days=1`)).json();
+    expect(runs[0].id).toBe(id);
+    const det = await (await fetch(`${base}/api/usage/runs/${encodeURIComponent(runs[0].source)}/${id}`)).json();
+    expect(det.calls).toHaveLength(1);
+    const ch = await (await fetch(`${base}/api/channels`)).json();
+    expect(ch.channels.map((c: any) => c.id)).toEqual(["dashboard", "telegram", "discord", "cli"]);
+    expect((await fetch(`${base}/api/usage/report?source=nope`)).status).toBe(400);
+    // pantauan
+    const ov = await (await fetch(`${base}/api/overview`)).json();
+    expect(ov.goals.total).toBe(0);
+    expect((await (await fetch(`${base}/api/chat/sessions`)).json()).sessions).toEqual([]);
+    expect((await (await fetch(`${base}/api/system/info`)).json()).version).toBeTruthy();
+    expect((await (await fetch(`${base}/api/system/events?level=error`)).json()).events).toBeArray();
+    // tanpa DB asisten: kirim ditolak dengan pesan jelas
+    const sendRes = await fetch(`${base}/api/chat/send`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: "42", text: "hai" }) });
+    expect(sendRes.status).toBe(400);
+    expect((await sendRes.json()).error).toContain("DB asisten");
+  });
+});

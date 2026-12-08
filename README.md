@@ -3,7 +3,7 @@
 Agent harness ringan (TypeScript + Bun) terinspirasi Hermes Agent & OpenClaw:
 goals, watcher, follow-up, `.beads` bawaan + kanban, memori agen berbatas, dan dashboard monitoring.
 
-Versi sekarang: **0.2.0** — lihat [CHANGELOG.md](CHANGELOG.md). Cek versi terpasang: `bun src/cli.ts version`.
+Versi sekarang: **0.5.0** — lihat [CHANGELOG.md](CHANGELOG.md). Cek versi terpasang: `bun src/cli.ts version`.
 
 ## Mulai
 
@@ -32,7 +32,9 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Profile** | Persona + allowlist tool + model per keperluan + aturan nanya-balik. Bawaan: `coder`, `reviewer` (tanpa shell, tidak mengedit), `researcher` (tanpa shell), `ops`, `asisten` (chat). Timpa/tambah di `~/.pralite/profiles/<nama>/profile.json`. Evaluasi goal dikerjakan `reviewer` (coder → reviewer). |
 | **Memori 3 lapis** | `~/.pralite/USER.md` (preferensi user, semua profile) · `~/.pralite/profiles/<nama>/MEMORY.md` (pelajaran profile) · `<workspace>/.pralite/memory/PROJECT.md` (fakta proyek). `promptMode: "full"` mempertahankan injeksi penuh; `"search"` mengambil catatan via `memory_search` saat dibutuhkan. Instruksi user yang wajib selalu ada dipisah di `~/.pralite/STANDING.md`. |
 | **Hemat token** | Prompt caching (bagian stabil system di depan + breakpoint; Claude `cache_control`, ChatGPT `prompt_cache_key`). Output tool lama dipangkas jadi stub **per batch** (`recall("#m<id>")` mengambil isi lengkap). Compaction di batas absolut (default 40k token) memakai model murah. Catatan serah-terima antar-bead. |
-| **Biaya** | Usage dinormalisasi `input / cacheRead / cacheWrite / output` untuk semua provider. Tabel harga di `pricing` → biaya per run/goal/hari & cache hit rate (`pralite usage`, dashboard). Budget goal dihitung dalam token berbobot (+ `budget_usd` opsional). |
+| **Biaya & pemakaian** | Tiap panggilan LLM dicatat di tabel `llm_calls` (waktu, run, tujuan: utama/kompaksi/ringkasan sesi, provider, model asli, token `input / cacheRead / cacheWrite / output`, biaya, latensi). Alias Claude Code (`sonnet`/`opus`/`haiku`) dipetakan ke tabel harga `pricing`; provider langganan (`claude-code`, `chatgpt`) dicatat sebagai **setara harga API**, dipisah dari biaya yang benar-benar ditagih. Laporan menggabungkan workspace ini, asisten (Telegram), dan workspace terdaftar: `pralite usage --days 7 [--source S] [--runs 20]`, `/usage 7` di Telegram, tombol **pemakaian** di dashboard (grafik harian per model, hemat dari cache, riwayat run + transkrip). Budget goal dihitung dalam token berbobot (+ `budget_usd` opsional). |
+| **Pantauan** | Halaman **beranda** (status, biaya hari ini, chat terbaru, agenda, error, timeline), **chat** (semua sesi Telegram/terminal/dashboard: transkrip, pencarian, live, kirim pesan lewat outbox asisten), **asisten** (reminder/todo/catatan/delegasi/memori), **sistem** (koneksi, proses, log event, config). |
+| **Koneksi** | Halaman **sistem** di dashboard: status Telegram/Discord/terminal (ditulis tiap proses ke DB-nya, jadi proses `pralite assistant` yang terpisah ikut terlihat), heartbeat asisten, daftar sesi chat + transkrip & biayanya, delegasi ke proyek. Tautan langsung: `/#/pemakaian`, `/#/sistem`, `/#/chat/<sesi>`. |
 | **Asisten** | Proses terpisah `pralite assistant` (Telegram): reminder (dikirim tanpa LLM, tidak dobel, berulang, snooze, tanda "terlambat"), todo someday + rekap mingguan, catatan, `search_history`, sesi auto-reset harian/diam lama/`/new`, delegasi ke worker di proyek lain. |
 | **Keamanan shell** | Kredensial (token provider/bot) tidak diwariskan ke shell agen. Opsional `tools.sandbox: "bwrap" \| "docker"`: hanya workspace yang bisa ditulis, `~/.pralite`, `~/.ssh`, kredensial Anthropic/OpenCode disembunyikan, jaringan bisa diputus. |
 | **Dashboard** | KPI, goals (progres, budget, biaya, profile), aktivitas live (SSE), kanban, runs + transkrip (+ cache hit & biaya), follow-up, memori 3 lapis, alokasi context & pemakaian 24 jam. |
@@ -69,13 +71,13 @@ Pasang Claude Code resmi dan jalankan `claude auth login --claudeai` di akun OS 
 
 Coba dengan `bun src/cli.ts chat "Balas OK"`. Jika CLI tidak tersedia, login atau kuota bermasalah, atau terjadi gangguan sementara yang dikenali, Pralite beralih ke Claude Console jika kredensial Console tersedia. Pemakaian fallback ditagih ke Console. Provider `chatgpt` dan `opencode-go` bisa ditambahkan lewat `provider.order`. Claude Code menangani OAuth sendiri dan provider mengecek jenis login sebelum mengirim prompt. Status `available` di daftar provider menandakan biner CLI ditemukan.
 
-Pralite membuka proses baru per request dan mengirim riwayatnya sendiri. Tool bawaan Claude Code dan MCP dinonaktifkan. Jika model meminta tool Pralite, harness Pralite tetap memvalidasi dan menjalankannya. Jawaban tampil setelah CLI selesai. Penggunaan headless mengikuti aturan kuota dan usage credits akun Claude.
+Pralite membuka proses baru per request dan mengirim riwayatnya sendiri. Bagian system yang stabil + daftar tool dikirim lewat `--system-prompt-file` supaya di-cache Claude Code antar-request (cache baca ~9rb token per panggilan, bukan ditulis ulang); model asli & biaya setara API dibaca dari `modelUsage` keluaran CLI. Tool bawaan Claude Code dan MCP dinonaktifkan. Jika model meminta tool Pralite, harness Pralite tetap memvalidasi dan menjalankannya. Jawaban tampil setelah CLI selesai. Penggunaan headless mengikuti aturan kuota dan usage credits akun Claude.
 
 
 Konfigurasi: `~/.pralite/config.json` (global) lalu `pralite.config.json` di workspace (lihat `DEFAULTS` di `src/config.ts`). Zona waktu user: `timezone` (default `Asia/Jakarta`) — waktu ISO tanpa offset ditafsirkan di zona ini, bukan zona server.
 Kredensial: `~/.pralite/auth.json` (di luar repo). Data run: `<workspace>/.pralite/pralite.db`. Folder global bisa dipindah dengan env `PRALITE_HOME`.
 
-`bun test` — 43 test (beads, memori 3 lapis & migrasi, goals, profile & reviewer, watcher, follow-up, parser SSE, failover, caching & biaya, stub/recall, compaction model murah, sandbox, asisten, delegasi, Telegram).
+`bun test` — 64 test (pantauan dashboard & outbox, pemakaian lintas sumber & koneksi, beads, memori 3 lapis & migrasi, goals, profile & reviewer, watcher, follow-up, parser SSE, failover, caching & biaya, stub/recall, compaction model murah, sandbox, asisten, delegasi, Telegram).
 
 ## Profile
 
@@ -110,7 +112,7 @@ bun src/cli.ts chat "jam 10 ingetin standup"       # coba dari terminal tanpa Te
 - **Reminder**: LLM hanya menerjemahkan waktu (wajib ISO dengan offset); scheduler biasa yang mengirim, jadi tetap jalan walau provider error. Tombol: selesai / +10 mnt / +1 jam.
 - **Delegasi**: "tolong benerin bug login di proyek x" → goal ditulis ke DB proyek itu (`profile` coder/researcher/ops, `origin=assistant`), dikerjakan worker lalu diperiksa reviewer; kabar balik masuk Telegram. Profile yang punya shell minta konfirmasi tombol dulu. Secara default asisten menjalankan worker proyek itu di prosesnya sendiri (`assistant.hostWorkers`); kalau `pralite serve` proyek itu sedang jalan, lease mencegah dobel.
 - **Sesi**: reset jam 04:00 (zona waktu user), setelah diam 3 jam, atau `/new`. Ringkasan sesi (model murah) dibawa ke sesi berikutnya dan bisa dicari (`search_history`).
-- Perintah: `/today`, `/todo`, `/new`, `/help`.
+- Perintah: `/today`, `/todo`, `/usage [hari]`, `/new`, `/help`.
 
 **Sebelum jalan di VPS:** set `tools.sandbox` ke `bwrap` (atau `docker`) di config worker, jalankan sebagai user Unix tanpa sudo, dan biarkan dashboard di `127.0.0.1` (akses lewat SSH tunnel / Tailscale).
 
@@ -148,7 +150,7 @@ Satu goal = satu **sesi**. Tampilan tengah seperti notebook: tiap langkah (bead)
 - **+ sisipkan langkah** di antara sel: bead baru, langkah sesudahnya otomatis menunggu langkah baru itu.
 - **Ganti model**: dropdown kanan atas (default semua goal) dan di kolom instruksi (khusus goal ini). Juga `pralite model opencode-go/kimi-k3`, `pralite model goal <id> chatgpt/gpt-6.2-sol`, atau `!model ...` di Discord.
 - Panel kanan: file yang berubah + diff (`git status`), memori, runs/transkrip, log live.
-- Keyboard: `j`/`k` pindah sesi, `/` instruksi, `n` sesi baru, `1`–`4` tab kanan, `ctrl+k` cari sesi.
+- Keyboard: `j`/`k` pindah sesi, `/` instruksi, `n` sesi baru, `1`–`4` tab kanan, `ctrl+k` cari sesi; halaman: `b` beranda, `c` chat, `a` asisten, `o` goal, `u` pemakaian, `s` sistem.
 
 ## Versi & rilis
 
