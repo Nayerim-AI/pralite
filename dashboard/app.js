@@ -1,11 +1,8 @@
 // Pralite ADE — notebook. Vanilla JS: /api/state + SSE /api/events.
 import { createGalleryController } from "./gallery.js";
 import { createUsageController } from "./usage.js";
-
-const $ = (s, el = document) => el.querySelector(s);
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const fmt = new Intl.NumberFormat("id-ID");
-const short = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1).replace(".", ",") + " jt" : n >= 1e3 ? Math.round(n / 1e3) + "rb" : String(n));
+import { createPages } from "./pages.js";
+import { $, esc, fmt, md, short } from "./util.js";
 const tm = (d) => new Date(d).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const when = (ms) => {
   const d = new Date(ms), now = new Date();
@@ -53,6 +50,35 @@ const elapsedFmt = (ms) => {
   const m = Math.floor(s / 60), r = s % 60;
   return `${m}:${String(r).padStart(2, "0")}`;
 };
+
+// ---------- halaman (hash router): #/beranda #/chat[/sesi] #/asisten[/tab] #/goal[/id] #/pemakaian #/sistem ----------
+const PAGES = ["beranda", "chat", "asisten", "goal", "pemakaian", "sistem"];
+const LEGACY = { pemakaian: "pemakaian", koneksi: "sistem" };
+let page = "";
+const go = (path) => { location.hash = `#/${path}`; };
+function route() {
+  const raw = location.hash.replace(/^#\/?/, "");
+  const [head, ...rest] = raw.split("/");
+  let p = LEGACY[raw] ?? head;
+  if (!PAGES.includes(p)) p = localStorage.getItem("pralite.page") || "beranda";
+  if (!PAGES.includes(p)) p = "beranda";
+  const arg = rest.length ? decodeURIComponent(rest.join("/")) : null;
+  const prev = page;
+  page = p;
+  localStorage.setItem("pralite.page", p);
+  document.documentElement.dataset.page = p;
+  $(".shell").classList.toggle("hidden", p !== "goal");
+  $("#page").classList.toggle("hidden", p === "goal");
+  for (const sec of document.querySelectorAll("#page > .pg")) sec.classList.toggle("hidden", sec.dataset.page !== p);
+  for (const a of document.querySelectorAll("[data-page-link]")) a.setAttribute("aria-current", a.dataset.pageLink === p ? "page" : "false");
+  if (prev && prev !== p) pages.hide(prev);
+  if (p === "goal") {
+    if (arg && S?.goals.some((x) => x.id === arg)) selectGoal(arg);
+    else if (S) render();
+  } else if (p === "pemakaian") usage.openUsage();
+  else if (p === "sistem") { usage.openConn(); pages.show("sistem", arg); }
+  else pages.show(p, arg);
+}
 
 let toastT;
 function showLookToast(msg) {
@@ -143,9 +169,8 @@ const gallery = createGalleryController({
 });
 
 const usage = createUsageController({ get, esc, toast: (e) => toast(e) });
-$("#usageBtn").onclick = () => usage.openUsage();
-$("#connBtn").onclick = () => usage.openConn();
-$("#slTok").onclick = () => usage.openUsage();
+const pages = createPages({ toast: (e) => toast(e), usage, openGoal: (id) => go(`goal/${id}`) });
+$("#slTok").onclick = () => go("pemakaian");
 $("#slTok").style.cursor = "pointer";
 
 async function loadLook() {
@@ -319,50 +344,6 @@ function renderRail() {
   $("#rail").innerHTML =
     cs.map((b, i) => `${i ? `<span class="e ${cs[i - 1].status === "closed" ? "done" : ""}"></span>` : ""}<span class="n ${b.status}" title="[${i + 1}] ${esc(b.title)} · ${LABEL[b.status]}"></span>`).join("") +
     (fu ? `<span class="t">${when(fu.due_at)}</span>` : "");
-}
-
-// ---------- markdown kecil & aman (escape dulu, baru format) ----------
-function inline(s) {
-  return s
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
-}
-function md(text) {
-  const lines = esc(text).split("\n");
-  const out = [];
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
-    if (/^```/.test(l)) {
-      const buf = [];
-      while (++i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i]);
-      out.push(`<pre>${buf.join("\n")}</pre>`);
-    } else if (/^\s*\|.*\|\s*$/.test(l)) {
-      const rows = [];
-      for (; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) rows.push(lines[i]);
-      i--;
-      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
-      const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r));
-      const [head, ...rest] = body;
-      out.push(`<div class="tbl"><table><thead><tr>${cells(head).map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rest.map((r) => `<tr>${cells(r).map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
-    } else if (/^#{1,4}\s/.test(l)) {
-      const n = Math.min(4, l.match(/^#+/)[0].length + 1);
-      out.push(`<h${n}>${inline(l.replace(/^#+\s/, ""))}</h${n}>`);
-    } else if (/^\s*([-*]|\d+\.)\s/.test(l)) {
-      const ordered = /^\s*\d+\./.test(l);
-      const items = [];
-      for (; i < lines.length && /^\s*([-*]|\d+\.)\s/.test(lines[i]); i++) items.push(`<li>${inline(lines[i].replace(/^\s*([-*]|\d+\.)\s/, ""))}</li>`);
-      i--;
-      out.push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`);
-    } else if (l.trim()) {
-      const para = [l];
-      while (i + 1 < lines.length && lines[i + 1].trim() && !/^(```|#{1,4}\s|\s*\||\s*([-*]|\d+\.)\s)/.test(lines[i + 1])) para.push(lines[++i]);
-      out.push(`<p>${inline(para.join("<br>"))}</p>`);
-    }
-  }
-  return `<div class="md">${out.join("")}</div>`;
 }
 
 function stepHtml(s) {
@@ -625,6 +606,7 @@ function connect() {
     const e = JSON.parse(m.data);
     feed(e);
     usage.onEvent(e);
+    pages.onEvent(e);
     if (e.type === "tool.end" && e.bead_id && openCells.has(e.bead_id)) loadSteps(e.bead_id);
     if (e.type === "tool.end" && tab === "file" && /write_file|shell/.test(e.data?.name ?? "")) loadFiles();
     if (e.type === "model.changed") loadModels();
@@ -799,15 +781,17 @@ document.addEventListener("keydown", async (ev) => {
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); $("#sessionFilter").focus(); return; }
   if (ev.key === "Escape" && document.activeElement?.blur) document.activeElement.blur();
   if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  const PAGE_KEY = { b: "beranda", c: "chat", a: "asisten", o: "goal", u: "pemakaian", s: "sistem" };
+  if (PAGE_KEY[ev.key]) { ev.preventDefault(); go(PAGE_KEY[ev.key]); return; }
+  if (ev.key === "g") { ev.preventDefault(); gallery.toggle(); return; }
+  if (pages.key(page, ev)) return;
+  if (page !== "goal") return; // tombol di bawah khusus halaman goal
   const ids = S?.goals.map((x) => x.id) ?? [];
   const i = ids.indexOf(sel);
   if (ev.key === "j" && ids.length) selectGoal(ids[Math.min(ids.length - 1, i + 1)]);
   else if (ev.key === "k" && ids.length) selectGoal(ids[Math.max(0, i - 1)]);
   else if (ev.key === "/") { ev.preventDefault(); $("#instrText").focus(); }
   else if (ev.key === "n") { ev.preventDefault(); openNew(); }
-  else if (ev.key === "g") { ev.preventDefault(); gallery.toggle(); }
-  else if (ev.key === "u") { ev.preventDefault(); usage.openUsage(); }
-  else if (ev.key === "c") { ev.preventDefault(); usage.openConn(); }
   else if ("1234".includes(ev.key)) { togglePanel(true); setTab(["file", "memori", "runs", "log"][Number(ev.key) - 1]); }
   else if (ev.key === "h") { if (sel) { view.set(sel, "hasil"); loadHasil(); renderNotebook(); } }
   else if (ev.key === "p") { if (sel) { view.set(sel, "proses"); renderNotebook(); } }
@@ -898,11 +882,6 @@ loadHasil();
 loadModels();
 syncAuthUi();
 connect();
-// tautan langsung: /#pemakaian, /#koneksi
-const openFromHash = () => {
-  if (location.hash === "#pemakaian") usage.openUsage();
-  else if (location.hash === "#koneksi") usage.openConn();
-};
-openFromHash();
-window.addEventListener("hashchange", openFromHash);
+window.addEventListener("hashchange", route);
+route();
 setInterval(() => soon(), 15_000);

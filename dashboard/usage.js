@@ -1,4 +1,4 @@
-// Pralite — dialog "pemakaian" (token, biaya, riwayat per model) & "koneksi" (channel + sesi chat).
+// Pralite — halaman "pemakaian" (token, biaya, riwayat per model) & blok "koneksi" di halaman sistem.
 // Data: /api/usage/report, /api/usage/runs, /api/usage/runs/:source/:id, /api/channels, /api/channels/sessions/:id
 
 const fmt = new Intl.NumberFormat("id-ID");
@@ -45,13 +45,13 @@ export function createUsageController({ get, esc, toast }) {
   const U = { days: Number(localStorage.getItem("pralite.usage.days") || 7), source: "all", metric: "tokens", tab: "ringkasan", model: "" };
   let report = null;
   let runs = [];
-  const dlg = document.getElementById("usageDlg");
-  const cdlg = document.getElementById("connDlg");
+  const dlg = document.getElementById("usagePage");
+  const cdlg = document.getElementById("connPage");
+  const shown = (el) => !el.closest(".hidden") && !el.classList.contains("hidden");
   const tdlg = document.getElementById("detailDlg");
 
   // ---------------------------------------------------------------- pemakaian
   async function openUsage() {
-    if (!dlg.open) dlg.showModal();
     await loadUsage();
   }
 
@@ -226,7 +226,6 @@ export function createUsageController({ get, esc, toast }) {
 
   // ---------------------------------------------------------------- koneksi
   async function openConn() {
-    if (!cdlg.open) cdlg.showModal();
     await loadConn();
   }
 
@@ -266,16 +265,13 @@ export function createUsageController({ get, esc, toast }) {
           .join("")}</tbody></table>`
       : `<p class="muted small">Belum ada delegasi dari asisten.</p>`;
     return `<div class="c-cards">${cards}</div>${asst}
-      <div class="lbl">SESI CHAT (TELEGRAM & TERMINAL)</div>${sessions}
+      <div class="lbl">SESI CHAT (TELEGRAM, TERMINAL, DASHBOARD) — klik untuk buka di halaman chat</div>${sessions}
       <div class="lbl">DELEGASI KE PROYEK</div>${dels}
       <p class="muted small">* langganan: setara harga API. Status diperbarui tiap ±30 detik oleh proses masing-masing.</p>`;
   }
 
   async function openSession(id) {
-    const r = await get(`/api/channels/sessions/${encodeURIComponent(id)}`);
-    const s = r.session;
-    const extra = `<p class="small">${esc(s.channel)} · chat ${esc(s.chat_id)} · mulai ${dt(s.started_at)} · ${s.closed_at ? `ditutup ${dt(s.closed_at)} (${esc(s.close_reason ?? "")})` : "masih terbuka"}</p>${s.summary ? `<div class="lbl">RINGKASAN SESI</div><p class="small" style="white-space:pre-wrap">${esc(s.summary)}</p>` : ""}`;
-    showDetail(`sesi ${s.channel} ${id}`, r.calls, r.messages, extra);
+    location.hash = `#/chat/${encodeURIComponent(id)}`;
   }
 
   // ---------------------------------------------------------------- event
@@ -290,7 +286,6 @@ export function createUsageController({ get, esc, toast }) {
       if (d.uReload !== undefined) return loadUsage();
       if (d.uModel) { U.model = d.uModel; U.tab = "riwayat"; return renderUsage(); }
       if (d.uRun) { const [src, id] = d.uRun.split("|"); return openRunDetail(src, id); }
-      if (t.classList.contains("u-close")) return dlg.close();
     } catch (e) { toast?.(e); }
   });
   dlg.addEventListener("keydown", (ev) => {
@@ -312,13 +307,12 @@ export function createUsageController({ get, esc, toast }) {
   });
   dlg.addEventListener("pointerleave", () => { const tip = dlg.querySelector(".u-tip"); if (tip) tip.hidden = true; });
 
-  cdlg.addEventListener("click", async (ev) => {
+  cdlg.parentElement.addEventListener("click", async (ev) => {
     const t = ev.target.closest("button, tr[data-c-ses]");
     if (!t) return;
     try {
       if (t.dataset.cSes) return openSession(t.dataset.cSes);
       if (t.dataset.cReload !== undefined) return loadConn();
-      if (t.classList.contains("c-close")) return cdlg.close();
     } catch (e) { toast?.(e); }
   });
   cdlg.addEventListener("keydown", (ev) => {
@@ -328,13 +322,13 @@ export function createUsageController({ get, esc, toast }) {
   tdlg.querySelector(".d-close").onclick = () => tdlg.close();
 
   // segarkan saat terbuka
-  setInterval(() => { if (cdlg.open) loadConn(); }, 15_000);
+  setInterval(() => { if (shown(cdlg)) loadConn(); }, 15_000);
 
   return {
     openUsage,
     openConn,
     onEvent(e) {
-      if (dlg.open && (e.type === "llm.response" || e.type === "run.done")) { clearTimeout(this._t); this._t = setTimeout(loadUsage, 1500); }
+      if (shown(dlg) && (e.type === "llm.response" || e.type === "run.done")) { clearTimeout(this._t); this._t = setTimeout(loadUsage, 1500); }
     },
   };
 }

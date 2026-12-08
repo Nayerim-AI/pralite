@@ -6,6 +6,29 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+Dashboard jadi pusat pantauan: semua chat asisten (Telegram, terminal, dashboard) bisa dibaca, dicari, dan dibalas
+dari dashboard; reminder/todo/catatan bisa dikelola; ada beranda ringkasan dan halaman sistem.
+
+### Ditambahkan
+- **Navigasi halaman** (`#/beranda`, `#/chat`, `#/asisten`, `#/goal`, `#/pemakaian`, `#/sistem`) menggantikan dialog
+  pemakaian/koneksi. Pintasan `b` `c` `a` `o` `u` `s`.
+- **Beranda**: status proses & channel, biaya/token hari ini, chat terbaru, agenda, goal yang butuh perhatian, error 24 jam,
+  dan timeline aktivitas gabungan semua proses.
+- **Chat**: daftar sesi per hari dengan pratinjau, transkrip bubble (panggilan tool bisa dibuka, ringkasan otomatis,
+  ringkasan sesi), pencarian isi chat (FTS5), filter channel, update live (polling ringan), titik notifikasi pesan baru.
+- **Kirim dari dashboard** lewat tabel `outbox` yang diproses `pralite assistant`: *tanya asisten* (jadi pesan kamu di
+  sesi itu, balasan juga dikirim ke Telegram), *kirim sebagai bot* (teks apa adanya ke Telegram), atau ngobrol langsung
+  dengan asisten dari dashboard (chat `web`, tidak dikirim ke Telegram).
+- **Asisten**: tambah/ubah/tunda/selesai/batal reminder (termasuk aturan ulang), todo (+ progres), catatan; daftar
+  delegasi dengan status goal terkini; memori USER & PROFILE asisten.
+- **Sistem**: koneksi, info proses, sumber data, log event lintas proses (filter error/sumber/teks), config aktif
+  (rahasia disamarkan).
+- Bot Telegram menyimpan nama chat (kv `chat:<id>`) supaya dashboard menampilkan nama, bukan ID.
+
+### Perlu diperhatikan saat upgrade
+- Restart **kedua** proses (`pralite serve` dan `pralite assistant`): tabel `outbox` dibuat otomatis, dan pesan dari
+  dashboard hanya diproses oleh asisten versi baru.
+
 ## [0.3.0] — 2026-12-08
 
 Pemakaian model kini tercatat per panggilan dan bisa dilihat dari Telegram, CLI, dan dashboard; biaya Claude Code

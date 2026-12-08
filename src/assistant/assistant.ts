@@ -424,6 +424,7 @@ export class Assistant {
       await this.sendDueReminders(at);
       await this.recap(at);
       await this.pollDelegations();
+      this.processOutbox(at);
       for (const s of this.h.db.query("SELECT id, last_at, started_at FROM chat_sessions WHERE closed_at IS NULL").all() as any[]) {
         const why = this.expired(s, at);
         if (why) await this.closeSession(s.id, why);
@@ -432,6 +433,49 @@ export class Assistant {
       this.h.bus.emit("assistant.error", {}, { error: e?.message ?? String(e) });
     } finally {
       this.busy = false;
+    }
+  }
+
+  // ---------- outbox: pesan dari dashboard ----------
+
+  /**
+   * Ambil pesan dashboard yang menunggu. Diklaim atomik (pending → processing) lalu diproses di
+   * latar supaya panggilan LLM tidak menahan reminder. Klaim basi (proses mati) → failed.
+   */
+  processOutbox(at = Date.now()) {
+    const db = this.h.db;
+    db.query("UPDATE outbox SET status='failed', error='proses asisten terputus sebelum selesai', done_at=? WHERE status='processing' AND claimed_at < ?").run(at, at - 15 * 60_000);
+    const rows = db.query("SELECT * FROM outbox WHERE status='pending' ORDER BY id LIMIT 10").all() as any[];
+    for (const r of rows) {
+      if (db.query("UPDATE outbox SET status='processing', claimed_at=? WHERE id=? AND status='pending'").run(at, r.id).changes !== 1) continue;
+      void this.handleOutbox(r);
+    }
+  }
+
+  /** chat Telegram = ID numerik; selain itu (cli, web) tidak dikirim ke notifier */
+  static isTelegramChat(chatId: string) {
+    return /^-?\d+$/.test(chatId);
+  }
+
+  async handleOutbox(r: { id: number; chat_id: string; mode: string; text: string }) {
+    const tg = Assistant.isTelegramChat(r.chat_id);
+    let reply: string | null = null;
+    try {
+      if (r.mode === "send") {
+        if (!tg) throw new Error("kirim langsung hanya untuk chat Telegram");
+        await this.notifier.send(r.chat_id, r.text);
+        const s = this.openSession(r.chat_id);
+        if (s) this.log(s.id, "dashboard", r.text, Date.now());
+      } else {
+        if (tg) await this.notifier.send(r.chat_id, `💻 dari dashboard: ${r.text}`).catch(() => {});
+        reply = await this.chat(r.chat_id, r.text, tg ? "telegram" : r.chat_id === "cli" ? "cli" : "dashboard");
+        if (tg) await this.notifier.send(r.chat_id, reply);
+      }
+      this.h.db.query("UPDATE outbox SET status='done', reply=?, done_at=? WHERE id=?").run(reply, Date.now(), r.id);
+      this.h.bus.emit("assistant.outbox", {}, { id: r.id, mode: r.mode, chat_id: r.chat_id });
+    } catch (e: any) {
+      this.h.db.query("UPDATE outbox SET status='failed', reply=?, error=?, done_at=? WHERE id=?").run(reply, String(e?.message ?? e).slice(0, 500), Date.now(), r.id);
+      this.h.bus.emit("assistant.error", {}, { error: `outbox #${r.id}: ${e?.message ?? e}` });
     }
   }
 

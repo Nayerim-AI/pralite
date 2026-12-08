@@ -138,7 +138,24 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 );
 CREATE INDEX IF NOT EXISTS llm_calls_ts ON llm_calls(ts);
 CREATE INDEX IF NOT EXISTS llm_calls_run ON llm_calls(run_id);
+-- pesan dari dashboard ke asisten (diambil proses asisten): ask = jadi pesan user ke asisten, send = dikirim bot apa adanya
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  mode TEXT NOT NULL,              -- ask | send
+  text TEXT NOT NULL,
+  status TEXT NOT NULL,            -- pending | processing | done | failed
+  reply TEXT,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  claimed_at INTEGER NOT NULL DEFAULT 0,
+  done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS outbox_status ON outbox(status, id);
 `;
+
+/** DDL outbox untuk DB yang dibuka tanpa openDb (mis. DB asisten dibaca dari proses serve) */
+export const OUTBOX_SQL = SCHEMA.slice(SCHEMA.indexOf("CREATE TABLE IF NOT EXISTS outbox"));
 
 const FTS = "CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(content, role UNINDEXED, session_id UNINDEXED, at UNINDEXED)";
 
