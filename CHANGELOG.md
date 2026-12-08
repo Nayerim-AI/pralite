@@ -8,6 +8,11 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ### Ditambahkan
 - **Workspace Inspector & Live Code Editor** di halaman goal dan chat: file explorer (tree, search nama/isi, CRUD/upload/download, badge Git), editor kode CodeMirror 6 langsung edit dengan autosave, deteksi konflik disk (SHA-256), toolbar & split preview Markdown, diff viewer Unified/Split (`Working Tree` & `vs Branch`), dan browser riwayat `Commits`. Tab `Memori`, `Runs`, dan `Log` tetap tergabung dalam tab bar scrollable, serta panel dapat di-dock, di-resize, dan di-expand penuh.
+- **Ganti model dari semua halaman dashboard**: dropdown model default workspace (`#globalModel`) kini tampil di
+  header seluruh halaman (tidak lagi hanya di `#/goal`); kontrol ganti model asisten (`POST /api/assistant/model`,
+  otomatis disinkronkan ke proses `pralite assistant` yang sedang berjalan) di halaman **Chat**, **Asisten**, dan
+  **Sistem**; serta pengaturan model per profile (`POST /api/profiles/:name/model`) dan input ID model manual di
+  halaman **Sistem**.
 - **Batalkan goal** dari dashboard (tombol "batalkan" di header goal, dengan alasan opsional), `POST /api/goals/:id/cancel`,
   dan `pralite goal cancel <id> [alasan]`. Run yang jalan dihentikan, bead tersisa dan epic ditutup, follow-up pending
   dibatalkan. Goal berstatus `cancelled` keluar dari "Butuh perhatian", tidak dibangunkan lagi oleh watcher/follow-up,

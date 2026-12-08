@@ -1,10 +1,10 @@
 // Pralite — halaman Chat: semua sesi asisten (Telegram, terminal, dashboard), transkrip, pencarian,
 // pantau live (polling ringan /api/chat/pulse), dan kirim pesan lewat outbox proses asisten.
-import { $, ago, api, CH_ICON, CH_LABEL, dayKey, dayTitle, esc, get, md, short, stamp, usd } from "./util.js";
+import { $, ago, api, CH_ICON, CH_LABEL, dayKey, dayTitle, esc, get, md, modelOptions, short, stamp, usd } from "./util.js";
 
 const CHANNELS = [["", "semua"], ["telegram", "Telegram"], ["cli", "terminal"], ["dashboard", "dashboard"]];
 
-export function createChatPage(root, { toast, onSeen, onToggleInspector }) {
+export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspector }) {
   const C = {
     channel: localStorage.getItem("pralite.chat.channel") || "",
     q: "",
@@ -33,15 +33,33 @@ export function createChatPage(root, { toast, onSeen, onToggleInspector }) {
           <button class="dashed" data-new-web>+ ngobrol dengan asisten dari sini</button>
         </div>
         <div class="chat-asst small" id="chatAsst"></div>
+        <div class="chat-model" id="chatModelBox">
+          <label class="muted small" for="chatAsstModel">model</label>
+          <select id="chatAsstModel" title="model yang dipakai asisten (chat dashboard, terminal &amp; Telegram)"></select>
+          <button type="button" class="icon" data-m-refresh aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+        </div>
         <div class="ses-list" id="sesList" role="list"></div>
       </aside>
       <section class="chat-main" id="chatMain" aria-live="polite"></section>
     </div>`;
     built = true;
+    renderModel();
     $("#chatQ", root).addEventListener("input", (ev) => {
       clearTimeout(qT);
       qT = setTimeout(() => { C.q = ev.target.value.trim(); search(); }, 280);
     });
+  }
+
+  function renderModel() {
+    const selEl = $("#chatAsstModel", root);
+    if (!selEl || !modelCtl) return;
+    const m = modelCtl.get();
+    const cur = m?.assistant?.model ?? "";
+    selEl.innerHTML = modelOptions(m, "otomatis (failover)", cur);
+    selEl.value = cur;
+    selEl.title = m?.assistant?.profileModel
+      ? `model asisten (diatur lewat profile ${m.assistant.profile})`
+      : "model yang dipakai asisten (chat dashboard, terminal & Telegram)";
   }
 
   // ------------------------------------------------------------- data
@@ -255,8 +273,14 @@ export function createChatPage(root, { toast, onSeen, onToggleInspector }) {
       if (t.hasAttribute("data-back")) { location.hash = "#/chat"; return; }
       if (d.nav) { location.hash = `#/chat/${encodeURIComponent(d.nav)}`; return; }
       if (t.hasAttribute("data-tools")) { C.showTools = !C.showTools; localStorage.setItem("pralite.chat.tools", C.showTools ? "1" : "0"); return renderMain(); }
+      if (t.hasAttribute("data-m-refresh")) { await modelCtl?.refresh(true); return; }
       if (t.hasAttribute("data-toggle-insp")) { onToggleInspector?.(); return; }
     } catch (e) { toast(e); }
+  });
+  root.addEventListener("change", async (ev) => {
+    if (ev.target.id === "chatAsstModel") {
+      try { await modelCtl?.setAssistant(ev.target.value || null); } catch (e) { toast(e); }
+    }
   });
 
   root.addEventListener("submit", async (ev) => {
@@ -310,6 +334,7 @@ export function createChatPage(root, { toast, onSeen, onToggleInspector }) {
       if (!built) build();
       const next = arg || null;
       if (next !== C.cur) { C.cur = next; C.t = null; }
+      renderModel();
       renderList();
       renderMain();
       clearInterval(timer);
@@ -318,6 +343,7 @@ export function createChatPage(root, { toast, onSeen, onToggleInspector }) {
       await tick(true);
     },
     hide() { clearInterval(timer); timer = null; },
+    onModels: renderModel,
     key,
   };
 }

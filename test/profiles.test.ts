@@ -152,6 +152,20 @@ describe("profile", () => {
     expect(() => loadProfile(cfg, "tidakada")).toThrow(/tidak ada/);
   });
 
+  test("updateProfileModels mengubah & menghapus override model secara atomik", async () => {
+    const { loadProfile, profileDir, updateProfileModels } = await import("../src/profiles.ts");
+    const cfg = ws();
+    const p1 = updateProfileModels(cfg, "coder", { main: "mock/mock-2", summarize: "mock/mock-mini" });
+    expect(p1.models).toEqual({ main: "mock/mock-2", summarize: "mock/mock-mini" });
+    expect(p1.mode).toBe("worker");
+    const p2 = updateProfileModels(cfg, "coder", { main: null });
+    expect(p2.models).toEqual({ summarize: "mock/mock-mini" });
+    const p3 = updateProfileModels(cfg, "coder", { summarize: "" });
+    expect(p3.models).toEqual({});
+    expect(JSON.parse(readFileSync(join(profileDir(cfg, "coder"), "profile.json"), "utf8"))).toEqual({});
+    expect(() => updateProfileModels(cfg, "tidakada", { main: "mock/mock-1" })).toThrow(/tidak ada/);
+  });
+
   test("goal: profile tersimpan, model profile dipakai, evaluasi oleh reviewer (tanpa shell)", async () => {
     const cfg = ws();
     const { profileDir } = await import("../src/profiles.ts");

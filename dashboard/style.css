@@ -476,8 +476,9 @@ html[data-surface="sheet"] .page {
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  overflow: hidden;
 }
+html[data-surface="sheet"] .nb,
+html[data-surface="sheet"] .insp { overflow: hidden; }
 
 /* Islands: detached rounded cards floating over --canvas */
 html[data-surface="islands"] body { background: var(--canvas); padding: var(--gap); gap: var(--gap); }
@@ -612,6 +613,8 @@ html[data-surface="retro"] .shell textarea,
 html[data-surface="retro"] .page input,
 html[data-surface="retro"] .page select,
 html[data-surface="retro"] .page textarea,
+html[data-surface="retro"] .page .cfg,
+html[data-surface="retro"] .page .sys-log,
 html[data-surface="retro"] .res,
 html[data-surface="retro"] .step pre {
   background: var(--code);
@@ -734,12 +737,11 @@ dialog.wide { width: min(1120px, 96vw); }
 .nav-dot[hidden] { display: none; }
 html[data-page]:not([data-page="goal"]) .goal-only { display: none !important; }
 html[data-page]:not([data-page="goal"]):not([data-page="chat"]) .insp-only { display: none !important; }
-html[data-page="chat"] #modHeaderSlot { margin-left: auto; }
-html[data-page="chat"] #panelToggle { margin-left: auto; }
-html[data-page="chat"] #modHeaderSlot:not(:empty) ~ #panelToggle { margin-left: 0; }
-html[data-page]:not([data-page="goal"]):not([data-page="chat"]) #modHeaderSlot { margin-left: auto; }
-html[data-page]:not([data-page="goal"]):not([data-page="chat"]) #galleryBtn { margin-left: auto; }
-html[data-page]:not([data-page="goal"]):not([data-page="chat"]) #modHeaderSlot:not(:empty) ~ #galleryBtn { margin-left: 0; }
+html[data-page]:not([data-page="goal"]) #modHeaderSlot { margin-left: auto; }
+html[data-page]:not([data-page="goal"]) #modelCtl { margin-left: auto; }
+html[data-page]:not([data-page="goal"]) #modHeaderSlot:not(:empty) ~ #modelCtl { margin-left: 0; }
+.model-ctl { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+#globalModel { max-width: 210px; min-width: 0; text-overflow: ellipsis; }
 html[data-page="chat"] .page { overflow: hidden; }
 
 .page { min-height: 0; overflow: auto; background: var(--bg); }
@@ -757,6 +759,8 @@ mark { background: var(--amber-bg); color: var(--amber); border-bottom: 1px soli
 
 /* pill status */
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; min-height: 26px; border: 1px solid var(--line-2); border-radius: min(var(--radius), 999px); font-size: 11.5px; color: var(--text-2); background: var(--s1); white-space: nowrap; }
+a.pill { color: var(--text-2); text-decoration: none; }
+a.pill:hover { border-color: var(--accent); color: var(--text); }
 .pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; }
 .pill.ok { border-color: var(--ok-line); } .pill.ok i { background: var(--green); }
 .pill.warn { border-color: var(--amber-line); color: var(--amber); } .pill.warn i { background: var(--amber); }
@@ -805,6 +809,8 @@ a.tl-b:hover { color: var(--text); }
 .chat-ch { width: 100%; }
 .chat-ch button { flex: 1; padding: 4px 6px; font-size: 11.5px; }
 .chat-asst { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 0 12px 8px; border-bottom: 1px solid var(--line); }
+.chat-model { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.chat-model select { flex: 1; min-width: 0; }
 .ses-list { overflow: auto; flex: 1; min-height: 0; padding: 4px 6px 12px; }
 .ses-list .lbl { margin: 8px 6px 4px; }
 .ses-day { color: var(--muted); font-size: 11px; letter-spacing: .06em; padding: 10px 8px 4px; text-transform: lowercase; }
@@ -935,10 +941,20 @@ html[data-page="chat"]:not([data-inspector="hidden"]):not([data-inspector="botto
 .err-row td a { color: var(--red); }
 .cfg { background: var(--code); border: 1px solid var(--line); padding: 10px; overflow: auto; max-height: 480px; font-size: 11.5px; border-radius: min(var(--radius), 8px); }
 #pgSistem .c-body { padding: 0; max-height: none; }
+.m-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.m-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+.m-row select { flex: 1; min-width: 0; }
+.m-custom { margin: 0 0 12px; border: 1px solid var(--line); border-radius: min(var(--radius), 8px); padding: 7px 12px; background: var(--s1); }
+.m-custom summary { cursor: pointer; }
+.m-custom-form { margin-top: 8px; }
+.m-custom-form input { flex: 1 1 240px; min-width: 0; }
+.m-prof-table select { width: 100%; min-width: 170px; max-width: 280px; }
+.asst-model-ctl select { max-width: 240px; min-width: 0; }
 
 @media (max-width: 720px) {
   .top { flex-wrap: wrap; row-gap: 6px; }
   .pages { order: 10; width: 100%; }
+  #globalModel { max-width: 170px; }
   .pg { padding: 12px 16px 20px; }
   .it-when { min-width: 0; }
   .mini .when { min-width: 0; }

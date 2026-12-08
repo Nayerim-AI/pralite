@@ -37,9 +37,11 @@
     <span id="ws" class="muted goal-only"></span>
     <div id="rail" class="rail goal-only" aria-label="progres goal terpilih"></div>
     <div id="modHeaderSlot" class="mod-slot"></div>
-    <label class="sr" for="globalModel">model default</label>
-    <select id="globalModel" class="goal-only" title="model default semua goal"></select>
-    <button id="modelRefresh" class="icon goal-only" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+    <span id="modelCtl" class="model-ctl">
+      <label class="sr" for="globalModel">model default</label>
+      <select id="globalModel" title="model default workspace (goal &amp; worker)"></select>
+      <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+    </span>
     <button id="panelToggle" class="insp-only" aria-pressed="false" title="inspektur workspace: files, changes, commits, memori, runs, log  (\)">panel</button>
     <button id="galleryBtn" title="Galeri Tema, Layout & Mod  (g · ctrl+shift+l)">galeri</button>
     <button id="pinBtn" title="atur PIN login dashboard">pin</button>
@@ -125,7 +127,7 @@
   </div>
 
   <footer class="status">
-    <span id="slModel"></span><span id="slRuns"></span><span id="slTok"></span><span id="slProc"></span><span id="slVer" title="versi Pralite"></span>
+    <span id="slModel" title="model aktif sekarang — klik untuk atur model"></span><span id="slRuns"></span><span id="slTok"></span><span id="slProc"></span><span id="slVer" title="versi Pralite"></span>
     <span id="modFooterSlot" class="mod-slot"></span>
     <span id="slClock" class="right"></span>
   </footer>
