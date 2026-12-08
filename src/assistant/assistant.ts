@@ -10,8 +10,9 @@
  *   Harness yang di-host asisten) mengambilnya lewat watcher + lease. Kabar balik dibaca dari
  *   tabel `events` workspace itu.
  */
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { account, maybeCompact, runAgent } from "../agent/loop.ts";
 import { setChannelState } from "../channels.ts";
 import { loadConfig, type Config, type ProviderName } from "../config.ts";
@@ -34,6 +35,8 @@ export interface Button {
 /** saluran keluar (Telegram, konsol, test) */
 export interface Notifier {
   send(chatId: string, text: string, buttons?: Button[][]): Promise<void>;
+  /** kirim file sebagai lampiran (opsional; tidak semua saluran bisa) */
+  sendFile?(chatId: string, path: string, caption?: string): Promise<void>;
 }
 
 export interface Delegation {
@@ -64,6 +67,17 @@ const NOTIFY_STATUS: Record<string, string> = {
   waiting: "⏳ menunggu follow-up",
   paused: "⏸ dijeda",
 };
+/** status yang kabarnya dirangkum asisten (LLM); sisanya cukup satu baris */
+const DIGEST_STATUS = new Set(["done", "failed", "needs_review", "budget_exhausted"]);
+
+const DIGEST_SYSTEM = [
+  "Kamu asisten pribadi yang mengabari user lewat Telegram bahwa pekerjaan yang didelegasikan ke worker sudah ada kabarnya.",
+  "Tulis rangkuman dari LAPORAN di bawah untuk dibaca di HP: bahasa Indonesia santai, informatif, maksimal ~1200 karakter.",
+  "Format teks biasa (tanpa markdown: tanpa **, #, tabel, atau backtick). Pakai baris pendek dan bullet \"•\". Emoji secukupnya untuk penanda (🔴 masalah, ⚠ perlu dicek).",
+  "Urutan: 1) jawaban inti / temuan utama dengan angka & nama konkret, 2) hal yang perlu perhatian atau keputusan user, 3) langkah lanjut kalau ada.",
+  "Kalau gagal / perlu keputusan / budget habis: jelaskan apa yang sudah dikerjakan, kenapa berhenti, dan apa yang perlu user lakukan.",
+  "Hanya pakai isi laporan — jangan mengarang. Jangan sebut id bead, nama tool, atau proses verifikasi internal. Jangan ulangi judul (sudah ada di header).",
+].join("\n");
 
 export function assistantHome(cfg: Pick<Config, "homeDir">) {
   return join(cfg.homeDir, "assistant");
@@ -256,6 +270,7 @@ export class Assistant {
       "- Pertanyaan soal obrolan lama → search_history.",
       "- Pekerjaan teknis di proyek (kode, bug, server, riset dokumen) → delegate ke worker: coder (kode), researcher (riset/dokumen), ops (server). Hasilnya diperiksa reviewer otomatis; kabari user bahwa nanti dikabari.",
       "- Kalau delegate menjawab menunggu konfirmasi, bilang ke user untuk menekan tombol — jangan bilang sudah jalan.",
+      "- Pertanyaan lanjutan soal hasil delegasi (detail, \"yang mati apa aja?\") → delegation_status dengan report=true untuk membaca laporan lengkapnya.",
       `- ${ask}`,
       "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Tanpa markdown berat (Telegram).",
       "",
@@ -397,21 +412,89 @@ export class Assistant {
       for (const e of evs) {
         last = e.id;
         const data = e.data ? JSON.parse(e.data) : {};
-        const label = NOTIFY_STATUS[data.status];
-        if (!label || data.status === d.last_status) continue;
-        const chat = d.chat_id ?? this.defaultChat();
-        let msg = `${label} — ${d.title} (${d.profile} @ ${d.workspace})`;
-        if (data.result) msg += `\n${String(data.result).slice(0, 1200)}`;
-        if (data.status === "done") msg += `\nLaporan: ${join(d.path, hasilPath(d.goal_id!))}`;
-        if (data.last_error) msg += `\n⚠ ${String(data.last_error).slice(0, 400)}`;
-        if (chat) await this.notifier.send(chat, msg).catch(() => {});
+        if (!NOTIFY_STATUS[data.status] || data.status === d.last_status) continue;
+        // state dicatat dulu (tidak dikirim dua kali), kabarnya dikirim di latar: rangkuman LLM
+        // bisa makan puluhan detik dan tidak boleh menahan reminder
         this.h.db.query("UPDATE delegations SET last_status=? WHERE id=?").run(data.status, d.id);
         d.last_status = data.status;
+        this.background(this.notifyDelegation({ ...d }, data));
         if (data.status === "done" || data.status === "failed") finished = true;
       }
       if (last !== d.last_event_id || finished)
         this.h.db.query(`UPDATE delegations SET last_event_id=?, ${finished ? "status='finished'," : ""} updated_at=? WHERE id=?`).run(last, now(), d.id);
     }
+  }
+
+  private inflight = new Set<Promise<unknown>>();
+  private background(p: Promise<unknown>) {
+    const q = p.catch((e) => this.h.bus.emit("assistant.error", {}, { error: e?.message ?? String(e) })).finally(() => this.inflight.delete(q));
+    this.inflight.add(q);
+  }
+  /** tunggu kerja latar (kabar delegasi) selesai — untuk test & shutdown rapi */
+  async settle() {
+    while (this.inflight.size) await Promise.all([...this.inflight]);
+  }
+
+  /** laporan akhir delegasi (hasil/<goal>.md di workspace tujuan), kalau ada */
+  reportPath(d: Pick<Delegation, "path" | "goal_id">): string | null {
+    if (!d.goal_id) return null;
+    const fp = join(d.path, hasilPath(d.goal_id));
+    return existsSync(fp) ? fp : null;
+  }
+
+  /** kirim kabar satu perubahan status: header + rangkuman asisten (fallback: versi mentah) + lampiran laporan */
+  async notifyDelegation(d: Delegation, data: { status: string; result?: string; last_error?: string }) {
+    const chat = d.chat_id ?? this.defaultChat();
+    const header = `${NOTIFY_STATUS[data.status]} — ${d.title} (${d.profile} @ ${d.workspace})`;
+    const report = this.reportPath(d);
+    let body: string | null = null;
+    if (DIGEST_STATUS.has(data.status)) body = await this.digest(d, data, report).catch((e) => {
+      this.h.bus.emit("assistant.error", {}, { error: `rangkuman delegasi ${d.id}: ${e?.message ?? e}` });
+      return null;
+    });
+    if (!body) {
+      const raw: string[] = [];
+      if (data.result) raw.push(String(data.result).slice(0, 1200));
+      if (data.last_error) raw.push(`⚠ ${String(data.last_error).slice(0, 400)}`);
+      body = raw.join("\n");
+    }
+    const canAttach = !!(report && chat && this.notifier.sendFile);
+    const footer = report ? (canAttach ? "📎 laporan lengkap terlampir — tanya aja kalau mau detail" : `Laporan: ${report}`) : "";
+    const msg = [header, body, footer].filter(Boolean).join("\n\n");
+    if (chat) {
+      await this.notifier.send(chat, msg).catch(() => {});
+      if (canAttach) await this.notifier.sendFile!(chat, report!, d.title.slice(0, 200)).catch((e) =>
+        this.h.bus.emit("assistant.error", {}, { error: `lampiran laporan ${d.id}: ${e?.message ?? e}` }),
+      );
+      const s = this.openSession(chat);
+      if (s) this.log(s.id, "assistant", msg, Date.now());
+    }
+    return msg;
+  }
+
+  /** rangkuman kabar delegasi oleh model asisten (murah). Kosong/gagal → null (pakai fallback). */
+  private async digest(d: Delegation, data: { status: string; result?: string; last_error?: string }, report: string | null): Promise<string | null> {
+    const content = report ? readFileSync(report, "utf8") : "";
+    if (!content.trim() && !data.result && !data.last_error) return null;
+    const input = [
+      `TUGAS: ${d.title}`,
+      d.criteria ? `KRITERIA: ${d.criteria}` : "",
+      `STATUS: ${data.status}`,
+      data.result ? `CATATAN PEMERIKSA:\n${String(data.result).slice(0, 3000)}` : "",
+      data.last_error ? `ERROR: ${String(data.last_error).slice(0, 1000)}` : "",
+      content.trim() ? `LAPORAN (${basename(report!)}):\n${fitTokens(content, 8000)}` : "LAPORAN: (tidak ada file laporan)",
+    ].filter(Boolean).join("\n\n");
+    const profile = this.profile();
+    const system = profile.persona ? `${profile.persona}\n\n${DIGEST_SYSTEM}` : DIGEST_SYSTEM;
+    const t0 = Date.now();
+    const res = await this.h.provider.chat(
+      { system, messages: [{ role: "user", content: input }], tools: [], sessionId: `${d.id}-digest-${data.status}` },
+      parsePick(profile.models?.summarize) ?? parsePick(profile.models?.main) ?? this.h.provider.preferred,
+      { purpose: "summarize", explicit: !!profile.models?.summarize },
+    );
+    account(this.h, undefined, undefined, res, { purpose: "delegation_report", latencyMs: Date.now() - t0 });
+    const text = res.text.trim();
+    return text ? text.slice(0, 3500) : null;
   }
 
   // ---------- scheduler (tanpa LLM) ----------

@@ -6,6 +6,13 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Diubah
+- **Kabar delegasi di Telegram dirangkum asisten**: saat delegasi selesai / gagal / perlu keputusan / budget habis,
+  asisten membaca laporan akhir (`hasil/<goal>.md`) dan mengirim rangkuman yang rapi untuk HP (temuan utama, yang perlu
+  dicek, langkah lanjut), bukan lagi catatan internal pemeriksa. Laporan lengkap dilampirkan sebagai file. Kalau model
+  gagal / kuota habis, tetap dikabari dengan versi mentah. Pemakaian tercatat dengan purpose `delegation_report`.
+- `delegation_status` punya opsi `report=true` supaya asisten bisa menjawab pertanyaan lanjutan dari isi laporan.
+
 ## [0.4.0] — 2026-12-08
 
 Dashboard jadi pusat pantauan: semua chat asisten (Telegram, terminal, dashboard) bisa dibaca, dicari, dan dibalas

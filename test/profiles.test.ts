@@ -421,7 +421,9 @@ describe("asisten", () => {
 
 describe("delegasi asisten → worker", () => {
   test("researcher langsung dibuat; coder butuh konfirmasi tombol; kabar balik dari events workspace", async () => {
-    const { a, sent, home } = await assistant(() => ({ text: "ok" }));
+    const { a, sent, home } = await assistant((req) =>
+      req.system?.includes("didelegasikan ke worker") ? { text: `Beres 👍\n• ${/CATATAN PEMERIKSA:\n(.*)/.exec(req.messages[0].content as string)?.[1]}` } : { text: "ok" },
+    );
     const { addWorkspace } = await import("../src/assistant/workspaces.ts");
     const proj = tmp();
     addWorkspace(a.cfg, proj, "proyekx");
@@ -445,14 +447,57 @@ describe("delegasi asisten → worker", () => {
     // worker selesai → asisten mengabari
     w.goals.setStatus(g2.id, "done", { result: "bug login beres, test lulus" });
     await a.tick();
+    await a.settle();
     const done = sent.find((m) => m.text.startsWith("✅ selesai"))!;
     expect(done.text).toContain("bug login beres");
     expect(done.chat).toBe("42");
     expect(a.delegation(r2.id)!.status).toBe("finished");
     await a.tick();
+    await a.settle();
     expect(sent.filter((m) => m.text.startsWith("✅")).length).toBe(1);
     expect(() => a.delegate("42", { workspace: "tidakada", title: "x" })).toThrow;
     await expect(a.delegate("42", { workspace: "tidakada", title: "x" })).rejects.toThrow(/tidak terdaftar/);
+  });
+
+  test("kabar selesai: dirangkum asisten dari laporan + laporan dilampirkan; LLM gagal → versi mentah", async () => {
+    let fail = false;
+    const { a, p, sent } = await assistant((req) => {
+      if (!req.system?.includes("didelegasikan ke worker")) return { text: "ok" };
+      if (fail) throw new Error("kuota habis");
+      return { text: "Ada 3 project jalan:\n• Stockbit\n• Kanban\n🔴 SELFY-TIME mati" };
+    });
+    const files: { chat: string; path: string }[] = [];
+    a.notifier.sendFile = async (chat, path) => void files.push({ chat, path });
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    const proj = tmp();
+    addWorkspace(a.cfg, proj, "vps");
+    const r = (await a.delegate("42", { workspace: "vps", title: "analisa vps", profile: "researcher" })) as any;
+    const w = a.worker(proj);
+    mkdirSync(join(proj, "hasil"), { recursive: true });
+    writeFileSync(join(proj, "hasil", `${r.goal_id}.md`), "# Daftar project\n| Stockbit | Running |\n| SELFY-TIME | Stopped |");
+    w.goals.setStatus(r.goal_id, "done", { result: "Kriteria terpenuhi: bukti dari bead hx-1" });
+    await a.tick();
+    await a.settle();
+    const msg = sent.find((m) => m.text.startsWith("✅ selesai"))!;
+    expect(msg.text).toContain("analisa vps (researcher @ vps)");
+    expect(msg.text).toContain("SELFY-TIME mati");
+    expect(msg.text).not.toContain("hx-1");
+    expect(msg.text).toContain("terlampir");
+    const req = p.reqs.find((q) => q.system?.includes("didelegasikan ke worker"))!;
+    expect(req.messages[0].content).toContain("| SELFY-TIME | Stopped |");
+    expect(files).toEqual([{ chat: "42", path: join(proj, "hasil", `${r.goal_id}.md`) }]);
+    expect((a.h.db.query("SELECT COUNT(*) n FROM llm_calls WHERE purpose='delegation_report'").get() as any).n).toBe(1);
+
+    // LLM gagal → tetap dikabari dengan catatan mentah
+    fail = true;
+    const r2 = (await a.delegate("42", { workspace: "vps", title: "cek disk", profile: "researcher" })) as any;
+    w.goals.setStatus(r2.goal_id, "failed", { last_error: "disk penuh" });
+    await a.tick();
+    await a.settle();
+    const f = sent.find((m) => m.text.startsWith("❌ gagal"))!;
+    expect(f.text).toContain("cek disk");
+    expect(f.text).toContain("⚠ disk penuh");
   });
 
   test("telegram: allowlist user & chat, perintah, pesan ke asisten, tombol", async () => {

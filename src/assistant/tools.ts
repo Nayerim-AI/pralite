@@ -3,7 +3,9 @@
  * Waktu dari LLM wajib ISO dengan offset (atau relatif "15m") — ISO tanpa offset ditolak supaya
  * tidak ada tebakan zona waktu.
  */
+import { readFileSync } from "node:fs";
 import { memoryToolsFor, type Tool, type ToolCtx } from "../agent/tools.ts";
+import { fitTokens } from "../memory.ts";
 import { parseWhen } from "../followups.ts";
 import { hasOffset, lastBoundary } from "../time.ts";
 import type { Assistant } from "./assistant.ts";
@@ -172,14 +174,26 @@ const delegateTools: Tool[] = [
     },
   },
   {
-    def: { name: "delegation_status", description: "Status pekerjaan yang didelegasikan (terbaru dulu, atau satu id).", parameters: obj({ id: str("id delegasi (opsional)") }) },
+    def: {
+      name: "delegation_status",
+      description: "Status pekerjaan yang didelegasikan (terbaru dulu, atau satu id). report=true menyertakan isi laporan akhir (untuk pertanyaan detail soal hasilnya).",
+      parameters: obj({ id: str("id delegasi (opsional)"), report: { type: "boolean", description: "sertakan isi laporan akhir" } }),
+    },
     run(a, ctx: Ctx) {
       const as = ctx.assistant;
       const list = a.id ? [as.delegation(a.id)].filter(Boolean) : as.delegations(8);
       return JSON.stringify(
-        list.map((d) => {
+        list.map((d, i) => {
           const s = as.delegationStatus(d!);
-          return { id: s.id, title: s.title, workspace: s.workspace, profile: s.profile, delegation: s.status, goal: s.goal ? { id: s.goal.id, status: s.goal.status, result: s.goal.result?.slice(0, 300), error: s.goal.last_error?.slice(0, 200) } : null };
+          const fp = as.reportPath(d!);
+          // laporan penuh hanya untuk id yang diminta / delegasi terbaru, supaya konteks tidak membengkak
+          const report = fp && a.report && (a.id || i === 0) ? fitTokens(readFileSync(fp, "utf8"), 6000) : undefined;
+          return {
+            id: s.id, title: s.title, workspace: s.workspace, profile: s.profile, delegation: s.status,
+            goal: s.goal ? { id: s.goal.id, status: s.goal.status, result: s.goal.result?.slice(0, 300), error: s.goal.last_error?.slice(0, 200) } : null,
+            has_report: !!fp,
+            ...(report ? { report } : {}),
+          };
         }),
       );
     },
