@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../src/config.ts";
 import { Harness } from "../src/harness.ts";
-import type { ChatRequest, ChatResponse, Provider } from "../src/providers/types.ts";
+import type { ChatRequest, ChatResponse, Provider, ToolCall } from "../src/providers/types.ts";
 
 const dirs: string[] = [];
 const cleanup: (() => void)[] = [];
@@ -483,6 +483,144 @@ describe("asisten", () => {
     expect((a.h.db.query("SELECT COUNT(*) n FROM chat_sessions WHERE closed_at IS NULL").get() as any).n).toBe(0);
   });
 
+  test("catatan chat: cari seperti kata kunci, baca lengkap, ubah, lalu hapus", async () => {
+    const initialBody = `${"Baris panduan.\n".repeat(25)}Lokasi rak B2\nFolder C:\\Arsip_2026`;
+    let next: ToolCall | undefined;
+    const { a } = await assistant((req) => {
+      const last = req.messages.at(-1);
+      if (last?.role === "tool") return { text: last.content };
+      if (!next) throw new Error("tidak ada operasi catatan untuk giliran ini");
+      return { toolCalls: [next] };
+    });
+    const ask = async (text: string, name: string, args: object) => {
+      next = call(name, args);
+      return JSON.parse(await a.chat("42", text));
+    };
+    const todo = a.items.addTodo({ title: "Wi-Fi kantor", body: initialBody, tags: "50%" });
+    const similar = a.items.addNote({ title: "Wi-Fi kantor", body: "Lokasi rak A1\nFolder C:\\ArsipX2026", tags: "50X" });
+    const { id } = await ask("Catat panduan Wi-Fi kantor", "note_add", { title: "Wi-Fi kantor", body: initialBody, tags: "50%" });
+    expect(await ask("Cari catatan lokasi Wi-Fi", "note_search", { query: "50%   B2 KANTOR" })).toEqual([
+      { id, title: "Wi-Fi kantor", preview: initialBody.slice(0, 300), tags: "50%" },
+    ]);
+    expect(await ask("Baca catatan selengkapnya", "note_get", { id })).toMatchObject({ body: initialBody });
+    expect(a.items.searchNotes("50%").map((note) => note.id)).toEqual([id]);
+    expect(a.items.searchNotes("C:\\Arsip_2026").map((note) => note.id)).toEqual([id]);
+    expect(a.items.searchNotes("   ")).toEqual([]);
+    const updatedBody = initialBody.replace("rak B2", "rak C3");
+    expect(await ask("Ubah lokasi ke rak C3 dan hapus tag", "note_update", { id, body: updatedBody, tags: "" })).toEqual({
+      id, title: "Wi-Fi kantor", body: updatedBody, tags: "",
+    });
+    expect(a.items.searchNotes("B2")).toEqual([]);
+    expect(a.items.searchNotes("C3").map((note) => note.id)).toEqual([id]);
+    expect(() => a.items.deleteNote(todo.id)).toThrow(/catatan .* tidak ditemukan/);
+    expect(await ask("Hapus catatan dengan lokasi C3", "note_delete", { id })).toMatchObject({ id, deleted: true });
+    expect(await ask("Cari catatan Wi-Fi kantor lagi", "note_search", { query: "kantor Wi-Fi" })).toMatchObject([{ id: similar.id }]);
+    expect(() => a.items.getNote(id)).toThrow(/tidak ditemukan/);
+    expect(() => a.items.updateNote(id, { title: "muncul lagi" })).toThrow(/tidak ditemukan/);
+    expect(a.items.todos().map((item) => item.id)).toEqual([todo.id]);
+  });
+
+  test("hasil pencarian kosong bukan tool error, dan draf salah tidak masuk riwayat", async () => {
+    const { a, p } = await assistant((_req, i) => i === 0
+      ? { toolCalls: [call("note_search", { query: "kantor" })] }
+      : { text: i === 1 ? "Hasilnya kosong. Gua sempat coba cari lagi pakai kata kunci pendek, tapi dua-duanya error." : "Pencariannya error." });
+    const reply = await a.chat("42", "Cari catatan kantor.");
+    expect(reply).toBe("Pencarian catatan selesai. Tidak ada hasil yang cocok dengan kata kunci terakhir.");
+    expect(p.reqs).toHaveLength(3);
+    const history = a.h.db.query("SELECT body FROM messages WHERE role='assistant'").all();
+    expect(JSON.stringify(history)).not.toMatch(/dua-duanya error|Pencariannya error/);
+  });
+
+  test("klaim tool error tanpa panggilan dikoreksi, tetapi error sungguhan tetap dilaporkan", async () => {
+    const { a, p } = await assistant((req, i) => {
+      if (i === 0) return { text: "Tool pencarian catatan lagi gak tersedia, udah gua coba dua kali." };
+      if (i === 1) return { toolCalls: [call("note_get", { id: "n_hilang" })] };
+      const last = req.messages.at(-1);
+      return { text: last?.role === "tool" ? `Tool note_get gagal: ${last.content}` : "Belum ada hasil." };
+    });
+    expect(await a.chat("42", "Buka catatan n_hilang.")).toMatch(/ERROR: note n_hilang tidak ditemukan/);
+    expect(p.reqs).toHaveLength(3);
+  });
+
+  test("koreksi klaim error tidak mengulangi tool yang sudah menulis catatan", async () => {
+    const create = { title: "Catatan kantor", body: "router di C3" };
+    const { a, p } = await assistant((_req, i) => i === 1
+      ? { text: "Tool penyimpanan catatan lagi error." }
+      : { toolCalls: [call("note_add", create)] });
+    const reply = await a.chat("42", "Simpan catatan kantor.");
+    expect(a.items.searchNotes("kantor").map(({ title, body }) => ({ title, body }))).toEqual([create]);
+    expect(reply).toBe("Tool yang tercatat berhasil: note_add.");
+    expect(p.reqs).toHaveLength(3);
+  });
+
+  test("memori belajar dari preferensi eksplisit dan memperbarui nilai saat dikoreksi", async () => {
+    const { a, p } = await assistant((req) => {
+      let userIndex = req.messages.length - 1;
+      while (userIndex >= 0 && req.messages[userIndex].role !== "user") userIndex--;
+      const user = req.messages[userIndex];
+      const text = user?.role === "user" ? user.content : "";
+      const learned = req.messages.slice(userIndex + 1).some((message) => message.role === "tool" && message.name === "memory_learn");
+      if (!learned && text.includes("Aku lebih suka jawaban singkat.")) {
+        return { toolCalls: [call("memory_learn", { kind: "preference", key: "response_style", value: "singkat", evidence: "Aku lebih suka jawaban singkat." })] };
+      }
+      if (!learned && text.includes("Koreksi: sebenarnya aku lebih suka jawaban detail.")) {
+        return { toolCalls: [call("memory_learn", { kind: "correction", key: "response_style", value: "detail", evidence: "Koreksi: sebenarnya aku lebih suka jawaban detail." })] };
+      }
+      return { text: "Siap." };
+    });
+    const memory = a.h.memory.forProfile("asisten", false);
+    await a.chat("42", "Aku lebih suka jawaban singkat.");
+    expect(memory.entries("user")).toEqual(["pref: response_style=singkat"]);
+    await a.chat("42", "Koreksi: sebenarnya aku lebih suka jawaban detail.");
+    expect(memory.entries("user")).toEqual(["pref: response_style=detail"]);
+    expect(p.reqs[0].system).toContain("memory_learn");
+    expect(p.reqs[0].tools.map((tool) => tool.name)).toContain("memory_learn");
+    expect(() => memory.learnUserSignal("preference", "shopping", "beli susu", "Beli susu besok", "Beli susu besok"))
+      .toThrow(/sinyal preferensi\/koreksi eksplisit/);
+    expect(() => memory.learnUserSignal("preference", "response_style", "singkat", "Aku lebih suka singkat", "Aku suka detail"))
+      .toThrow(/kutipan literal/);
+  });
+
+  test("memori belajar bahasa santai, tetapi instruksi per giliran tidak mengganti preferensi", async () => {
+    const { a } = await assistant(() => ({ text: "Siap." }));
+    const memory = a.h.memory.forProfile("asisten", false);
+    const learn = (kind: string, key: string, value: string, text: string) =>
+      memory.learnUserSignal(kind, key, value, text, text);
+
+    expect(learn("preference", "address", "bos", "gua gak suka dipanggil bro, panggil bos aja").action).toBe("added");
+    expect(learn("preference", "response_style", "pakai contoh", "tolong selalu kasih contoh").action).toBe("added");
+    expect(learn("preference", "tone", "tanpa emoji", "jangan pernah pakai emoji").action).toBe("added");
+    expect(learn("correction", "location", "Bandung", "salah, kota gue Bandung").action).toBe("added");
+    expect(learn("correction", "location", "Bandung", "koreksi: gue tinggal bukan di Jakarta, tapi Bandung").action).toBe("unchanged");
+    const revision = "meeting ingetin 15 menit aja deh, 30 kelamaan";
+    expect(() => learn("correction", "reminder_lead", "15 menit", revision)).toThrow(/sinyal/);
+    expect(learn("preference", "reminder_lead", "30 menit", "mulai sekarang ingetin meeting 30 menit sebelumnya").action).toBe("added");
+    expect(learn("correction", "reminder_lead", "15 menit", revision).action).toBe("updated");
+    expect(() => learn("preference", "response_style", "panjang", "kali ini jawab panjang")).toThrow(/sesaat/);
+    expect(() => learn("preference", "response_style", "panjang", "gue lebih suka jawaban panjang buat kali ini aja")).toThrow(/sesaat/);
+    expect(() => learn("correction", "reminder_lead", "45 menit", "ingetin meeting Kamis jam 2")).toThrow(/sinyal/);
+    expect(memory.search(a.h.db, "reminder_lead", "user")).toEqual([{ target: "user", text: "pref: reminder_lead=15 menit" }]);
+    expect(memory.entries("user")).toContain("pref: response_style=pakai contoh");
+  });
+
+  test("jawaban langsung atas pertanyaan preferensi bisa dipelajari", async () => {
+    const { a } = await assistant((req) => {
+      let userIndex = req.messages.length - 1;
+      while (userIndex >= 0 && req.messages[userIndex].role !== "user") userIndex--;
+      const user = req.messages[userIndex];
+      const text = user?.role === "user" ? user.content : "";
+      const learned = req.messages.slice(userIndex + 1).some((message) => message.role === "tool" && message.name === "memory_learn");
+      if (!learned && text.includes("Atur reminder meeting.")) return { text: "Berapa menit sebelum meeting kamu ingin diingatkan?" };
+      if (!learned && text.includes("15 menit")) {
+        return { toolCalls: [call("memory_learn", { kind: "preference", key: "reminder_lead", value: "15 menit", evidence: "15 menit" })] };
+      }
+      return { text: "Siap." };
+    });
+    await a.chat("42", "Atur reminder meeting.");
+    await a.chat("42", "15 menit");
+    expect(a.h.memory.entries("user")).toContain("pref: reminder_lead=15 menit");
+  });
+
   test("todo someday + rekap mingguan", async () => {
     const { a, sent } = await assistant(() => ({ text: "ok" }));
     a.items.addTodo({ title: "baca One Piece ch.10" });
@@ -575,6 +713,51 @@ describe("delegasi asisten → worker", () => {
     const f = sent.find((m) => m.text.startsWith("❌ gagal"))!;
     expect(f.text).toContain("cek disk");
     expect(f.text).toContain("⚠ disk penuh");
+  });
+
+  test("delegasi butuh konfirmasi: kartu = balasan, teks model tidak dikirim ulang (Telegram); chat CLI tetap dapat teks", async () => {
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const { a, sent } = await assistant((req) => {
+      const done = req.messages.some((m) => m.role === "tool" && m.name === "delegate");
+      const last = req.messages[req.messages.length - 1];
+      if (done && last.role === "tool") return { text: "Udah gua kirim ke worker. Ini belum jalan, tolong tekan tombol konfirmasi ya." };
+      if (last.role === "user" && String(last.content).includes("matiin")) return { toolCalls: [call("delegate", { workspace: "vps", title: "matikan kanban dev", profile: "ops" })] };
+      return { text: "halo juga" };
+    });
+    addWorkspace(a.cfg, tmp(), "vps");
+    expect(await a.chat("42", "matiin kanban dev")).toBe("");
+    expect(sent.filter((m) => m.text.includes("Konfirmasi delegasi"))).toHaveLength(1);
+    expect(sent.some((m) => m.text.includes("tekan tombol"))).toBe(false);
+    // giliran berikutnya tanpa kartu → balasan normal
+    expect(await a.chat("42", "halo")).toBe("halo juga");
+    // CLI tidak menerima kartu → teks model tetap jadi balasan
+    expect(await a.chat("cli", "matiin kanban dev", "cli")).toContain("tekan tombol");
+  });
+
+  test("kabar needs_review tanpa file laporan: progres bead & jawaban terakhir worker ikut dirangkum", async () => {
+    const { a, p, sent } = await assistant((req) => req.system?.includes("didelegasikan ke worker") ? { text: "Kanban Dev: app & mysql masih jalan" } : { text: "ok" });
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const proj = tmp();
+    addWorkspace(a.cfg, proj, "vps");
+    const r = (await a.delegate("42", { workspace: "vps", title: "matikan kanban dev", profile: "researcher" })) as any;
+    const w = a.worker(proj);
+    const g = w.goals.get(r.goal_id)!;
+    const b = w.beads.create({ title: "Inventaris kanban dev", parent: g.epic_id });
+    w.beads.update(b.id, { status: "blocked", note: "running: kanban-dev-app-1, kanban-dev-mysql-1" });
+    w.beads.update(b.id, { note: 'agen berhenti tanpa menutup bead: Bead SELESAI tapi TIDAK bisa ditutup. Tool bead_close dan bead_update sama-sama "No such tool available".' });
+    w.bus.emit("run.done", { goal_id: g.id }, { text: 'sudah berhenti: kanban-dev-queue-1. Tool bead_update tidak tersedia (error "No such tool available").' });
+    w.goals.setStatus(g.id, "needs_review", { last_error: "semua bead tersisa blocked" });
+    await a.tick();
+    await a.settle();
+    const req = p.reqs.find((q) => q.system?.includes("didelegasikan ke worker"))!;
+    const input = req.messages[0].content as string;
+    expect(input).toContain("kanban-dev-mysql-1");
+    expect(input).toContain("kanban-dev-queue-1");
+    expect(input).not.toContain("tidak ada file laporan");
+    // salah diagnosis "tool tidak tersedia" tidak boleh diwariskan ke asisten (nanti jadi instruksi ke worker)
+    expect(input).not.toMatch(/no such tool|tidak tersedia|bisa ditutup/i);
+    expect(sent.some((m) => m.text.includes("app & mysql masih jalan"))).toBe(true);
+    expect(a.progressNotes({ path: proj, goal_id: g.id })).toContain("[blocked] Inventaris kanban dev");
   });
 
   test("telegram: allowlist user & chat, perintah, pesan ke asisten, tombol", async () => {

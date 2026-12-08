@@ -13,6 +13,7 @@ import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.
 import { Discord } from "./integrations/discord.ts";
 import { checkGalleryFiles, cloneGalleryItem } from "./themes.ts";
 import { VERSION } from "./version.ts";
+import type { MemoryTarget } from "./memory.ts";
 
 const HELP = `pralite ${VERSION} — agent harness ringan
 
@@ -50,7 +51,7 @@ const HELP = `pralite ${VERSION} — agent harness ringan
 
   pralite bead list [--status s] | ready | show <id>
   pralite followup add "<catatan>" --in 30m [--goal <id>] [--bead <id>]
-  pralite memory [add <user|profile|project> "<teks>"] [--profile <nama>]
+  pralite memory [add <target> <teks> | search <query> [--target user|profile|project] [--limit N] | pin <aturan> | pins | unpin <n>] [--profile <nama>]
   pralite status
 
 Opsi global: --workspace <dir> (default: folder sekarang)`;
@@ -73,6 +74,8 @@ const { values: o, positionals: a } = parseArgs({
     days: { type: "string" },
     source: { type: "string" },
     runs: { type: "string" },
+    target: { type: "string" },
+    limit: { type: "string" },
     run: { type: "boolean" },
     status: { type: "string" },
     in: { type: "string" },
@@ -257,7 +260,15 @@ async function main() {
 
   if (cmd === "memory") {
     const m = h.memory.forProfile(o.profile ?? cfg.goal.defaultProfile);
-    if (sub === "add") console.log(m.add(rest[0], rest.slice(1).join(" ")));
+    if (sub === "add") return console.log(m.add(rest[0], rest.slice(1).join(" ")));
+    if (sub === "search") {
+      const target = o.target === undefined ? undefined : String(o.target) as MemoryTarget;
+      const hits = m.search(h.db, rest.join(" "), target, Number(o.limit ?? 5));
+      return console.log(hits.length ? JSON.stringify(hits, null, 2) : "(tidak ditemukan)");
+    }
+    if (sub === "pin") return console.log(`Instruksi dipin (${m.pin(rest.join(" "))} total).`);
+    if (sub === "pins") return console.log(m.standingEntries().map((entry, i) => `${i + 1}. ${entry}`).join("\n") || "(kosong)");
+    if (sub === "unpin") return console.log(`Instruksi tersisa: ${m.unpin(Number(rest[0]))}.`);
     return console.log(m.render());
   }
 

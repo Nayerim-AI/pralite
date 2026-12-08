@@ -7,6 +7,7 @@ import { loadConfig, type Config } from "../src/config.ts";
 import { Harness } from "../src/harness.ts";
 import { AgentMemory } from "../src/memory.ts";
 import type { ChatRequest, ChatResponse, Msg, Provider } from "../src/providers/types.ts";
+import { toolsFor, validateArgs } from "../src/agent/tools.ts";
 
 const dirs: string[] = [];
 const hs: Harness[] = [];
@@ -38,6 +39,7 @@ class Mock implements Provider {
   calls = 0;
   hangOnce = false;
   waitFollowup = false;
+  misfireOnce = false;
   available() { return true; }
   async chat(req: ChatRequest): Promise<ChatResponse> {
     this.calls++;
@@ -61,6 +63,10 @@ class Mock implements Provider {
       if (this.hangOnce) {
         this.hangOnce = false;
         await new Promise((_, rej) => req.signal?.addEventListener("abort", () => rej(Object.assign(new Error("abort"), { name: "AbortError" }))));
+      }
+      if (this.misfireOnce) {
+        this.misfireOnce = false;
+        return res('Tool bead_close tidak tersedia (error "No such tool available"). Bead tetap in_progress.');
       }
       const done = ms.some((m) => m.role === "tool" && m.name === "bead_close");
       if (done) return res("selesai");
@@ -113,6 +119,55 @@ describe("memori agen", () => {
     expect(m.entries("project")).toEqual(["pakai bun"]);
     expect(m.usage().project.cap).toBe(30);
   });
+
+  test("memory_search scopes profile and target and is exposed as a tool", async () => {
+    const cfg = ws();
+    const { h } = make(cfg);
+    const coder = h.memory.forProfile("coder");
+    coder.add("project", "Bun SQLite FTS5 powers local memory search.");
+    coder.add("profile", "Bun tests must pass before merging.");
+    h.memory.forProfile("reviewer").add("profile", "reviewer-private-memory-marker");
+    const hits = coder.search(h.db, "SQLite FTS5", "project");
+    expect(hits).toEqual([{ target: "project", text: "Bun SQLite FTS5 powers local memory search." }]);
+    expect(coder.search(h.db, "reviewer-private-memory-marker")).toEqual([]);
+    const tool = toolsFor("work", cfg).find((item) => item.def.name === "memory_search")!;
+    const addTool = toolsFor("work", cfg).find((item) => item.def.name === "memory_add")!;
+    expect(validateArgs(addTool.def.parameters, { target: "user", text: "pref: response_style=singkat" })).toMatch(/profile, project/);
+    const raw = await tool.run(
+      { query: "SQLite memory", target: "project" },
+      { cfg, beads: h.beads, memory: coder, followups: h.followups, db: h.db },
+    );
+    expect(JSON.parse(raw).results).toEqual(hits);
+  });
+
+  test("search prompt retrieves on demand and always includes bounded user pins", () => {
+    const cfg = ws({ memory: { promptMode: "search" } });
+    const { h } = make(cfg);
+    const memory = h.memory.forProfile("coder");
+    memory.add("profile", "long-term-profile-marker");
+    memory.add("project", "long-term-project-marker");
+    memory.pin("Jangan menyimpan token API ke memori.");
+    const system = h.goals.prompt("work").system;
+    expect(system).toContain("memory_search");
+    expect(system).toContain("Jangan menyimpan token API ke memori.");
+    expect(system).not.toContain("long-term-profile-marker");
+    expect(system).not.toContain("long-term-project-marker");
+    expect(memory.search(h.db, "profile marker", "profile")).toEqual([
+      { target: "profile", text: "long-term-profile-marker" },
+    ]);
+    expect(() => memory.pin("p".repeat(2001))).toThrow(/2000 karakter/);
+    expect(memory.unpin(1)).toBe(0);
+  });
+
+  test("memory entries reject delimiters, secrets, empty writes, and ambiguous edits", () => {
+    const m = new AgentMemory(ws());
+    m.add("project", "bun runs tests");
+    m.add("project", "bun formats source");
+    expect(() => m.remove("project", "bun")).toThrow(/lebih dari satu/i);
+    expect(() => m.add("project", "")).toThrow(/kosong/);
+    expect(() => m.add("project", "entry\n§\nentry")).toThrow(/pemisah/);
+    expect(() => m.add("project", "token=sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456")).toThrow(/kredensial/);
+  });
 });
 
 describe("goals", () => {
@@ -135,6 +190,26 @@ describe("goals", () => {
     await h.goals.start(g.id);
     expect(h.goals.get(g.id)!.status).toBe("needs_review");
     expect(h.beads.children(g.epic_id).some((b) => b.title.startsWith("Perbaiki"))).toBe(true);
+  });
+
+  test("model bilang tool 'No such tool available' → ditegur & lanjut, bead tidak jadi blocked", async () => {
+    const mock = new Mock();
+    mock.misfireOnce = true;
+    const { h } = make(ws(), mock);
+    const g = h.goals.create({ title: "Buat a.txt dan b.txt" });
+    await h.goals.start(g.id);
+    expect(h.goals.get(g.id)!.status).toBe("done");
+    expect(h.beads.children(g.epic_id).every((b) => b.status === "closed")).toBe(true);
+    expect(h.bus.recent(500).filter((e) => e.type === "run.tool_misfire")).toHaveLength(1);
+    const nudged = h.db.query("SELECT COUNT(*) n FROM messages WHERE body LIKE '%jalur yang salah%'").get() as any;
+    expect(nudged.n).toBe(1);
+  });
+
+  test("scrubToolMisfire membuang salah diagnosis tool, sisanya utuh", async () => {
+    const { scrubToolMisfire } = await import("../src/agent/loop.ts");
+    const t = 'Inventaris: app & mysql running. Tool bead_close tidak tersedia (error "No such tool available"). Bead TIDAK bisa ditutup.\ntestdb ambigu.';
+    expect(scrubToolMisfire(t)).toBe("Inventaris: app & mysql running. testdb ambigu.");
+    expect(scrubToolMisfire("biasa saja")).toBe("biasa saja");
   });
 
   test("budget habis → berhenti", async () => {
