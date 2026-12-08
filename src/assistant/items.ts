@@ -74,11 +74,14 @@ export class Items {
     return this.get(id)!;
   }
 
-  update(id: string, f: { status?: ItemStatus; progress?: string; title?: string; due_at?: number }) {
+  update(id: string, f: { status?: ItemStatus; progress?: string; title?: string; due_at?: number; body?: string; repeat?: string | null; tags?: string }) {
     const it = this.must(id);
+    if (f.repeat) parseRepeat(f.repeat);
     this.db
-      .query("UPDATE items SET status=COALESCE(?,status), progress=COALESCE(?,progress), title=COALESCE(?,title), due_at=COALESCE(?,due_at), retry_at=0, attempts=0, updated_at=? WHERE id=?")
-      .run(f.status ?? null, f.progress ?? null, f.title ?? null, f.due_at ?? null, now(), it.id);
+      .query("UPDATE items SET status=COALESCE(?,status), progress=COALESCE(?,progress), title=COALESCE(?,title), due_at=COALESCE(?,due_at), body=COALESCE(?,body), tags=COALESCE(?,tags), retry_at=0, attempts=0, updated_at=? WHERE id=?")
+      .run(f.status ?? null, f.progress ?? null, f.title ?? null, f.due_at ?? null, f.body ?? null, f.tags ?? null, now(), it.id);
+    // repeat boleh dikosongkan (null = sekali jalan), jadi tidak lewat COALESCE
+    if (f.repeat !== undefined) this.db.query("UPDATE items SET repeat=? WHERE id=?").run(f.repeat || null, it.id);
     return this.get(id)!;
   }
 

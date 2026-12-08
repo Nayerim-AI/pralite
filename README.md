@@ -33,7 +33,8 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Memori 3 lapis** | `~/.pralite/USER.md` (preferensi user, semua profile) · `~/.pralite/profiles/<nama>/MEMORY.md` (pelajaran profile, lintas proyek) · `<workspace>/.pralite/memory/PROJECT.md` (fakta proyek). Berbatas karakter, ditulis atomik. Memori 2 file lama dimigrasi otomatis. |
 | **Hemat token** | Prompt caching (bagian stabil system di depan + breakpoint; Claude `cache_control`, ChatGPT `prompt_cache_key`). Output tool lama dipangkas jadi stub **per batch** (`recall("#m<id>")` mengambil isi lengkap). Compaction di batas absolut (default 40k token) memakai model murah. Catatan serah-terima antar-bead. |
 | **Biaya & pemakaian** | Tiap panggilan LLM dicatat di tabel `llm_calls` (waktu, run, tujuan: utama/kompaksi/ringkasan sesi, provider, model asli, token `input / cacheRead / cacheWrite / output`, biaya, latensi). Alias Claude Code (`sonnet`/`opus`/`haiku`) dipetakan ke tabel harga `pricing`; provider langganan (`claude-code`, `chatgpt`) dicatat sebagai **setara harga API**, dipisah dari biaya yang benar-benar ditagih. Laporan menggabungkan workspace ini, asisten (Telegram), dan workspace terdaftar: `pralite usage --days 7 [--source S] [--runs 20]`, `/usage 7` di Telegram, tombol **pemakaian** di dashboard (grafik harian per model, hemat dari cache, riwayat run + transkrip). Budget goal dihitung dalam token berbobot (+ `budget_usd` opsional). |
-| **Koneksi** | Tombol **koneksi** di dashboard: status Telegram/Discord/terminal (ditulis tiap proses ke DB-nya, jadi proses `pralite assistant` yang terpisah ikut terlihat), heartbeat asisten, daftar sesi chat + transkrip & biayanya, delegasi ke proyek. Tautan langsung: `/#pemakaian`, `/#koneksi`. |
+| **Pantauan** | Halaman **beranda** (status, biaya hari ini, chat terbaru, agenda, error, timeline), **chat** (semua sesi Telegram/terminal/dashboard: transkrip, pencarian, live, kirim pesan lewat outbox asisten), **asisten** (reminder/todo/catatan/delegasi/memori), **sistem** (koneksi, proses, log event, config). |
+| **Koneksi** | Halaman **sistem** di dashboard: status Telegram/Discord/terminal (ditulis tiap proses ke DB-nya, jadi proses `pralite assistant` yang terpisah ikut terlihat), heartbeat asisten, daftar sesi chat + transkrip & biayanya, delegasi ke proyek. Tautan langsung: `/#/pemakaian`, `/#/sistem`, `/#/chat/<sesi>`. |
 | **Asisten** | Proses terpisah `pralite assistant` (Telegram): reminder (dikirim tanpa LLM, tidak dobel, berulang, snooze, tanda "terlambat"), todo someday + rekap mingguan, catatan, `search_history`, sesi auto-reset harian/diam lama/`/new`, delegasi ke worker di proyek lain. |
 | **Keamanan shell** | Kredensial (token provider/bot) tidak diwariskan ke shell agen. Opsional `tools.sandbox: "bwrap" \| "docker"`: hanya workspace yang bisa ditulis, `~/.pralite`, `~/.ssh`, kredensial Anthropic/OpenCode disembunyikan, jaringan bisa diputus. |
 | **Dashboard** | KPI, goals (progres, budget, biaya, profile), aktivitas live (SSE), kanban, runs + transkrip (+ cache hit & biaya), follow-up, memori 3 lapis, alokasi context & pemakaian 24 jam. |
@@ -61,7 +62,7 @@ Pralite membuka proses baru per request dan mengirim riwayatnya sendiri. Bagian 
 Konfigurasi: `~/.pralite/config.json` (global) lalu `pralite.config.json` di workspace (lihat `DEFAULTS` di `src/config.ts`). Zona waktu user: `timezone` (default `Asia/Jakarta`) — waktu ISO tanpa offset ditafsirkan di zona ini, bukan zona server.
 Kredensial: `~/.pralite/auth.json` (di luar repo). Data run: `<workspace>/.pralite/pralite.db`. Folder global bisa dipindah dengan env `PRALITE_HOME`.
 
-`bun test` — 60 test (pemakaian lintas sumber & koneksi, beads, memori 3 lapis & migrasi, goals, profile & reviewer, watcher, follow-up, parser SSE, failover, caching & biaya, stub/recall, compaction model murah, sandbox, asisten, delegasi, Telegram).
+`bun test` — 64 test (pantauan dashboard & outbox, pemakaian lintas sumber & koneksi, beads, memori 3 lapis & migrasi, goals, profile & reviewer, watcher, follow-up, parser SSE, failover, caching & biaya, stub/recall, compaction model murah, sandbox, asisten, delegasi, Telegram).
 
 ## Profile
 
@@ -134,7 +135,7 @@ Satu goal = satu **sesi**. Tampilan tengah seperti notebook: tiap langkah (bead)
 - **+ sisipkan langkah** di antara sel: bead baru, langkah sesudahnya otomatis menunggu langkah baru itu.
 - **Ganti model**: dropdown kanan atas (default semua goal) dan di kolom instruksi (khusus goal ini). Juga `pralite model opencode-go/kimi-k3`, `pralite model goal <id> chatgpt/gpt-6.2-sol`, atau `!model ...` di Discord.
 - Panel kanan: file yang berubah + diff (`git status`), memori, runs/transkrip, log live.
-- Keyboard: `j`/`k` pindah sesi, `/` instruksi, `n` sesi baru, `1`–`4` tab kanan, `u` pemakaian, `c` koneksi, `ctrl+k` cari sesi.
+- Keyboard: `j`/`k` pindah sesi, `/` instruksi, `n` sesi baru, `1`–`4` tab kanan, `ctrl+k` cari sesi; halaman: `b` beranda, `c` chat, `a` asisten, `o` goal, `u` pemakaian, `s` sistem.
 
 ## Versi & rilis
 

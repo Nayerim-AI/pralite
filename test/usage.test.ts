@@ -239,5 +239,15 @@ describe("gateway", () => {
     const ch = await (await fetch(`${base}/api/channels`)).json();
     expect(ch.channels.map((c: any) => c.id)).toEqual(["dashboard", "telegram", "discord", "cli"]);
     expect((await fetch(`${base}/api/usage/report?source=nope`)).status).toBe(400);
+    // pantauan
+    const ov = await (await fetch(`${base}/api/overview`)).json();
+    expect(ov.goals.total).toBe(0);
+    expect((await (await fetch(`${base}/api/chat/sessions`)).json()).sessions).toEqual([]);
+    expect((await (await fetch(`${base}/api/system/info`)).json()).version).toBeTruthy();
+    expect((await (await fetch(`${base}/api/system/events?level=error`)).json()).events).toBeArray();
+    // tanpa DB asisten: kirim ditolak dengan pesan jelas
+    const sendRes = await fetch(`${base}/api/chat/send`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: "42", text: "hai" }) });
+    expect(sendRes.status).toBe(400);
+    expect((await sendRes.json()).error).toContain("DB asisten");
   });
 });

@@ -15,6 +15,7 @@ import { channelsReport, sessionTranscript } from "./channels.ts";
 import { parseWhen } from "./followups.ts";
 import type { Harness } from "./harness.ts";
 import { renderLoginPage } from "./login-page.ts";
+import { assistantItems, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, delegationsReport, itemAction, outboxList, overview, systemEvents, systemInfo } from "./monitor.ts";
 import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
 import { checkPin, hashPin, LoginRateLimiter, resolvePin, sameText, signSessionCookie, verifySessionCookie } from "./pin.ts";
 import { AuthStore } from "./providers/auth-store.ts";
@@ -164,6 +165,26 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if (p === "/api/channels") return json(channelsReport(h, { host: hostname, port: server.port }));
     if ((r = p.match(/^\/api\/channels\/sessions\/([\w-]+)$/))) return json(sessionTranscript(h, r[1]));
     if (p === "/api/profiles") return json(h.state().profiles);
+
+    // ---- pantauan: beranda, chat asisten, item asisten, sistem
+    const sp = url.searchParams;
+    if (p === "/api/overview") return json(overview(h, { host: hostname, port: server.port }));
+    if (p === "/api/chat/pulse") return json(chatPulse(h));
+    if (p === "/api/chat/sessions") return json(chatSessions(h, { channel: sp.get("channel"), chat: sp.get("chat"), days: Number(sp.get("days") ?? 0) || undefined, limit: Number(sp.get("limit") ?? 200) }));
+    if (p === "/api/chat/search") return json(chatSearch(h, sp.get("q") ?? ""));
+    if (p === "/api/chat/send" && m === "POST") return json(chatSend(h, body), 201);
+    if (p === "/api/chat/outbox") return json(outboxList(h));
+    if ((r = p.match(/^\/api\/chat\/sessions\/([\w-]+)$/))) return json(chatTranscript(h, r[1]));
+    if (p === "/api/assistant/items" && m === "GET") return json(assistantItems(h));
+    if (p === "/api/assistant/items" && m === "POST") return json(itemAction(h, body));
+    if (p === "/api/assistant/delegations") return json(delegationsReport(h));
+    if (p === "/api/memory" && m === "GET") {
+      const mem = h.memory.forProfile(sp.get("profile") || h.cfg.goal.defaultProfile, sp.get("project") !== "0");
+      const targets = sp.get("project") === "0" ? (["user", "profile"] as const) : (["user", "profile", "project"] as const);
+      return json({ profile: sp.get("profile") || h.cfg.goal.defaultProfile, usage: mem.usage(), entries: Object.fromEntries(targets.map((t) => [t, mem.entries(t)])) });
+    }
+    if (p === "/api/system/events") return json(systemEvents(h, { level: sp.get("level"), source: sp.get("source"), limit: Number(sp.get("limit") ?? 300) }));
+    if (p === "/api/system/info") return json(systemInfo(h));
     if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(model|instruct|steps|profile)$/)) && m === "POST") {
       const [, id, act] = r;
       if (!h.goals.get(id)) return json({ error: "goal tidak ada" }, 404);

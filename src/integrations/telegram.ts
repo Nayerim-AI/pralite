@@ -13,6 +13,7 @@
  */
 import type { Assistant, Button, Notifier } from "../assistant/assistant.ts";
 import { setChannelState } from "../channels.ts";
+import { kvGet, kvSet } from "../db.ts";
 import { usageReport, usageText } from "../usage.ts";
 
 const MAX = 4000;
@@ -111,6 +112,7 @@ export class Telegram implements Notifier {
       if (m.chat.type === "private") await this.send(chatId, `⛔ Belum diizinkan. Tambahkan ID kamu (${userId}) ke telegram.allowUsers di ~/.pralite/config.json lalu restart asisten.`);
       return;
     }
+    this.remember(chatId, m);
     const text = String(m.text).trim();
     const cmd = /^\/(\w+)(?:@\w+)?\s*(.*)$/s.exec(text);
     if (cmd) {
@@ -120,6 +122,16 @@ export class Telegram implements Notifier {
     void this.api("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
     const reply = await this.a.chat(chatId, text, "telegram");
     await this.send(chatId, reply);
+  }
+
+  /** nama chat untuk dashboard (kv `chat:<id>`), ditulis hanya kalau berubah */
+  private remember(chatId: string, m: any) {
+    try {
+      const f = m.from ?? {};
+      const name = m.chat.type === "private" ? [f.first_name, f.last_name].filter(Boolean).join(" ") : m.chat.title;
+      const v = JSON.stringify({ name: name || null, username: (m.chat.type === "private" ? f.username : m.chat.username) || null, type: m.chat.type });
+      if (kvGet(this.a.h.db, `chat:${chatId}`) !== v) kvSet(this.a.h.db, `chat:${chatId}`, v);
+    } catch {}
   }
 
   private async command(chatId: string, cmd: string, arg: string): Promise<string | undefined> {

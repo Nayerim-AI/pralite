@@ -1,0 +1,110 @@
+// Pralite — helper bersama semua halaman dashboard.
+
+export const $ = (s, el = document) => el.querySelector(s);
+export const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+export const fmt = new Intl.NumberFormat("id-ID");
+export const short = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1).replace(".", ",") + " jt" : n >= 1e3 ? Math.round(n / 1e3) + "rb" : String(Math.round(n ?? 0)));
+export const usd = (n) => (!n ? "$0" : n >= 1 ? `$${n.toFixed(2)}` : n >= 0.01 ? `$${n.toFixed(3)}` : `$${n.toFixed(4)}`);
+export const ago = (ms) => {
+  if (!ms) return "—";
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 0) return "baru saja";
+  if (s < 60) return `${s} dtk lalu`;
+  if (s < 3600) return `${Math.round(s / 60)} mnt lalu`;
+  if (s < 86400) return `${Math.round(s / 3600)} jam lalu`;
+  return `${Math.round(s / 86400)} hari lalu`;
+};
+/** jam saja kalau hari ini, selain itu tanggal + jam */
+export const stamp = (v) => {
+  if (v == null) return "—";
+  const d = new Date(v), now = new Date();
+  const hm = d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return hm;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return `kemarin ${hm}`;
+  return `${d.toLocaleDateString("id-ID", { day: "numeric", month: "short", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) })} ${hm}`;
+};
+/** waktu ke depan: "hari ini 10:00", "besok 08:00", "12 Des 09:00" */
+export const when = (ms) => {
+  const d = new Date(ms), now = new Date();
+  const hm = d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+  const days = Math.round((new Date(d.toDateString()) - new Date(now.toDateString())) / 864e5);
+  return days === 0 ? `hari ini ${hm}` : days === 1 ? `besok ${hm}` : days === -1 ? `kemarin ${hm}` : `${d.toLocaleDateString("id-ID", { weekday: "short", day: "numeric", month: "short" })} ${hm}`;
+};
+export const dayKey = (ms) => new Date(ms).toDateString();
+export const dayTitle = (ms) => {
+  const d = new Date(ms), now = new Date();
+  const diff = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
+  if (diff === 0) return "hari ini";
+  if (diff === 1) return "kemarin";
+  return d.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) });
+};
+/** nilai untuk <input type=datetime-local> dari epoch ms (zona waktu browser) */
+export const toLocalInput = (ms) => {
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+export const api = (path, body, method = "POST") =>
+  fetch(path, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => {
+    if (r.status === 401) { location.replace("/login"); throw new Error("butuh login"); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.status);
+    return j;
+  });
+export const get = (path) =>
+  fetch(path).then(async (r) => {
+    if (r.status === 401) { location.replace("/login"); throw new Error("butuh login"); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok && j?.error) throw new Error(j.error);
+    return j;
+  });
+
+export const CH_ICON = { dashboard: "▣", telegram: "✈", discord: "◆", cli: "›_" };
+export const CH_LABEL = { dashboard: "dashboard", telegram: "Telegram", discord: "Discord", cli: "terminal" };
+
+// ---------- markdown kecil & aman (escape dulu, baru format) ----------
+export function inline(s) {
+  return s
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+}
+export function md(text) {
+  const lines = esc(text).split("\n");
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^```/.test(l)) {
+      const buf = [];
+      while (++i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i]);
+      out.push(`<pre>${buf.join("\n")}</pre>`);
+    } else if (/^\s*\|.*\|\s*$/.test(l)) {
+      const rows = [];
+      for (; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) rows.push(lines[i]);
+      i--;
+      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
+      const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r));
+      const [head, ...rest] = body;
+      out.push(`<div class="tbl"><table><thead><tr>${cells(head).map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rest.map((r) => `<tr>${cells(r).map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+    } else if (/^#{1,4}\s/.test(l)) {
+      const n = Math.min(4, l.match(/^#+/)[0].length + 1);
+      out.push(`<h${n}>${inline(l.replace(/^#+\s/, ""))}</h${n}>`);
+    } else if (/^\s*([-*]|\d+\.)\s/.test(l)) {
+      const ordered = /^\s*\d+\./.test(l);
+      const items = [];
+      for (; i < lines.length && /^\s*([-*]|\d+\.)\s/.test(lines[i]); i++) items.push(`<li>${inline(lines[i].replace(/^\s*([-*]|\d+\.)\s/, ""))}</li>`);
+      i--;
+      out.push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`);
+    } else if (l.trim()) {
+      const para = [l];
+      while (i + 1 < lines.length && lines[i + 1].trim() && !/^(```|#{1,4}\s|\s*\||\s*([-*]|\d+\.)\s)/.test(lines[i + 1])) para.push(lines[++i]);
+      out.push(`<p>${inline(para.join("<br>"))}</p>`);
+    }
+  }
+  return `<div class="md">${out.join("")}</div>`;
+}
+
