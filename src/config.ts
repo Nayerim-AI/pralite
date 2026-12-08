@@ -14,6 +14,8 @@ export interface Config {
     host: string;
     /** token dashboard/API (atau env PRALITE_TOKEN) */
     token?: string;
+    /** PIN opsional 4–12 digit untuk login dashboard (atau env PRALITE_PIN / `pralite pin set`) */
+    pin?: string;
     /** nama host tambahan yang diizinkan tanpa token (anti DNS rebinding) */
     allowedHosts: string[];
   };

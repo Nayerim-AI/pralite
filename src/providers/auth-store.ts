@@ -14,8 +14,15 @@ export interface ChatgptAuth {
   model?: string;
 }
 
+export interface GatewayPinAuth {
+  hash: string;
+  salt: string;
+  updatedAt: number;
+}
+
 export interface AuthData {
   hostId?: string;
+  gatewayPin?: GatewayPinAuth;
   chatgpt?: ChatgptAuth;
   opencodeGo?: { key: string };
   /** opsional; default pakai profil OAuth `ant auth login` */
