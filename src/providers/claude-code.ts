@@ -54,6 +54,22 @@ export function parseCliUsage(result: any, requested: string) {
   return { model: main?.name ?? requested, usage: sum, costUsd: cost };
 }
 
+/**
+ * Klasifikasi error hasil CLI. Utamakan field terstruktur (`api_error_status`, `api_error`) — teksnya berubah-ubah
+ * (mis. "You've hit your 5-hour limit · resets 6am (UTC)"), regex hanya cadangan.
+ */
+export function classifyCliError(result: any, stderr = "", code: number | null = 1): { kind: "limit" | "auth" | "transient" | "fatal"; message: string } {
+  const detail = [result?.result, result?.api_error, ...(Array.isArray(result?.errors) ? result.errors : []), stderr].filter(Boolean).join(" ");
+  const status = Number(result?.api_error_status) || 0;
+  const kind = status === 429 || /usage_limit|rate.limit|usage limit|hit your (\S+ )?limit|\b429\b|out of (extra usage|credits)/i.test(detail) ? "limit"
+    : status === 401 || status === 403 || /not logged in|authenticat|unauthorized|\b40[13]\b/i.test(detail) ? "auth"
+    : status >= 500 || /overloaded|service unavailable|connection (reset|refused)|timed out|\b(500|502|503|504|529)\b/i.test(detail) ? "transient"
+    : "fatal";
+  const said = String(result?.result ?? stderr ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
+  const label = kind === "limit" ? "kuota Claude Code habis" : `Claude Code gagal (${result?.subtype ?? `exit ${code}`}, ${kind})`;
+  return { kind, message: said ? `${label}: ${said}` : `${label}.` };
+}
+
 const responseSchema = {
   type: "object",
   properties: {
@@ -158,12 +174,8 @@ export class ClaudeCodeProvider implements Provider {
     let result;
     try { result = JSON.parse(stdout); } catch {}
     if (code !== 0 || result?.type !== "result" || result?.is_error || result?.subtype !== "success") {
-      const detail = [result?.result, ...(Array.isArray(result?.errors) ? result.errors : []), stderr].join(" ");
-      const kind = /rate.limit|usage limit|hit your limit|429|out of (extra usage|credits)/i.test(detail) ? "limit"
-        : /not logged in|authenticat|unauthorized|401|403/i.test(detail) ? "auth"
-        : /overloaded|service unavailable|connection (reset|refused)|timed out|\b(500|502|503|504|529)\b/i.test(detail) ? "transient"
-        : "fatal";
-      throw new ProviderError(`Claude Code gagal (${result?.subtype ?? `exit ${code}`}, ${kind}).`, kind, this.name);
+      const { kind, message } = classifyCliError(result, stderr, code);
+      throw new ProviderError(message, kind, this.name);
     }
     const answer = hasTools ? result.structured_output : { text: result.result, toolCalls: [] };
     if (typeof answer?.text !== "string" || !Array.isArray(answer.toolCalls) ||
