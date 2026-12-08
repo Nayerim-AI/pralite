@@ -6,8 +6,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.8.1] — 2026-12-08
+
 ### Diperbaiki
-- **Balasan pertama di chat dashboard langsung muncul** saat sesi baru terbentuk, tanpa perlu memuat ulang halaman.
+- **Balasan pertama di chat dashboard langsung muncul** saat sesi baru terbentuk, tanpa perlu memuat ulang halaman. (#38)
 
 ## [0.8.0] — 2026-12-08
 
@@ -239,7 +241,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.8.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/Nayerim-AI/pralite/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Nayerim-AI/pralite/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Nayerim-AI/pralite/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/Nayerim-AI/pralite/compare/v0.6.2...v0.6.3
