@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="gallery.css" />
   <link rel="stylesheet" href="inspector.css" />
+  <link rel="stylesheet" href="office/office.css" />
 </head>
 <body>
   <header class="top">
@@ -52,11 +53,14 @@
       <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
     </span>
     <button id="panelToggle" class="insp-only" aria-pressed="false" title="inspektur workspace: files, changes, commits, memori, runs, log  (\)">panel</button>
+    <button id="officeToggle" class="hidden" aria-pressed="false" title="buka/tutup Pixel Office  (ctrl+shift+i)">kantor</button>
     <button id="galleryBtn" title="Galeri Tema, Layout & Mod  (g · ctrl+shift+l)">galeri</button>
     <button id="pinBtn" title="atur PIN login dashboard">pin</button>
     <button id="logoutBtn" class="hidden" title="keluar sesi">keluar</button>
     <span id="conn" class="conn" title="koneksi live">● live</span>
   </header>
+
+  <section id="officeStage" class="office-stage hidden" aria-label="kantor pixel agen"></section>
 
   <div class="app-body">
     <div class="app-main">

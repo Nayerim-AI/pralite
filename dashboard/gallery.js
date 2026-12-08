@@ -56,13 +56,24 @@ function renderLayoutPreview(layout, catalog, preferredApp) {
   const sideBlock = side === "hidden" ? "" : `<div class="mini-pane" style="${sideStyle}${side === "right" ? "order:2;" : ""}"><div class="mini-line" style="width:72%;background:${p.accent}"></div><div class="mini-line" style="width:88%;background:${p.muted}"></div><div class="mini-line" style="width:64%;background:${p.muted}"></div><div class="mini-line" style="width:76%;background:${p.muted}"></div></div>`;
   const inspBlock = insp === "hidden" ? "" : `<div class="mini-pane" style="${sideStyle}${insp === "bottom" ? "grid-column:1 / -1;height:24px;" : "order:3;"}"><div class="mini-line" style="width:45%;background:${p.blue}"></div><div class="mini-line" style="width:80%;background:${p.muted}"></div><div class="mini-line" style="width:65%;background:${p.muted}"></div></div>`;
   const nbBlock = `<div class="mini-pane" style="${paneStyle}order:1;"><div class="mini-line" style="width:55%;height:5px;background:${p.text}"></div><div class="mini-card" style="background:${p.s1};border:1px solid ${p.line};border-radius:${Math.max(2, r - 2)}px;"><div class="mini-line" style="width:40%;background:${p.done}"></div><div class="mini-line" style="width:90%;background:${p.muted}"></div></div><div class="mini-card" style="background:${p.s1};border:1px solid ${p.line};border-radius:${Math.max(2, r - 2)}px;"><div class="mini-line" style="width:32%;background:${p.amber}"></div><div class="mini-line" style="width:78%;background:${p.muted}"></div></div></div>`;
+  const hasOffice = Boolean(st.office || layout.id === "office");
+  const officeStrip = hasOffice
+    ? `<div style="position:relative;overflow:hidden;border:1px solid ${p.line};border-radius:${Math.min(r, 5)}px;background:linear-gradient(to bottom, #f8ecdb 64%, #b8906e 64%, #b8906e 68%, #dcae7e 68%);display:flex;align-items:flex-end;justify-content:space-around;padding:3px 6px;">
+        <span style="width:16px;height:14px;background:#9cc3e6;border:2px solid #fffaf2;border-radius:2px;align-self:flex-start;"></span>
+        <span style="width:14px;height:10px;background:#7fd1b9;border:1px solid #5b4a5e;border-radius:2px;"></span>
+        <span style="width:14px;height:10px;background:#f2b866;border:1px solid #5b4a5e;border-radius:2px;"></span>
+        <span style="width:16px;height:14px;background:#9cc3e6;border:2px solid #fffaf2;border-radius:2px;align-self:flex-start;"></span>
+        <span style="width:14px;height:10px;background:#9b8fd6;border:1px solid #5b4a5e;border-radius:2px;"></span>
+      </div>`
+    : "";
 
-  return `<div class="mini-win" style="background:${desk};color:${p.text};gap:${Math.max(3, gap)}px;">
+  return `<div class="mini-win" style="background:${desk};color:${p.text};gap:${Math.max(3, gap)}px;${hasOffice ? "grid-template-rows:16px 32px 1fr 10px;" : ""}">
     <div class="mini-top" style="background:${topBg};color:${topFg};border:1px solid ${p.line};border-radius:${Math.min(r, 6)}px;">
       <span class="mini-dots"><i style="background:${p.red}"></i><i style="background:${p.amber}"></i><i style="background:${p.done}"></i></span>
       <span style="opacity:.9;font-weight:700;">pralite</span>
       <span style="margin-left:auto;width:28px;height:4px;border-radius:99px;background:${surface === "retro" ? "#fff" : p.accent};"></span>
     </div>
+    ${officeStrip}
     <div class="mini-body" style="grid-template-columns:${cols};gap:${Math.max(3, gap)}px;">
       ${sideBlock}${nbBlock}${inspBlock}
     </div>
@@ -87,7 +98,15 @@ function renderThemePreview(theme) {
 }
 
 function renderModPreview(mod, enabled) {
+  const miniStrip = mod.id === "office"
+    ? `<div style="height:26px;margin-bottom:6px;border-radius:5px;border:1px solid var(--line);background:linear-gradient(to bottom, #f8ecdb 64%, #b8906e 64%, #b8906e 68%, #dcae7e 68%);display:flex;align-items:flex-end;justify-content:space-around;padding:2px 6px;">
+        <span style="width:12px;height:10px;background:#7fd1b9;border-radius:2px;"></span>
+        <span style="width:12px;height:10px;background:#f2b866;border-radius:2px;"></span>
+        <span style="width:12px;height:10px;background:#9b8fd6;border-radius:2px;"></span>
+      </div>`
+    : "";
   return `<div class="mini-mod">
+    ${miniStrip}
     <div class="mini-mod-slot">slot: ${esc(mod.slot)} ${enabled ? "· terpasang" : ""}</div>
     <p>${esc(mod.description)}</p>
     <div style="display:flex;gap:6px;flex-wrap:wrap;">${mod.tags.slice(0, 3).map((t) => `<span class="gal-badge">${esc(t)}</span>`).join("")}</div>

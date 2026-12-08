@@ -1,6 +1,7 @@
 // Pralite ADE — notebook. Vanilla JS: /api/state + SSE /api/events.
 import { createGalleryController } from "./gallery.js";
 import { createInspectorController } from "./inspector.js";
+import { createOfficeController } from "./office/office.js";
 import { createUsageController } from "./usage.js";
 import { createPages } from "./pages.js";
 import { $, esc, fmt, md, modelOptions, short } from "./util.js";
@@ -79,6 +80,7 @@ function route() {
   else if (p === "sistem") { usage.openConn(); pages.show("sistem", arg); }
   else pages.show(p, arg);
   if (p === "goal" || p === "chat") inspector?.syncLayout();
+  office?.update({ selectedGoalId: sel, currentPage: p });
 }
 
 let toastT;
@@ -158,9 +160,81 @@ function applyResolvedLook(payload) {
   try {
     localStorage.setItem("pralite.look.cache", JSON.stringify({ vars: allVars, colorScheme: root.style.colorScheme, attrs }));
   } catch {}
+  syncOfficeState(r);
   inspector?.syncLayout();
   if (S) renderModWidgets();
 }
+
+let officeCollapsed = localStorage.getItem("pralite.office.collapsed") === "1";
+let lastOfficeEnabled = false;
+let officeExtra = { channels: null, delegations: null, fsInfo: null };
+let officeExtraAt = 0;
+
+async function refreshOfficeExtra(force = false) {
+  if (!office?.isShown()) return;
+  if (!force && Date.now() - officeExtraAt < 8000) return;
+  officeExtraAt = Date.now();
+  try {
+    const [ch, dl, fi] = await Promise.all([
+      get("/api/channels").catch(() => null),
+      get("/api/assistant/delegations").catch(() => null),
+      officeExtra.fsInfo ? Promise.resolve(officeExtra.fsInfo) : get("/api/fs/info").catch(() => null),
+    ]);
+    if (ch) officeExtra.channels = ch;
+    if (dl) officeExtra.delegations = dl;
+    if (fi) officeExtra.fsInfo = fi;
+    office?.update({ ...officeExtra, state: S, selectedGoalId: sel, currentPage: page });
+  } catch {}
+}
+
+function syncOfficeState(resolved) {
+  if (!resolved) return;
+  const modIds = new Set((resolved.enabledMods ?? []).map((m) => m.widget ?? m.id));
+  const enabled = Boolean(resolved.structure?.office) || modIds.has("office");
+  if (enabled && !lastOfficeEnabled) {
+    officeCollapsed = false;
+    localStorage.setItem("pralite.office.collapsed", "0");
+  }
+  lastOfficeEnabled = enabled;
+  office.setConfig({
+    enabled,
+    isCollapsed: officeCollapsed,
+    weather: Boolean(resolved.structure?.officeWeather),
+  });
+  const btn = $("#officeToggle");
+  if (btn) {
+    btn.classList.toggle("hidden", !enabled);
+    btn.setAttribute("aria-pressed", String(enabled && !officeCollapsed));
+  }
+  if (enabled && !officeCollapsed) refreshOfficeExtra(true);
+}
+
+function toggleOffice(force) {
+  if (!office.isEnabled()) {
+    showLookToast("Aktifkan Layout 'Pixel Office' atau Mod 'Pixel Office Strip' di Galeri");
+    return;
+  }
+  officeCollapsed = force === undefined ? !officeCollapsed : !force;
+  localStorage.setItem("pralite.office.collapsed", officeCollapsed ? "1" : "0");
+  syncOfficeState(lookPayload?.resolved);
+}
+
+const office = createOfficeController({
+  container: $("#officeStage"),
+  onFocusGoal: (id) => go(`goal/${id}`),
+  onFocusBead: (goalId, beadId) => {
+    if (goalId) {
+      view.set(goalId, "proses");
+      openCells.add(beadId);
+      loadSteps(beadId);
+      if (page !== "goal" || sel !== goalId) go(`goal/${goalId}`);
+      else renderNotebook();
+    }
+  },
+  onFocusChat: () => go("chat"),
+  onFocusDelegations: () => go("asisten/delegasi"),
+  onToggleVisible: (next) => toggleOffice(next),
+});
 
 const gallery = createGalleryController({
   api,
@@ -351,6 +425,7 @@ function render() {
   $("#slVer").textContent = S.version ? `v${S.version}` : "";
   $("#slProc").textContent = `${(S.process.rss / 1e6).toFixed(0)} MB · ${S.owner.split(":")[0]}`;
   renderModWidgets();
+  office?.update({ ...officeExtra, state: S, selectedGoalId: sel, currentPage: page });
 }
 
 function renderModWidgets() {
@@ -667,6 +742,7 @@ function connect() {
     if (e.type === "model.changed") loadModels();
     if (e.type === "look.changed") loadLook();
     if (e.type !== "tool.start") soon();
+    if (/^(assistant\.outbox|assistant\.delegated|goal\.status|run\.done)$/.test(e.type)) refreshOfficeExtra(true);
     if (e.goal_id === sel && /^(tool\.end|llm\.response|goal\.status|run\.done|beads\.changed)$/.test(e.type)) loadHasil(800);
   };
 }
@@ -683,6 +759,7 @@ function selectGoal(id) {
   render();
   renderModelSelects();
   loadHasil();
+  office?.update({ ...officeExtra, state: S, selectedGoalId: sel, currentPage: page });
 }
 
 function togglePanel(force) {
@@ -774,6 +851,7 @@ document.addEventListener("click", async (ev) => {
     if (t.id === "prevClose") return $("#prevDlg").close();
     if (t.id === "prevDownload") return download($("#prevDlg").dataset.path);
     if (t.id === "galleryBtn") return gallery.toggle();
+    if (t.id === "officeToggle") return toggleOffice();
     if (t.id === "panelToggle") return togglePanel();
     if (t.id === "modelRefresh") return loadModels(true);
     if (d.cmdAct) {
@@ -905,6 +983,11 @@ document.addEventListener("keydown", async (ev) => {
     try { await gallery.cycleLayout(); } catch {}
     return;
   }
+  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "i") {
+    ev.preventDefault();
+    toggleOffice();
+    return;
+  }
   const ae = document.activeElement;
   const typing = /INPUT|TEXTAREA|SELECT/.test(ae?.tagName ?? "") || Boolean(ae?.isContentEditable) || Boolean(ae?.closest?.(".cm-editor")) || document.querySelector("dialog[open]");
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k" && !ae?.closest?.(".cm-editor")) { ev.preventDefault(); $("#sessionFilter").focus(); return; }
@@ -1024,3 +1107,4 @@ connect();
 window.addEventListener("hashchange", route);
 route();
 setInterval(() => soon(), 15_000);
+setInterval(() => refreshOfficeExtra(false), 10_000);
