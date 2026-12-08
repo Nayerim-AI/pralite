@@ -9,9 +9,8 @@ goals, watcher, follow-up, `.beads` bawaan + kanban, memori agen berbatas, dan d
 bun install
 bun run demo                      # demo tanpa API key → http://127.0.0.1:18799
 
-# provider (urutan default: chatgpt → opencode-go → claude, failover otomatis)
-bun src/cli.ts login chatgpt      # Sign in with ChatGPT (pakai ChatGPT plan)
-bun src/cli.ts login opencode-go  # API key OpenCode Go (atau --from-opencode / env OPENCODE_API_KEY)
+# provider (urutan default: claude-code → claude, failover otomatis)
+claude auth login --claudeai     # provider utama, pakai langganan Claude
 bun src/cli.ts login claude       # OAuth Claude Console via `ant auth login` (atau --key / env ANTHROPIC_API_KEY)
 bun src/cli.ts providers
 
@@ -36,7 +35,25 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Keamanan shell** | Kredensial (token provider/bot) tidak diwariskan ke shell agen. Opsional `tools.sandbox: "bwrap" \| "docker"`: hanya workspace yang bisa ditulis, `~/.pralite`, `~/.ssh`, kredensial Anthropic/OpenCode disembunyikan, jaringan bisa diputus. |
 | **Dashboard** | KPI, goals (progres, budget, biaya, profile), aktivitas live (SSE), kanban, runs + transkrip (+ cache hit & biaya), follow-up, memori 3 lapis, alokasi context & pemakaian 24 jam. |
 
-**Catatan Claude:** login memakai OAuth Claude Console (CLI resmi `ant`), ditagih ke organisasi Console per token — bukan ke langganan claude.ai Pro/Max. Default model `claude-opus-5-5`, effort `high`, thinking adaptif, server-side fallback saat ditolak classifier. Atur di `provider.claude` pada config.
+**Catatan fallback Claude Console:** login memakai OAuth Claude Console (CLI resmi `ant`), ditagih ke organisasi Console per token — bukan ke langganan claude.ai Pro/Max. Default model `claude-opus-5-5`, effort `high`, thinking adaptif, server-side fallback saat ditolak classifier. Atur di `provider.claude` pada config.
+
+### Claude Code dengan langganan pribadi
+
+Pasang Claude Code resmi dan jalankan `claude auth login --claudeai` di akun OS yang menjalankan Pralite. Cek login dengan `claude auth status`. Kalau sudah punya override `provider.order`, samakan urutannya dengan default berikut di `pralite.config.json` di workspace atau `~/.pralite/config.json` untuk asisten pribadi:
+
+```json
+{
+  "provider": {
+    "order": ["claude-code", "claude"],
+    "claudeCode": { "model": "sonnet", "cheapModel": "haiku" }
+  }
+}
+```
+
+Coba dengan `bun src/cli.ts chat "Balas OK"`. Jika CLI tidak tersedia, login atau kuota bermasalah, atau terjadi gangguan sementara yang dikenali, Pralite beralih ke Claude Console jika kredensial Console tersedia. Pemakaian fallback ditagih ke Console. Provider `chatgpt` dan `opencode-go` bisa ditambahkan lewat `provider.order`. Claude Code menangani OAuth sendiri dan provider mengecek jenis login sebelum mengirim prompt. Status `available` di daftar provider menandakan biner CLI ditemukan.
+
+Pralite membuka proses baru per request dan mengirim riwayatnya sendiri. Tool bawaan Claude Code dan MCP dinonaktifkan. Jika model meminta tool Pralite, harness Pralite tetap memvalidasi dan menjalankannya. Jawaban tampil setelah CLI selesai. Penggunaan headless mengikuti aturan kuota dan usage credits akun Claude.
+
 
 Konfigurasi: `~/.pralite/config.json` (global) lalu `pralite.config.json` di workspace (lihat `DEFAULTS` di `src/config.ts`). Zona waktu user: `timezone` (default `Asia/Jakarta`) — waktu ISO tanpa offset ditafsirkan di zona ini, bukan zona server.
 Kredensial: `~/.pralite/auth.json` (di luar repo). Data run: `<workspace>/.pralite/pralite.db`. Folder global bisa dipindah dengan env `PRALITE_HOME`.

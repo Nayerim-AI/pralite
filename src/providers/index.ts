@@ -1,6 +1,7 @@
 import type { Config, ProviderName } from "../config.ts";
 import { AuthStore } from "./auth-store.ts";
 import { ChatgptProvider } from "./chatgpt.ts";
+import { ClaudeCodeProvider } from "./claude-code.ts";
 import { ClaudeProvider } from "./claude.ts";
 import { OpencodeGoProvider } from "./opencode-go.ts";
 import { ProviderError, type ChatRequest, type ChatResponse, type Provider } from "./types.ts";
@@ -99,7 +100,7 @@ export class FailoverProvider implements Provider {
   ): Promise<ChatResponse & { provider: string; model: string }> {
     const list = this.usable(prefer);
     const cheap = opts.purpose && opts.purpose !== "main" && !opts.explicit;
-    if (!list.length) throw new ProviderError("Tidak ada provider yang login. Jalankan: pralite login chatgpt | opencode-go | claude", "auth");
+    if (!list.length) throw new ProviderError("Tidak ada provider yang tersedia. Jalankan pralite login chatgpt | opencode-go | claude, atau cek instalasi Claude Code.", "auth");
     let lastErr: unknown;
     for (const p of list) {
       const retries = p.handlesRetries ? 0 : this.retries;
@@ -133,6 +134,7 @@ export function buildProvider(cfg: Config, extra: Partial<Record<ProviderName, P
     "opencode-go": () => new OpencodeGoProvider(store, cfg.provider.opencodeGo.model, cfg.provider.opencodeGo.baseUrl, cfg.provider.opencodeGoCheap),
     claude: () =>
       new ClaudeProvider(store, cfg.provider.claude.model, cfg.provider.claude.effort, cfg.provider.claude.fallbacks, undefined, cfg.provider.claude.cheapModel, cfg.provider.claude.cacheTtl),
+    "claude-code": () => new ClaudeCodeProvider(cfg.provider.claudeCode.model, cfg.provider.claudeCode.cheapModel),
     mock: () => extra.mock,
   };
   const chain = cfg.provider.order.map((n) => extra[n] ?? make[n]?.()).filter((p): p is Provider => !!p);

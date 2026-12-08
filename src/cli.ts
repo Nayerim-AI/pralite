@@ -20,6 +20,7 @@ const HELP = `pralite — agent harness ringan
            [--from-opencode]                ambil key dari ~/.local/share/opencode/auth.json
   pralite login claude                      OAuth Claude Console (menjalankan: ant auth login)
            [--key sk-ant-...]               atau simpan API key Anthropic
+  claude auth login --claudeai              login resmi untuk provider claude-code
   pralite login discord --key <bot-token>   bot Discord (atau env DISCORD_BOT_TOKEN)
   pralite login telegram --key <bot-token>  bot Telegram untuk asisten (atau env TELEGRAM_BOT_TOKEN)
   pralite logout chatgpt | claude | discord | telegram

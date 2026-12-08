@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-export type ProviderName = "chatgpt" | "opencode-go" | "claude" | "mock";
+export type ProviderName = "chatgpt" | "opencode-go" | "claude" | "claude-code" | "mock";
 
 export interface Config {
   workspace: string;
@@ -61,6 +61,7 @@ export interface Config {
     order: ProviderName[];
     chatgpt: { model?: string };
     opencodeGo: { model: string; baseUrl: string };
+    claudeCode: { model: string; cheapModel?: string };
     claude: { model: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; fallbacks: boolean; cheapModel?: string; cacheTtl?: "5m" | "1h" };
     /** model murah per provider untuk ringkasan/klasifikasi (dipakai kalau profile tidak menentukan) */
     opencodeGoCheap?: string;
@@ -128,9 +129,10 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "authFile" | "home
   assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 20, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19 },
   pricing: DEFAULT_PRICING,
   provider: {
-    order: ["chatgpt", "opencode-go", "claude"],
+    order: ["claude-code", "claude"],
     chatgpt: {},
     opencodeGo: { model: "kimi-k3", baseUrl: "https://opencode.ai/inference/go/openai/v1" },
+    claudeCode: { model: "sonnet", cheapModel: "haiku" },
     claude: { model: "claude-opus-5-5", effort: "high", fallbacks: true, cheapModel: "claude-haiku-5-5", cacheTtl: "5m" },
   },
   memory: {
