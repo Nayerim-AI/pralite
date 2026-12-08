@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS goals (
   title TEXT NOT NULL,
   criteria TEXT NOT NULL DEFAULT '',
   check_cmd TEXT,
-  status TEXT NOT NULL,            -- active | waiting | paused | done | failed | budget_exhausted | needs_review
+  status TEXT NOT NULL,            -- active | waiting | paused | done | failed | budget_exhausted | needs_review | cancelled
   epic_id TEXT,
   budget_tokens INTEGER NOT NULL,
   used_tokens INTEGER NOT NULL DEFAULT 0,

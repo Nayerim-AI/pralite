@@ -3,7 +3,7 @@
 import { $, ago, api, esc, get, md, modelOptions, stamp, toLocalInput, usd, when } from "./util.js";
 
 const TABS = [["reminder", "reminder"], ["todo", "todo"], ["catatan", "catatan"], ["delegasi", "delegasi"], ["memori", "memori"]];
-const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review" };
+const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review", cancelled: "dibatalkan" };
 const DLG_ST = { pending_confirm: "menunggu konfirmasi", created: "jalan", rejected: "dibatalkan", finished: "selesai" };
 export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
   const A = { tab: localStorage.getItem("pralite.asst.tab") || "reminder", data: null, dels: null, mem: null, profile: null, noteQ: "", showDone: false };

@@ -69,6 +69,8 @@ button:hover { border-color: var(--muted); }
 button:disabled { opacity: .45; cursor: progress; }
 button.primary { background: var(--accent); color: var(--btn-fg); border-color: var(--accent); font-weight: 700; }
 button.warn { background: var(--amber); color: var(--warn-fg); border-color: var(--amber); font-weight: 700; }
+button.danger { color: var(--red); border-color: var(--red-line); }
+button.danger:hover { background: var(--red-bg); }
 button.dashed { background: none; border: 1px dashed var(--line-2); color: var(--muted); text-align: left; }
 button.link { background: none; border: 0; color: var(--muted); padding: 0 4px; min-height: 0; border-radius: 0; }
 button.link:hover { color: var(--text); }
@@ -265,7 +267,7 @@ html[data-statusbar="0"] .status { display: none; }
 .g { flex: none; width: 1.2em; text-align: center; }
 .g.open { color: var(--muted); } .g.in_progress, .g.active, .g.running { color: var(--blue); }
 .g.blocked, .g.waiting { color: var(--amber); } .g.closed, .g.done { color: var(--green); }
-.g.failed, .g.budget_exhausted, .g.needs_review { color: var(--red); } .g.paused { color: var(--muted); }
+.g.failed, .g.budget_exhausted, .g.needs_review { color: var(--red); } .g.paused, .g.cancelled { color: var(--muted); }
 
 /* ---------- density presets ---------- */
 html[data-density="compact"] {

@@ -236,8 +236,10 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if (p === "/api/file") return json(readWorkspaceFile(h, url.searchParams.get("path") ?? ""));
     if (p === "/api/files") return json(changedFiles(h));
     if (p === "/api/files/diff") return json({ diff: fileDiff(h, url.searchParams.get("path") ?? "") });
-    if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(pause|resume|budget)$/)) && m === "POST") {
+    if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(pause|resume|budget|cancel)$/)) && m === "POST") {
       const [, id, act] = r;
+      if (!h.goals.get(id)) return json({ error: "goal tidak ada" }, 404);
+      if (act === "cancel") return json(h.goals.cancel(id, body.reason ? String(body.reason) : undefined));
       if (act === "pause") h.goals.pause(id);
       if (act === "resume") void h.goals.resume(id);
       if (act === "budget") h.goals.setBudget(id, Number(body.budget_tokens), body.budget_usd === undefined ? undefined : body.budget_usd === null || body.budget_usd === "" ? null : Number(body.budget_usd));
