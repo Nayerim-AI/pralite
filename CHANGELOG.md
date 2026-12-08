@@ -28,6 +28,15 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Pemadatan riwayat chat asisten memakai prompt sendiri: status item tidak dibekukan di ringkasan, dan tindak lanjut
   basi dari ringkasan lama tidak diwariskan. Sebelumnya ringkasan menyalin "statusnya perlu dicek" terus-menerus.
 - Aturan prompt: jangan menawarkan cek status yang tidak diminta, dan "nanti gua kabari" hanya untuk delegasi.
+- **Worker tidak lagi macet karena mengira tool "tidak tersedia".** Dengan provider `claude-code`, model (terutama Haiku)
+  kadang memanggil tool Pralite (`bead_close`, `bead_update`) sebagai tool native CLI, ditolak dengan
+  "No such tool available", lalu menyerah. Akibatnya bead ditandai blocked dan goal berhenti di needs_review padahal
+  pekerjaannya sudah beres. Sekarang instruksi provider menegaskan tidak ada tool native, provider mengulang sekali
+  dengan teguran saat pola ini muncul (usage kedua percobaan dijumlah), dan agent loop menegur model lalu melanjutkan
+  run (maks. 2x, event `run.tool_misfire`), alih-alih menganggapnya jawaban akhir.
+- **Kabar delegasi needs_review/failed tidak lagi bilang "laporannya kosong".** Kalau worker berhenti sebelum menulis
+  `hasil/<goal>.md`, rangkuman asisten memakai progres kerja (status & catatan tiap bead + jawaban terakhir worker).
+  `delegation_status report=true` juga mengembalikan `progress` saat laporan akhir belum ada.
 
 ### Perlu diperhatikan saat upgrade
 - Kolom baru di tabel `items` (`alerts`, `alerts_sent`, `fire_at`, `fired`) ditambahkan otomatis. Singkatan lama

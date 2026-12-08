@@ -8,7 +8,7 @@ import { loadConfig } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { Harness } from "../src/harness.ts";
 import { cacheSavingsUsd, canonicalModel, priceFor } from "../src/pricing.ts";
-import { parseCliUsage, splitForCli } from "../src/providers/claude-code.ts";
+import { ClaudeCodeProvider, parseCliUsage, splitForCli } from "../src/providers/claude-code.ts";
 import type { ChatRequest, ChatResponse, Provider } from "../src/providers/types.ts";
 import { usageReport, usageRuns, usageText } from "../src/usage.ts";
 
@@ -59,6 +59,36 @@ describe("provider claude-code", () => {
     expect(stable).not.toContain("BEAD");
     expect(volatile).toBe("## BEAD 1");
     expect(splitForCli({ system: "semua", tools: [] }).volatile).toBe("");
+  });
+
+  test("model memanggil tool lewat jalur native CLI → diulang sekali dengan teguran, usage dijumlah", async () => {
+    const { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const bin = mkdtempSync(join(tmpdir(), "pralite-fakecli-"));
+    const log = join(bin, "inputs.log");
+    const out = (o: object) => JSON.stringify({ type: "result", subtype: "success", is_error: false, usage: { input_tokens: 1, output_tokens: 2 }, total_cost_usd: 0.01, structured_output: o });
+    writeFileSync(join(bin, "claude"), `#!/bin/sh
+if [ "$1" = "auth" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}'; exit 0; fi
+cat >> "${log}"; echo >> "${log}"
+n=$(wc -l < "${log}")
+if [ "$n" -le 1 ]; then echo '${out({ text: 'bead_close: No such tool available', toolCalls: [] })}'
+else echo '${out({ text: "", toolCalls: [{ name: "bead_close", args: '{"id":"hx-1"}' }] })}'; fi
+`);
+    chmodSync(join(bin, "claude"), 0o755);
+    try {
+      const p = new ClaudeCodeProvider("haiku", undefined, join(bin, "claude"));
+      const r = await p.chat({ system: "s", messages: [{ role: "user", content: "tutup bead" }], tools: [{ name: "bead_close", description: "d", parameters: {} }], sessionId: "t" });
+      expect(r.toolCalls.map((c) => c.name)).toEqual(["bead_close"]);
+      expect(r.usage).toMatchObject({ input: 2, output: 4 });
+      expect(r.costUsd).toBeCloseTo(0.02);
+      const inputs = readFileSync(log, "utf8").trim().split("\n");
+      expect(inputs).toHaveLength(2);
+      expect(inputs[0]).not.toContain("wrong channel");
+      expect(inputs[1]).toContain("wrong channel");
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   test("usage dari modelUsage: nama model asli, semua panggilan internal, biaya CLI", () => {

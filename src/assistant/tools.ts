@@ -242,12 +242,16 @@ const delegateTools: Tool[] = [
           const s = as.delegationStatus(d!);
           const fp = as.reportPath(d!);
           // laporan penuh hanya untuk id yang diminta / delegasi terbaru, supaya konteks tidak membengkak
-          const report = fp && a.report && (a.id || i === 0) ? fitTokens(readFileSync(fp, "utf8"), 6000) : undefined;
+          const want = a.report && (a.id || i === 0);
+          const report = fp && want ? fitTokens(readFileSync(fp, "utf8"), 6000) : undefined;
+          // belum ada laporan akhir (mis. berhenti di needs_review) → progres kerja worker
+          const progress = !fp && want ? as.progressNotes(d!) || undefined : undefined;
           return {
             id: s.id, title: s.title, workspace: s.workspace, profile: s.profile, delegation: s.status,
             goal: s.goal ? { id: s.goal.id, status: s.goal.status, result: s.goal.result?.slice(0, 300), error: s.goal.last_error?.slice(0, 200) } : null,
             has_report: !!fp,
             ...(report ? { report } : {}),
+            ...(progress ? { progress } : {}),
           };
         }),
       );
