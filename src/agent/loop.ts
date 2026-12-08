@@ -54,6 +54,19 @@ const STUB_MIN = 400;
 
 /** model melaporkan tool "tidak tersedia" padahal salah jalur pemanggilan (mis. tool native Claude Code CLI) */
 export const TOOL_MISFIRE = /no such tool available/i;
+/**
+ * Buang kalimat yang menyimpulkan tool "tidak tersedia" dari teks yang dibaca ulang (catatan bead, progres untuk asisten).
+ * Itu salah diagnosis model, bukan fakta — kalau dibiarkan, ia diwariskan jadi instruksi "jangan pakai bead_close".
+ */
+export function scrubToolMisfire(text: string): string {
+  if (!TOOL_MISFIRE.test(text)) return text;
+  return text
+    .split(/(?<=[.!?])\s+|\n/)
+    .filter((part) => !TOOL_MISFIRE.test(part) && !/\b(bead_close|bead_update)\b.*(tidak|nggak|gak) (tersedia|bisa)|(tidak|nggak|gak) bisa ditutup/i.test(part))
+    .join(" ")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
 export const TOOL_MISFIRE_NUDGE =
   "[harness] Tool Pralite tidak rusak — \"No such tool available\" berarti kamu memanggilnya lewat jalur yang salah. " +
   "Minta aksi HANYA lewat toolCalls (nama tool + argumen JSON), lalu lanjutkan pekerjaan dari langkah terakhir.";

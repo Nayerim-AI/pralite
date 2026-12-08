@@ -155,6 +155,13 @@ describe("goals", () => {
     expect(nudged.n).toBe(1);
   });
 
+  test("scrubToolMisfire membuang salah diagnosis tool, sisanya utuh", async () => {
+    const { scrubToolMisfire } = await import("../src/agent/loop.ts");
+    const t = 'Inventaris: app & mysql running. Tool bead_close tidak tersedia (error "No such tool available"). Bead TIDAK bisa ditutup.\ntestdb ambigu.';
+    expect(scrubToolMisfire(t)).toBe("Inventaris: app & mysql running. testdb ambigu.");
+    expect(scrubToolMisfire("biasa saja")).toBe("biasa saja");
+  });
+
   test("budget habis → berhenti", async () => {
     const { h } = make(ws());
     const g = h.goals.create({ title: "x", budget_tokens: 100 });
