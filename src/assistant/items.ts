@@ -165,11 +165,40 @@ export class Items {
   }
 
   addNote(n: { title: string; body?: string; tags?: string; chatId?: string | null }) {
+    const title = n.title.trim();
+    if (!title) throw new Error("judul catatan wajib");
     const id = shortId("n");
     this.db
       .query("INSERT INTO items (id,kind,title,body,tags,status,chat_id,created_at,updated_at) VALUES (?,'note',?,?,?,'done',?,?,?)")
-      .run(id, n.title, n.body ?? null, n.tags ?? null, n.chatId ?? null, now(), now());
+      .run(id, title, n.body ?? null, n.tags ?? null, n.chatId ?? null, now(), now());
     return this.get(id)!;
+  }
+
+  getNote(id: string): Item {
+    const note = this.must(id, "note");
+    if (note.status === "cancelled") throw new Error(`catatan ${id} tidak ditemukan`);
+    return note;
+  }
+
+  updateNote(id: string, patch: { title?: string; body?: string; tags?: string }): Item {
+    const title = patch.title?.trim();
+    if (title === "") throw new Error("judul catatan wajib");
+    if (title === undefined && patch.body === undefined && patch.tags === undefined) {
+      throw new Error("isi judul, badan, atau tag yang mau diubah");
+    }
+    const note = this.db.query(
+      "UPDATE items SET title=COALESCE(?,title), body=COALESCE(?,body), tags=COALESCE(?,tags), updated_at=? WHERE id=? AND kind='note' AND status<>'cancelled' RETURNING *",
+    ).get(title ?? null, patch.body ?? null, patch.tags ?? null, now(), id) as Item | null;
+    if (!note) throw new Error(`catatan ${id} tidak ditemukan`);
+    return note;
+  }
+
+  deleteNote(id: string): Item {
+    const note = this.db.query(
+      "UPDATE items SET status='cancelled', updated_at=? WHERE id=? AND kind='note' AND status<>'cancelled' RETURNING *",
+    ).get(now(), id) as Item | null;
+    if (!note) throw new Error(`catatan ${id} tidak ditemukan`);
+    return note;
   }
 
   update(id: string, f: { status?: ItemStatus; progress?: string; title?: string; due_at?: number; body?: string; repeat?: string | null; alerts?: string | null; tags?: string }, at = Date.now()) {
@@ -246,10 +275,18 @@ export class Items {
   }
 
   searchNotes(q: string, limit = 10): Item[] {
-    const like = `%${q.replace(/[%_]/g, (c) => "\\" + c)}%`;
-    return this.db
-      .query("SELECT * FROM items WHERE kind IN ('note','todo') AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\') ORDER BY created_at DESC LIMIT ?")
-      .all(like, like, like, limit) as Item[];
+    const query = q.trim();
+    if (!query) return [];
+    const terms = [...new Set(query.split(/\s+/))];
+    if (terms.length > 20) throw new Error("pencarian catatan maksimal 20 kata");
+    const patterns = terms.map((term) => `%${term.replace(/[\\%_]/g, "\\$&")}%`);
+    const text = "(title || ' ' || coalesce(body,'') || ' ' || coalesce(tags,''))";
+    const matches = terms.map(() => `${text} LIKE ? ESCAPE '\\'`).join(" AND ");
+    return this.db.query(
+      `SELECT * FROM items WHERE kind='note' AND status<>'cancelled'
+       AND ${matches}
+       ORDER BY (title = ? COLLATE NOCASE) DESC, updated_at DESC, rowid DESC LIMIT ?`,
+    ).all(...patterns, query, limit) as Item[];
   }
 
   // ---------- pengiriman reminder ----------

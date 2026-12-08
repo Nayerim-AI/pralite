@@ -29,7 +29,7 @@ const MEM = ["memory_add", "memory_replace", "memory_remove", "memory_search"];
 export const ASSISTANT_TOOLS = [
   "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",
   "todo_add", "todo_list", "todo_update",
-  "note_add", "note_search", "search_history",
+  "note_add", "note_search", "note_get", "note_update", "note_delete", "search_history",
   "memory_learn",
   "workspace_list", "delegate", "delegation_status",
 ];

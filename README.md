@@ -39,6 +39,8 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Keamanan shell** | Kredensial (token provider/bot) tidak diwariskan ke shell agen. Opsional `tools.sandbox: "bwrap" \| "docker"`: hanya workspace yang bisa ditulis, `~/.pralite`, `~/.ssh`, kredensial Anthropic/OpenCode disembunyikan, jaringan bisa diputus. |
 | **Dashboard** | KPI, goals (progres, budget, biaya, profile), aktivitas live (SSE), kanban, runs + transkrip (+ cache hit & biaya), follow-up, memori 3 lapis, alokasi context & pemakaian 24 jam. |
 
+Catatan asisten terpisah dari memori preferensi. Di chat, kamu bisa bilang “cari catatan Wi-Fi kantor”, “ubah isi catatan Wi-Fi kantor”, atau “hapus catatan Wi-Fi kantor”. Pencarian mencocokkan kata kunci di judul, isi, dan tag; catatan yang dihapus tidak muncul lagi.
+
 ### Memori retrieval dan instruksi terpin
 
 Mode default tetap `full` agar kompatibel. Untuk mengambil catatan sesuai kebutuhan, atur `memory.promptMode` ke `"search"` di `~/.pralite/config.json` atau `pralite.config.json`. Agen memakai `memory_search` untuk mencari tiga lapis memori; file Markdown tetap sumber kebenaran.

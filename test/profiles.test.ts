@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../src/config.ts";
 import { Harness } from "../src/harness.ts";
-import type { ChatRequest, ChatResponse, Provider } from "../src/providers/types.ts";
+import type { ChatRequest, ChatResponse, Provider, ToolCall } from "../src/providers/types.ts";
 
 const dirs: string[] = [];
 const cleanup: (() => void)[] = [];
@@ -467,6 +467,43 @@ describe("asisten", () => {
     expect(p.reqs[p.reqs.length - 1].system).toContain("SESI SEBELUMNYA");
     await a.newSession("42");
     expect((a.h.db.query("SELECT COUNT(*) n FROM chat_sessions WHERE closed_at IS NULL").get() as any).n).toBe(0);
+  });
+
+  test("catatan chat: cari seperti kata kunci, baca lengkap, ubah, lalu hapus", async () => {
+    const initialBody = `${"Baris panduan.\n".repeat(25)}Lokasi rak B2\nFolder C:\\Arsip_2026`;
+    let next: ToolCall | undefined;
+    const { a } = await assistant((req) => {
+      const last = req.messages.at(-1);
+      if (last?.role === "tool") return { text: last.content };
+      if (!next) throw new Error("tidak ada operasi catatan untuk giliran ini");
+      return { toolCalls: [next] };
+    });
+    const ask = async (text: string, name: string, args: object) => {
+      next = call(name, args);
+      return JSON.parse(await a.chat("42", text));
+    };
+    const todo = a.items.addTodo({ title: "Wi-Fi kantor", body: initialBody, tags: "50%" });
+    const similar = a.items.addNote({ title: "Wi-Fi kantor", body: "Lokasi rak A1\nFolder C:\\ArsipX2026", tags: "50X" });
+    const { id } = await ask("Catat panduan Wi-Fi kantor", "note_add", { title: "Wi-Fi kantor", body: initialBody, tags: "50%" });
+    expect(await ask("Cari catatan lokasi Wi-Fi", "note_search", { query: "50%   B2 KANTOR" })).toEqual([
+      { id, title: "Wi-Fi kantor", preview: initialBody.slice(0, 300), tags: "50%" },
+    ]);
+    expect(await ask("Baca catatan selengkapnya", "note_get", { id })).toMatchObject({ body: initialBody });
+    expect(a.items.searchNotes("50%").map((note) => note.id)).toEqual([id]);
+    expect(a.items.searchNotes("C:\\Arsip_2026").map((note) => note.id)).toEqual([id]);
+    expect(a.items.searchNotes("   ")).toEqual([]);
+    const updatedBody = initialBody.replace("rak B2", "rak C3");
+    expect(await ask("Ubah lokasi ke rak C3 dan hapus tag", "note_update", { id, body: updatedBody, tags: "" })).toEqual({
+      id, title: "Wi-Fi kantor", body: updatedBody, tags: "",
+    });
+    expect(a.items.searchNotes("B2")).toEqual([]);
+    expect(a.items.searchNotes("C3").map((note) => note.id)).toEqual([id]);
+    expect(() => a.items.deleteNote(todo.id)).toThrow(/catatan .* tidak ditemukan/);
+    expect(await ask("Hapus catatan dengan lokasi C3", "note_delete", { id })).toMatchObject({ id, deleted: true });
+    expect(await ask("Cari catatan Wi-Fi kantor lagi", "note_search", { query: "kantor Wi-Fi" })).toMatchObject([{ id: similar.id }]);
+    expect(() => a.items.getNote(id)).toThrow(/tidak ditemukan/);
+    expect(() => a.items.updateNote(id, { title: "muncul lagi" })).toThrow(/tidak ditemukan/);
+    expect(a.items.todos().map((item) => item.id)).toEqual([todo.id]);
   });
 
   test("memori belajar dari preferensi eksplisit dan memperbarui nilai saat dikoreksi", async () => {

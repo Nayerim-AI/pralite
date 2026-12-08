@@ -277,6 +277,13 @@ export function itemAction(h: Harness, body: any) {
       throw new Error("kind harus reminder | todo | note");
     }
     case "update": {
+      if (items.must(body.id).kind === "note") {
+        return items.updateNote(body.id, {
+          title: body.title === undefined ? undefined : String(body.title ?? ""),
+          body: body.body === undefined ? undefined : String(body.body ?? ""),
+          tags: body.tags === undefined ? undefined : String(body.tags ?? ""),
+        });
+      }
       const f: Parameters<Items["update"]>[1] = { title: str(body.title), body: body.body === undefined ? undefined : String(body.body ?? ""), progress: str(body.progress), tags: str(body.tags) };
       if (body.due_at !== undefined) {
         const it = items.must(body.id);
@@ -288,7 +295,8 @@ export function itemAction(h: Harness, body: any) {
       return noted(items.update(body.id, f), "mengubah");
     }
     case "done": return noted(items.update(body.id, { status: "done" }), "menandai selesai");
-    case "cancel": return noted(items.update(body.id, { status: "cancelled" }), "membatalkan");
+    case "cancel":
+      return items.must(body.id).kind === "note" ? items.deleteNote(body.id) : noted(items.update(body.id, { status: "cancelled" }), "membatalkan");
     case "reopen": return noted(items.update(body.id, { status: "pending" }), "membuka lagi");
     case "snooze": return noted(items.snooze(body.id, Number(body.minutes) || 10), "menunda");
   }
