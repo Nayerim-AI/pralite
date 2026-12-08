@@ -207,7 +207,7 @@ export class Assistant {
     const prompt = `[${fmtLocal(at, this.tz)} ${tzLabel(this.tz)}] ${noteBlock}${text}`;
     const profile = this.profile();
     const tools = assistantTools().filter((t) => !profile.tools || profile.tools.includes(t.def.name));
-    const extra = { assistant: this, chatId };
+    const extra = { assistant: this, chatId, userText: text, preferencePrompt };
     this.cardSent.delete(chatId);
     let r;
     if (!s) {

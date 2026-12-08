@@ -274,6 +274,8 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     let step = (h.db.query("SELECT step FROM runs WHERE id=?").get(runId) as any)?.step ?? 0;
     const maxSteps = step + (spec.maxSteps ?? cfg.goal.maxStepsPerRun);
     let misfires = 0;
+    const chatOutcomes = spec.kind === "chat" ? new Map<string, "ok" | "empty" | "error">() : undefined;
+    let correctingReply = false;
     while (step < maxSteps) {
       if (controller.signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
       const goalModel = spec.goalId ? (h.db.query("SELECT model FROM goals WHERE id=?").get(spec.goalId) as any)?.model : null;
@@ -312,7 +314,8 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       h.db.query("UPDATE runs SET provider=?, model=?, step=?, progress_at=? WHERE id=?").run(res.provider, res.model, step, Date.now(), runId);
       const acc = account(h, runId, spec.goalId, res, { latencyMs: Date.now() - t0 });
       const unsupportedFailure = chatOutcomes && !res.toolCalls.length && tools.length > 0 &&
-        (CHAT_TOOL_FAILURE.test(res.text) || (chatOutcomes.has("note_search") && CHAT_SEARCH_FAILURE.test(res.text))) &&
+        (TOOL_MISFIRE.test(res.text) || CHAT_TOOL_FAILURE.test(res.text) ||
+          (chatOutcomes.has("note_search") && CHAT_SEARCH_FAILURE.test(res.text))) &&
         ![...chatOutcomes.values()].includes("error");
       const repeatAfterCorrection = correctingReply && res.toolCalls.length > 0 && !!chatOutcomes?.size;
       if (chatOutcomes && (unsupportedFailure || repeatAfterCorrection)) {
@@ -334,7 +337,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       if (!res.toolCalls.length) {
         // model mengira tool rusak ("No such tool available" dari jalur native provider) lalu menyerah:
         // itu salah jalur, bukan jawaban akhir → tegur dan lanjutkan, jangan dianggap selesai
-        if (tools.length && TOOL_MISFIRE.test(res.text) && misfires < 2) {
+        if (!chatOutcomes && tools.length && TOOL_MISFIRE.test(res.text) && misfires < 2) {
           misfires++;
           h.bus.emit("run.tool_misfire", ref, { step, attempt: misfires });
           addMessage(h, runId, { role: "user", content: TOOL_MISFIRE_NUDGE });
