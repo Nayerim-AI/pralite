@@ -9,13 +9,13 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { fireAt, Items, previewEvents } from "./assistant/items.ts";
+import { fireAt, Items, previewEvents, type Item } from "./assistant/items.ts";
 import { describeOffset, describeRepeat, parseAlerts } from "./recur.ts";
 import { channelsReport } from "./channels.ts";
 import { hasFts, kvGet, OUTBOX_SQL, type DB } from "./db.ts";
 import type { Harness } from "./harness.ts";
 import { canonicalModel, costUsd, priceFor } from "./pricing.ts";
-import { lastBoundary } from "./time.ts";
+import { fmtLocal, lastBoundary } from "./time.ts";
 import { usageReport, usageSources } from "./usage.ts";
 
 export function assistantDb(h: Harness): DB | undefined {
@@ -45,7 +45,8 @@ export function chatLabel(db: DB, chatId: string): { name: string; username: str
 }
 
 /** "[Sen 08/12 10:00 WIB] teks" → teks (stempel waktu yang ditambahkan asisten ke prompt) */
-export const stripStamp = (s: string) => s.replace(/^\[[^\]\n]{0,40}\d{2}:\d{2}[^\]\n]{0,12}\]\s/, "");
+export const stripStamp = (s: string) =>
+  s.replace(/^\[[^\]\n]{0,40}\d{2}:\d{2}[^\]\n]{0,12}\]\s/, "").replace(/^\[Kejadian di luar chat[\s\S]*?\]\n/, "");
 const text = (c: unknown) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((x: any) => x?.text ?? "").join("") : c == null ? "" : String(c));
 
 // ---------------------------------------------------------------- chat
@@ -257,6 +258,11 @@ export function itemAction(h: Harness, body: any) {
   const items = new Items(mustAsst(h));
   const tz = h.cfg.timezone;
   const str = (v: unknown) => (v == null || v === "" ? undefined : String(v));
+  // asisten perlu tahu ubahan dari dashboard (lihat Items.note)
+  const noted = (it: Item, verb: string) => {
+    if (it.kind !== "note") items.note(it.chat_id ?? h.cfg.telegram?.allowUsers?.[0], `🖥 user ${verb} ${it.kind} "${it.title}" dari dashboard${it.kind === "reminder" && it.status === "pending" && it.due_at ? ` (jadwal ${fmtLocal(it.due_at, tz)})` : ""} (${it.id})`);
+    return it;
+  };
   switch (body.op) {
     case "create": {
       const title = str(body.title)?.trim();
@@ -279,12 +285,12 @@ export function itemAction(h: Harness, body: any) {
       }
       if (body.repeat !== undefined) f.repeat = str(body.repeat) ?? null;
       if (body.alerts !== undefined) f.alerts = str(body.alerts) ?? null;
-      return items.update(body.id, f);
+      return noted(items.update(body.id, f), "mengubah");
     }
-    case "done": return items.update(body.id, { status: "done" });
-    case "cancel": return items.update(body.id, { status: "cancelled" });
-    case "reopen": return items.update(body.id, { status: "pending" });
-    case "snooze": return items.snooze(body.id, Number(body.minutes) || 10);
+    case "done": return noted(items.update(body.id, { status: "done" }), "menandai selesai");
+    case "cancel": return noted(items.update(body.id, { status: "cancelled" }), "membatalkan");
+    case "reopen": return noted(items.update(body.id, { status: "pending" }), "membuka lagi");
+    case "snooze": return noted(items.snooze(body.id, Number(body.minutes) || 10), "menunda");
   }
   throw new Error("op tidak dikenal");
 }

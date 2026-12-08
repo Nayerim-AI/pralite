@@ -98,8 +98,45 @@ export function previewEvents(it: Sched, n = 6): PreviewEvent[] {
   return out.slice(0, n);
 }
 
+/** catatan kejadian di luar chat (reminder terkirim, tombol, kabar delegasi, dashboard) untuk giliran berikutnya */
+const NOTES_SQL = `CREATE TABLE IF NOT EXISTS chat_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  consumed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS chat_notes_open ON chat_notes(chat_id, consumed_at);`;
+const NOTE_TTL_MS = 24 * 3600e3;
+const NOTE_MAX = 12;
+
 export class Items {
-  constructor(private db: DB) {}
+  constructor(private db: DB) {
+    db.exec(NOTES_SQL);
+  }
+
+  // ---------- catatan kejadian di luar chat ----------
+
+  /**
+   * Model hanya melihat isi percakapan. Kejadian yang terjadi di luar giliran chat (reminder terkirim,
+   * tombol ditekan, kabar delegasi, ubahan dari dashboard) dicatat di sini lalu disisipkan ke pesan user
+   * berikutnya. Tanpa ini model mengira reminder yang sudah terkirim masih "perlu dicek".
+   */
+  note(chatId: string | null | undefined, text: string, at = Date.now()) {
+    if (!chatId || !text.trim()) return;
+    this.db.query("INSERT INTO chat_notes (chat_id, at, text) VALUES (?,?,?)").run(chatId, at, text.trim().slice(0, 300));
+  }
+
+  /** ambil & tandai catatan yang belum dibaca untuk chat ini (maks 24 jam terakhir, maks 12 terbaru) */
+  drainNotes(chatId: string, at = Date.now()): { at: number; text: string }[] {
+    const rows = this.db
+      .query("SELECT id, at, text FROM chat_notes WHERE chat_id=? AND consumed_at IS NULL ORDER BY at, id")
+      .all(chatId) as { id: number; at: number; text: string }[];
+    if (!rows.length) return [];
+    this.db.query("UPDATE chat_notes SET consumed_at=? WHERE chat_id=? AND consumed_at IS NULL").run(at, chatId);
+    this.db.query("DELETE FROM chat_notes WHERE consumed_at IS NOT NULL AND consumed_at < ?").run(at - 7 * 24 * 3600e3);
+    return rows.filter((r) => r.at >= at - NOTE_TTL_MS).slice(-NOTE_MAX);
+  }
 
   get(id: string) {
     return this.db.query("SELECT * FROM items WHERE id=?").get(id) as Item | null;

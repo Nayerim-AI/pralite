@@ -21,6 +21,14 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
   jadwal tanpa menyimpan.
 - Dashboard: label aturan yang mudah dibaca, input alert, dan daftar kejadian berikutnya di tiap reminder.
 
+### Diperbaiki
+- **Asisten tidak lagi menanyakan status reminder berulang-ulang.** Kejadian di luar chat (reminder/alert terkirim,
+  tombol Selesai/Tunda/Udah beres, konfirmasi delegasi, kabar delegasi, ubahan item dari dashboard) dicatat lalu
+  disisipkan sekali di awal pesan user berikutnya, jadi model tahu statusnya sudah final.
+- Pemadatan riwayat chat asisten memakai prompt sendiri: status item tidak dibekukan di ringkasan, dan tindak lanjut
+  basi dari ringkasan lama tidak diwariskan. Sebelumnya ringkasan menyalin "statusnya perlu dicek" terus-menerus.
+- Aturan prompt: jangan menawarkan cek status yang tidak diminta, dan "nanti gua kabari" hanya untuk delegasi.
+
 ### Perlu diperhatikan saat upgrade
 - Kolom baru di tabel `items` (`alerts`, `alerts_sent`, `fire_at`, `fired`) ditambahkan otomatis. Singkatan lama
   (`daily`, `weekdays`, `weekly:mon,thu`, `monthly:15`) diubah sekali jadi RRULE. Singkatan itu masih diterima sebagai
