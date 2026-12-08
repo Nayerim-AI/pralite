@@ -6,28 +6,30 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.4.0] — 2026-12-08
+
 Dashboard jadi pusat pantauan: semua chat asisten (Telegram, terminal, dashboard) bisa dibaca, dicari, dan dibalas
 dari dashboard; reminder/todo/catatan bisa dikelola; ada beranda ringkasan dan halaman sistem.
 
 ### Ditambahkan
 - **Navigasi halaman** (`#/beranda`, `#/chat`, `#/asisten`, `#/goal`, `#/pemakaian`, `#/sistem`) menggantikan dialog
-  pemakaian/koneksi. Pintasan `b` `c` `a` `o` `u` `s`.
+  pemakaian/koneksi. Pintasan `b` `c` `a` `o` `u` `s`. (#18)
 - **Beranda**: status proses & channel, biaya/token hari ini, chat terbaru, agenda, goal yang butuh perhatian, error 24 jam,
-  dan timeline aktivitas gabungan semua proses.
+  dan timeline aktivitas gabungan semua proses. (#18)
 - **Chat**: daftar sesi per hari dengan pratinjau, transkrip bubble (panggilan tool bisa dibuka, ringkasan otomatis,
-  ringkasan sesi), pencarian isi chat (FTS5), filter channel, update live (polling ringan), titik notifikasi pesan baru.
+  ringkasan sesi), pencarian isi chat (FTS5), filter channel, update live (polling ringan), titik notifikasi pesan baru. (#18)
 - **Kirim dari dashboard** lewat tabel `outbox` yang diproses `pralite assistant`: *tanya asisten* (jadi pesan kamu di
   sesi itu, balasan juga dikirim ke Telegram), *kirim sebagai bot* (teks apa adanya ke Telegram), atau ngobrol langsung
-  dengan asisten dari dashboard (chat `web`, tidak dikirim ke Telegram).
+  dengan asisten dari dashboard (chat `web`, tidak dikirim ke Telegram). (#18)
 - **Asisten**: tambah/ubah/tunda/selesai/batal reminder (termasuk aturan ulang), todo (+ progres), catatan; daftar
-  delegasi dengan status goal terkini; memori USER & PROFILE asisten.
+  delegasi dengan status goal terkini; memori USER & PROFILE asisten. (#18)
 - **Sistem**: koneksi, info proses, sumber data, log event lintas proses (filter error/sumber/teks), config aktif
-  (rahasia disamarkan).
-- Bot Telegram menyimpan nama chat (kv `chat:<id>`) supaya dashboard menampilkan nama, bukan ID.
+  (rahasia disamarkan). (#18)
+- Bot Telegram menyimpan nama chat (kv `chat:<id>`) supaya dashboard menampilkan nama, bukan ID. (#18)
 
 ### Perlu diperhatikan saat upgrade
 - Restart **kedua** proses (`pralite serve` dan `pralite assistant`): tabel `outbox` dibuat otomatis, dan pesan dari
-  dashboard hanya diproses oleh asisten versi baru.
+  dashboard hanya diproses oleh asisten versi baru. (#18)
 
 ## [0.3.0] — 2026-12-08
 
@@ -110,7 +112,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.3.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Nayerim-AI/pralite/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Nayerim-AI/pralite/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Nayerim-AI/pralite/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Nayerim-AI/pralite/releases/tag/v0.1.0
