@@ -1,10 +1,14 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
 import type { Beads, BeadStatus, DepType } from "../beads.ts";
 import type { Config } from "../config.ts";
+import type { DB } from "../db.ts";
 import type { Followups } from "../followups.ts";
 import { parseWhen } from "../followups.ts";
-import type { AgentMemory, MemoryTarget } from "../memory.ts";
+import type { AgentMemory } from "../memory.ts";
+import { hasilPath } from "../notebook.ts";
+import { ASSISTANT_TOOLS, type Profile } from "../profiles.ts";
 import type { ToolDef } from "../providers/types.ts";
 
 export interface ToolCtx {
@@ -12,6 +16,8 @@ export interface ToolCtx {
   beads: Beads;
   memory: AgentMemory;
   followups: Followups;
+  db?: DB;
+  runId?: string;
   goalId?: string;
   epicId?: string;
   beadId?: string;
@@ -40,6 +46,9 @@ function inWorkspace(ctx: ToolCtx, p: string) {
 }
 
 const clip = (s: string, n = 12_000) => (s.length > n ? s.slice(0, n) + `\n…[${s.length - n} chars dipotong]` : s);
+
+/** awalan catatan serah-terima di notes bead */
+export const HANDOFF = "serah-terima: ";
 
 // ---------- beads ----------
 const beadTools: Tool[] = [
@@ -96,10 +105,13 @@ const beadTools: Tool[] = [
   {
     def: {
       name: "bead_close",
-      description: "Tutup bead setelah tugasnya BENAR-BENAR selesai dan terverifikasi. reason = ringkasan hasil.",
-      parameters: obj({ id: str("id bead"), reason: str("ringkasan hasil / bukti selesai") }, ["id", "reason"]),
+      description:
+        "Tutup bead setelah tugasnya BENAR-BENAR selesai dan terverifikasi. reason = ringkasan hasil. " +
+        "handoff = catatan serah-terima untuk bead berikutnya (file yang diubah, keputusan, jebakan) — context run ini dibuang setelah bead selesai.",
+      parameters: obj({ id: str("id bead"), reason: str("ringkasan hasil / bukti selesai"), handoff: str("catatan serah-terima (singkat, padat)") }, ["id", "reason"]),
     },
     run(a, ctx) {
+      if (a.handoff?.trim()) ctx.beads.update(a.id, { note: `${HANDOFF}${a.handoff.trim()}` });
       const b = ctx.beads.close(a.id, a.reason);
       return JSON.stringify({ id: b.id, status: b.status });
     },
@@ -118,15 +130,21 @@ const beadTools: Tool[] = [
 ];
 
 // ---------- memori agen ----------
-const target = { type: "string", enum: ["memory", "user"], description: "memory = catatan agen; user = profil/preferensi user" };
+const target = {
+  type: "string",
+  enum: ["user", "profile", "project"],
+  description: "user = profil/preferensi user (semua profile); profile = pelajaranmu sendiri (ikut ke proyek lain); project = fakta proyek ini",
+};
 const memoryTools: Tool[] = [
   {
     def: {
       name: "memory_add",
-      description: "Simpan fakta yang berguna untuk run berikutnya (konvensi proyek, keputusan, pelajaran, preferensi user). Singkat & padat. Memori berbatas: kalau penuh, rangkum entri lama dulu.",
+      description:
+        "Simpan fakta yang berguna untuk run berikutnya. project: konvensi/keputusan proyek; profile: pelajaran caramu bekerja; user: preferensi user " +
+        "(format preferensi: `pref: <kunci>=<nilai>`). Singkat & padat. Memori berbatas: kalau penuh, rangkum entri lama dulu.",
       parameters: obj({ target, text: str("isi entri") }, ["target", "text"]),
     },
-    run: (a, ctx) => JSON.stringify(ctx.memory.add(a.target as MemoryTarget, a.text)),
+    run: (a, ctx) => JSON.stringify(ctx.memory.add(a.target, a.text)),
   },
   {
     def: {
@@ -146,6 +164,15 @@ const memoryTools: Tool[] = [
   },
 ];
 
+/** tool memori dengan target terbatas (mode chat: tanpa project) */
+export function memoryToolsFor(targets: string[]): Tool[] {
+  return memoryTools.map((t) => {
+    const params = JSON.parse(JSON.stringify(t.def.parameters));
+    params.properties.target = { ...params.properties.target, enum: targets };
+    return { ...t, def: { ...t.def, parameters: params } };
+  });
+}
+
 // ---------- follow-up ----------
 const followupTools: Tool[] = [
   {
@@ -156,7 +183,7 @@ const followupTools: Tool[] = [
       parameters: obj({ when: str("kapan"), note: str("apa yang harus dicek/dikerjakan"), block_bead: { type: "boolean" } }, ["when", "note"]),
     },
     run(a, ctx) {
-      const f = ctx.followups.schedule({ dueAt: parseWhen(a.when), note: a.note, goalId: ctx.goalId, beadId: ctx.beadId });
+      const f = ctx.followups.schedule({ dueAt: parseWhen(a.when, ctx.cfg.timezone), note: a.note, goalId: ctx.goalId, beadId: ctx.beadId });
       if (a.block_bead && ctx.beadId) ctx.beads.update(ctx.beadId, { status: "blocked", note: `menunggu follow-up ${f.id}: ${a.note}` });
       return JSON.stringify({ id: f.id, due_at: new Date(f.due_at).toISOString() });
     },
@@ -216,13 +243,54 @@ const shellTool: Tool = {
   },
   sideEffect: true,
   async run(a, ctx) {
-    return runShell(a.command, ctx.cfg.workspace, ctx.cfg.tools.shellTimeoutMs, ctx.signal).then((r) => clip(`exit=${r.code}\n${r.out}`));
+    return runShell(a.command, ctx.cfg.workspace, ctx.cfg.tools.shellTimeoutMs, ctx.signal, ctx.cfg).then((r) => clip(`exit=${r.code}\n${r.out}`));
   },
 };
 
-export async function runShell(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal) {
-  const cmd = process.platform === "win32" ? ["powershell", "-NoProfile", "-NonInteractive", "-Command", command] : ["sh", "-c", command];
-  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+/** env tanpa kredensial: shell agen tidak boleh melihat token provider/bot */
+const SECRET_ENV = /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|OPENAI_API_KEY|OPENCODE_API_KEY|DISCORD_BOT_TOKEN|TELEGRAM_BOT_TOKEN|PRALITE_TOKEN|GH_TOKEN|GITHUB_TOKEN)$/;
+export function scrubEnv(env: Record<string, string | undefined> = process.env) {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) if (v !== undefined && !SECRET_ENV.test(k)) out[k] = v;
+  return out;
+}
+
+/** folder kredensial yang disembunyikan dari sandbox */
+function secretDirs(cfg?: Config) {
+  const h = homedir();
+  return [cfg?.homeDir ?? join(h, ".pralite"), join(h, ".config", "anthropic"), join(h, ".local", "share", "opencode"), join(h, ".ssh"), join(h, ".aws"), join(h, ".config", "gh")];
+}
+
+/** perintah yang dijalankan untuk satu perintah shell, sesuai mode sandbox */
+export function shellArgv(command: string, cwd: string, cfg?: Config): string[] {
+  if (process.platform === "win32") return ["powershell", "-NoProfile", "-NonInteractive", "-Command", command];
+  const mode = cfg?.tools.sandbox ?? "none";
+  if (mode === "bwrap") {
+    if (!Bun.which("bwrap")) throw new Error("sandbox bwrap dipilih tapi bubblewrap tidak terpasang (apt install bubblewrap) — shell ditolak");
+    const hide = secretDirs(cfg).filter((d) => existsSync(d) && !cwd.startsWith(d + "/")).flatMap((d) => ["--tmpfs", d]);
+    // urutan penting: bind workspace dulu, BARU folder rahasia ditutup tmpfs (mount belakangan menang)
+    return [
+      "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+      "--bind", cwd, cwd, ...hide, "--tmpfs", join(cwd, ".pralite"),
+      "--unshare-pid", "--unshare-ipc", ...(cfg?.tools.sandboxNetwork === false ? ["--unshare-net"] : []),
+      "--die-with-parent", "--new-session", "--chdir", cwd, "sh", "-c", command,
+    ];
+  }
+  if (mode === "docker") {
+    if (!Bun.which("docker")) throw new Error("sandbox docker dipilih tapi docker tidak terpasang — shell ditolak");
+    const uid = process.getuid?.() ?? 1000;
+    const gid = process.getgid?.() ?? 1000;
+    return [
+      "docker", "run", "--rm", "--init", "-v", `${cwd}:${cwd}`, "--tmpfs", join(cwd, ".pralite"), "-w", cwd, "--user", `${uid}:${gid}`,
+      ...(cfg?.tools.sandboxNetwork === false ? ["--network", "none"] : []),
+      "--security-opt", "no-new-privileges", cfg?.tools.sandboxImage ?? "oven/bun:1", "sh", "-c", command,
+    ];
+  }
+  return ["sh", "-c", command];
+}
+
+export async function runShell(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, cfg?: Config) {
+  const p = Bun.spawn(shellArgv(command, cwd, cfg), { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: scrubEnv() });
   const kill = () => { try { p.kill(); } catch {} };
   const t = setTimeout(kill, timeoutMs);
   signal?.addEventListener("abort", kill, { once: true });
@@ -231,6 +299,64 @@ export async function runShell(command: string, cwd: string, timeoutMs: number, 
   clearTimeout(t);
   return { code, out: (out + (err ? `\n[stderr]\n${err}` : "")).trim() };
 }
+
+// ---------- baca ulang & review ----------
+const recallTool: Tool = {
+  def: {
+    name: "recall",
+    description: "Ambil lagi isi lengkap output tool lama yang sudah dipangkas jadi stub (#m<id>). offset = mulai karakter ke-n untuk output panjang.",
+    parameters: obj({ ref: str("rujukan dari stub, mis. #m123"), offset: num("karakter awal (default 0)") }, ["ref"]),
+  },
+  run(a, ctx) {
+    if (!ctx.db) throw new Error("recall tidak tersedia di sini");
+    const id = Number(String(a.ref).replace(/^#?m?/i, ""));
+    if (!Number.isInteger(id) || id <= 0) throw new Error(`rujukan tidak valid: ${a.ref} (contoh: #m123)`);
+    const row = ctx.db
+      .query("SELECT m.body FROM messages m JOIN runs r ON r.id=m.run_id WHERE m.id=? AND (m.run_id=? OR (r.goal_id IS NOT NULL AND r.goal_id=?))")
+      .get(id, ctx.runId ?? "", ctx.goalId ?? "") as any;
+    if (!row) throw new Error(`pesan #m${id} tidak ditemukan di goal/run ini`);
+    const m = JSON.parse(row.body);
+    const body = String(m.content ?? "");
+    const off = Math.max(0, a.offset ?? 0);
+    return clip(off ? body.slice(off) : body);
+  },
+};
+
+const gitDiffTool: Tool = {
+  def: {
+    name: "git_diff",
+    description: "Lihat perubahan kode (git status + git diff terhadap HEAD), read-only. path opsional untuk satu file/folder.",
+    parameters: obj({ path: str("path relatif (opsional)") }),
+  },
+  run(a, ctx) {
+    const rel = a.path ? relative(ctx.cfg.workspace, inWorkspace(ctx, a.path)) : ".";
+    const git = (args: string[]) => {
+      const p = Bun.spawnSync(["git", ...args], { cwd: ctx.cfg.workspace, stdout: "pipe", stderr: "pipe", env: scrubEnv() });
+      if (p.exitCode !== 0) throw new Error(`git: ${p.stderr.toString().trim() || "bukan repo git"}`);
+      return p.stdout.toString();
+    };
+    const status = git(["status", "--porcelain=v1", "--", rel]).split("\n").filter((l) => l && !l.slice(3).startsWith(".pralite/")).join("\n");
+    const diff = git(["diff", "--no-color", "HEAD", "--", rel]);
+    return clip(`# git status\n${status || "(bersih)"}\n\n# git diff HEAD\n${diff || "(tidak ada diff pada file terlacak)"}`, 20_000);
+  },
+};
+
+const writeReportTool: Tool = {
+  def: {
+    name: "write_report",
+    description: "Tulis laporan hasil akhir goal untuk user (markdown) ke hasil/<goal>.md. Hanya file ini yang ditulis.",
+    parameters: obj({ content: str("isi laporan markdown") }, ["content"]),
+  },
+  sideEffect: true,
+  run(a, ctx) {
+    if (!ctx.goalId) throw new Error("write_report hanya untuk run goal");
+    const rel = hasilPath(ctx.goalId);
+    const p = join(ctx.cfg.workspace, rel);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, a.content);
+    return `laporan ditulis ke ${rel} (${a.content.length} chars)`;
+  },
+};
 
 const goalCompleteTool: Tool = {
   def: {
@@ -265,16 +391,39 @@ export function validateArgs(schema: any, a: any): string | null {
 
 export type Toolset = "plan" | "work" | "review" | "followup";
 
-export function toolsFor(kind: Toolset, cfg: Config): Tool[] {
+const ALL_WORKER: Tool[] = [...beadTools, ...memoryTools, ...followupTools, ...fsTools, shellTool, recallTool, gitDiffTool, writeReportTool, goalCompleteTool];
+export const WORKER_TOOL_NAMES = ALL_WORKER.map((t) => t.def.name);
+
+/** cek allowlist profile: nama tool yang tidak dikenal = salah ketik */
+export function checkProfileTools(p: Profile) {
+  const known = new Set([...WORKER_TOOL_NAMES, ...ASSISTANT_TOOLS]);
+  const bad = (p.tools ?? []).filter((t) => !known.has(t));
+  if (bad.length) throw new Error(`profile "${p.name}": tool tidak dikenal: ${bad.join(", ")}`);
+}
+
+/** Tool untuk satu jenis run: preset per mode, lalu disaring allowlist profile (urutan tetap → cache stabil). */
+export function toolsFor(kind: Toolset, cfg: Config, profile?: Profile): Tool[] {
   const ws = [...fsTools, ...(cfg.tools.shell ? [shellTool] : [])];
+  const pick = (names: string[]) => beadTools.filter((t) => names.includes(t.def.name));
+  let list: Tool[];
   switch (kind) {
     case "plan":
-      return [...beadTools.filter((t) => ["bead_create", "bead_list", "bead_dep_add"].includes(t.def.name)), ...memoryTools, fsTools[0], fsTools[2]];
+      list = [...pick(["bead_create", "bead_list", "bead_dep_add"]), ...memoryTools, fsTools[0], fsTools[2]];
+      break;
     case "work":
-      return [...beadTools, ...memoryTools, ...followupTools, ...ws];
+      list = [...beadTools, ...memoryTools, ...followupTools, ...ws, recallTool, gitDiffTool];
+      break;
     case "review":
-      return [...beadTools.filter((t) => ["bead_create", "bead_list", "bead_show"].includes(t.def.name)), ...memoryTools, ...ws, goalCompleteTool];
+      list = [...pick(["bead_create", "bead_list", "bead_show"]), ...memoryTools, ...ws, recallTool, gitDiffTool, writeReportTool, goalCompleteTool];
+      break;
     case "followup":
-      return [...beadTools, ...memoryTools, ...followupTools, ...ws];
+      list = [...beadTools, ...memoryTools, ...followupTools, ...ws, recallTool];
+      break;
   }
+  if (profile?.tools) {
+    checkProfileTools(profile);
+    const allow = new Set(profile.tools);
+    list = list.filter((t) => allow.has(t.def.name));
+  }
+  return list;
 }
