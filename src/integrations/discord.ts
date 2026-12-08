@@ -134,11 +134,12 @@ export class Discord {
 
     switch (cmd.toLowerCase()) {
       case "goal": {
-        if (!rest) return "Pakai: `!goal <judul> | <kriteria selesai>`";
-        const [title, criteria] = rest.split("|").map((s) => s.trim());
-        const g = h.goals.create({ title, criteria: criteria || undefined });
+        if (!rest) return "Pakai: `!goal [@profile] <judul> | <kriteria selesai>`";
+        const pm = /^@([\w-]+)\s+/.exec(rest);
+        const [title, criteria] = rest.slice(pm ? pm[0].length : 0).split("|").map((s) => s.trim());
+        const g = h.goals.create({ title, criteria: criteria || undefined, profile: pm?.[1] });
         void h.goals.start(g.id);
-        return `🚀 Goal \`${g.id}\` dibuat dan mulai dikerjakan: **${title}**`;
+        return `🚀 Goal \`${g.id}\` (${g.profile}) dibuat dan mulai dikerjakan: **${title}**`;
       }
       case "status": {
         const goals = h.goals.list().slice(0, 10);
@@ -195,7 +196,7 @@ export class Discord {
       default:
         return [
           "**Perintah Pralite**",
-          "`!goal <judul> | <kriteria>` — buat & jalankan goal",
+          "`!goal [@profile] <judul> | <kriteria>` — buat & jalankan goal (profile: coder, researcher, ops, …)",
           "`!status` — status semua goal",
           "`!pause <id>` / `!resume <id>`",
           "`!fu` — follow-up pending · `!fu now <fu_id>` — jalankan sekarang",

@@ -88,15 +88,24 @@ export class FailoverProvider implements Provider {
     return this.chain.map((p) => ({ name: p.name, model: this.modelFor(p), available: p.available(), active: p === a, cooldownUntil: this.cooldown.get(p.name) ?? 0 }));
   }
 
-  async chat(req: ChatRequest, prefer: ModelPick | undefined = this.preferred): Promise<ChatResponse & { provider: string; model: string }> {
+  /**
+   * purpose "summarize" | "classify": tanpa pilihan model eksplisit, tiap provider memakai
+   * `cheapModel`-nya (kalau ada) — ringkasan tidak memakai model paling mahal.
+   */
+  async chat(
+    req: ChatRequest,
+    prefer: ModelPick | undefined = this.preferred,
+    opts: { purpose?: "main" | "summarize" | "classify"; explicit?: boolean } = {},
+  ): Promise<ChatResponse & { provider: string; model: string }> {
     const list = this.usable(prefer);
+    const cheap = opts.purpose && opts.purpose !== "main" && !opts.explicit;
     if (!list.length) throw new ProviderError("Tidak ada provider yang login. Jalankan: pralite login chatgpt | opencode-go | claude", "auth");
     let lastErr: unknown;
     for (const p of list) {
       const retries = p.handlesRetries ? 0 : this.retries;
       for (let attempt = 0; attempt <= retries; attempt++) {
         try {
-          const model = this.modelFor(p, prefer);
+          const model = cheap && p.cheapModel ? p.cheapModel : this.modelFor(p, prefer);
           const r = await p.chat(model === p.model ? req : { ...req, model });
           return { ...r, provider: p.name, model };
         } catch (e: any) {
@@ -120,9 +129,10 @@ export class FailoverProvider implements Provider {
 export function buildProvider(cfg: Config, extra: Partial<Record<ProviderName, Provider>> = {}): FailoverProvider {
   const store = new AuthStore(cfg.authFile);
   const make: Record<ProviderName, () => Provider | undefined> = {
-    chatgpt: () => new ChatgptProvider(store, cfg.provider.chatgpt.model),
-    "opencode-go": () => new OpencodeGoProvider(store, cfg.provider.opencodeGo.model, cfg.provider.opencodeGo.baseUrl),
-    claude: () => new ClaudeProvider(store, cfg.provider.claude.model, cfg.provider.claude.effort, cfg.provider.claude.fallbacks),
+    chatgpt: () => new ChatgptProvider(store, cfg.provider.chatgpt.model, cfg.provider.chatgptCheap),
+    "opencode-go": () => new OpencodeGoProvider(store, cfg.provider.opencodeGo.model, cfg.provider.opencodeGo.baseUrl, cfg.provider.opencodeGoCheap),
+    claude: () =>
+      new ClaudeProvider(store, cfg.provider.claude.model, cfg.provider.claude.effort, cfg.provider.claude.fallbacks, undefined, cfg.provider.claude.cheapModel, cfg.provider.claude.cacheTtl),
     mock: () => extra.mock,
   };
   const chain = cfg.provider.order.map((n) => extra[n] ?? make[n]?.()).filter((p): p is Provider => !!p);
