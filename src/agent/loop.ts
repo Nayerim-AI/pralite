@@ -70,14 +70,31 @@ function addMessage(h: Harness, runId: string, m: Msg, summaryOf?: string) {
   h.db.query("INSERT INTO messages (run_id,role,body,summary_of,created_at) VALUES (?,?,?,?,?)").run(runId, m.role, JSON.stringify(m), summaryOf ?? null, now());
 }
 
-/** catat usage satu respons ke run & goal (token mentah, cache, biaya, token berbobot untuk budget) */
-export function account(h: Harness, runId: string, goalId: string | undefined, res: ChatResponse & { provider: string; model: string }) {
+export type CallPurpose = "main" | "compact" | "session_summary";
+
+/**
+ * Catat usage satu respons: baris `llm_calls` (riwayat per panggilan) + akumulasi di run & goal
+ * (token mentah, cache, biaya, token berbobot untuk budget).
+ * Biaya dari tabel harga; kalau model tidak ada di tabel, pakai biaya yang dilaporkan provider.
+ */
+export function account(
+  h: Harness,
+  runId: string | undefined,
+  goalId: string | undefined,
+  res: ChatResponse & { provider: string; model: string },
+  opts: { purpose?: CallPurpose; latencyMs?: number } = {},
+) {
   const u = normUsage(res.usage);
   const price = priceFor(h.cfg, res.provider, res.model);
-  const cost = costUsd(price, u);
+  const cost = price ? costUsd(price, u) : (res.costUsd ?? 0);
+  const kind = runId ? ((h.db.query("SELECT kind FROM runs WHERE id=?").get(runId) as any)?.kind ?? null) : null;
   h.db
-    .query("UPDATE runs SET tokens_in=tokens_in+?, tokens_out=tokens_out+?, tokens_cache_read=tokens_cache_read+?, tokens_cache_write=tokens_cache_write+?, cost_usd=cost_usd+? WHERE id=?")
-    .run(u.input, u.output, u.cacheRead, u.cacheWrite, cost, runId);
+    .query("INSERT INTO llm_calls (ts,run_id,goal_id,kind,purpose,provider,model,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,cost_usd,latency_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run(now(), runId ?? null, goalId ?? null, kind, opts.purpose ?? "main", res.provider, res.model, u.input, u.output, u.cacheRead, u.cacheWrite, cost, opts.latencyMs ?? null);
+  if (runId)
+    h.db
+      .query("UPDATE runs SET tokens_in=tokens_in+?, tokens_out=tokens_out+?, tokens_cache_read=tokens_cache_read+?, tokens_cache_write=tokens_cache_write+?, cost_usd=cost_usd+? WHERE id=?")
+      .run(u.input, u.output, u.cacheRead, u.cacheWrite, cost, runId);
   if (goalId)
     h.db.query("UPDATE goals SET used_tokens=used_tokens+?, used_cost_usd=used_cost_usd+?, updated_at=? WHERE id=?").run(weightedTokens(price, u), cost, now(), goalId);
   return { usage: u, cost };
@@ -142,6 +159,7 @@ export async function maybeCompact(
     if (m.role === "assistant") return `[assistant] ${m.content}${m.toolCalls?.length ? ` → ${m.toolCalls.map((c) => `${c.name}(${c.args.slice(0, 300)})`).join(", ")}` : ""}`;
     return `[user] ${m.content}`;
   }).join("\n");
+  const t0 = Date.now();
   const res = await h.provider.chat(
     {
       system:
@@ -155,7 +173,7 @@ export async function maybeCompact(
     models.summarize ?? models.main ?? h.provider.preferred,
     { purpose: "summarize", explicit: !!models.summarize },
   );
-  account(h, runId, goalId, res);
+  account(h, runId, goalId, res, { purpose: "compact", latencyMs: Date.now() - t0 });
   const lineage = `${old[0].id}-${old[old.length - 1].id}`;
   h.db.transaction(() => {
     h.db.query(`UPDATE messages SET compacted=1 WHERE run_id=? AND id IN (${old.map((r) => r.id).join(",")})`).run(runId);
@@ -242,6 +260,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
         h.inbox.delete(spec.goalId!);
         for (const t of notes) addMessage(h, runId, { role: "user", content: `[instruksi user] ${t}` });
       }
+      const t0 = Date.now();
       const res = await h.provider.chat({
         system: spec.system,
         systemStableChars: spec.systemStableChars,
@@ -252,7 +271,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       }, models.main ?? h.provider.preferred);
       step++;
       h.db.query("UPDATE runs SET provider=?, model=?, step=?, progress_at=? WHERE id=?").run(res.provider, res.model, step, Date.now(), runId);
-      const acc = account(h, runId, spec.goalId, res);
+      const acc = account(h, runId, spec.goalId, res, { latencyMs: Date.now() - t0 });
       addMessage(h, runId, { role: "assistant", content: res.text, ...(res.toolCalls.length ? { toolCalls: res.toolCalls } : {}), ...(res.raw ? { raw: res.raw } : {}) });
       h.bus.emit("llm.response", ref, { step, text: res.text.slice(0, 600), tools: res.toolCalls.map((c) => c.name), usage: acc.usage, cost: acc.cost, provider: res.provider, model: res.model });
 

@@ -119,6 +119,25 @@ CREATE TABLE IF NOT EXISTS delegations (
   updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+-- satu baris per panggilan LLM (riwayat pemakaian akurat per waktu, termasuk ringkasan/kompaksi)
+CREATE TABLE IF NOT EXISTS llm_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  run_id TEXT,
+  goal_id TEXT,
+  kind TEXT,                       -- jenis run: plan | work | review | chat | ...
+  purpose TEXT NOT NULL,           -- main | compact | session_summary | legacy
+  provider TEXT,
+  model TEXT,
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  tokens_cache_read INTEGER NOT NULL DEFAULT 0,
+  tokens_cache_write INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  latency_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS llm_calls_ts ON llm_calls(ts);
+CREATE INDEX IF NOT EXISTS llm_calls_run ON llm_calls(run_id);
 `;
 
 const FTS = "CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(content, role UNINDEXED, session_id UNINDEXED, at UNINDEXED)";
@@ -141,8 +160,18 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
     "ALTER TABLE runs ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0",
     "ALTER TABLE runs ADD COLUMN stub_before INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE runs ADD COLUMN profile TEXT",
+    "ALTER TABLE chat_sessions ADD COLUMN channel TEXT",
   ]) {
     try { db.exec(sql); } catch {}
+  }
+  // riwayat lama (sebelum llm_calls ada): satu baris per run, sekali saja
+  if (!kvGet(db, "migr:llm_calls")) {
+    db.transaction(() => {
+      db.exec(`INSERT INTO llm_calls (ts,run_id,goal_id,kind,purpose,provider,model,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,cost_usd)
+        SELECT started_at,id,goal_id,kind,'legacy',provider,model,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,cost_usd FROM runs
+        WHERE tokens_in+tokens_out+tokens_cache_read+tokens_cache_write > 0 AND id NOT IN (SELECT DISTINCT run_id FROM llm_calls WHERE run_id IS NOT NULL)`);
+      kvSet(db, "migr:llm_calls", now());
+    })();
   }
   try { db.exec(FTS); } catch {} // SQLite tanpa FTS5: search_history jatuh ke LIKE
   return db;

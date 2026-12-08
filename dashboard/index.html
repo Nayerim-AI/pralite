@@ -31,6 +31,8 @@
     <label class="sr" for="globalModel">model default</label>
     <select id="globalModel" title="model default semua goal"></select>
     <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+    <button id="usageBtn" title="pemakaian model: token, biaya, riwayat  (u)">pemakaian</button>
+    <button id="connBtn" title="koneksi & sesi: Telegram, Discord, terminal  (c)">koneksi</button>
     <button id="galleryBtn" title="Galeri Tema, Layout & Mod  (g · ctrl+shift+l)">galeri</button>
     <button id="panelToggle" aria-pressed="false" title="panel detail: file, memori, runs, log  (\)">panel</button>
     <button id="pinBtn" title="atur PIN login dashboard">pin</button>
@@ -52,6 +54,7 @@
         <div><kbd>j</kbd><kbd>k</kbd> pindah sesi</div>
         <div><kbd>h</kbd> hasil · <kbd>p</kbd> proses</div>
         <div><kbd>/</kbd> instruksi · <kbd>g</kbd> galeri</div>
+        <div><kbd>u</kbd> pemakaian · <kbd>c</kbd> koneksi</div>
         <div><kbd>\</kbd> panel · <kbd>ctrl</kbd>+<kbd>k</kbd> cari</div>
       </div>
     </nav>
@@ -137,6 +140,21 @@
   <dialog id="runDlg">
     <div class="dlg-h"><strong id="runTitle">run</strong><span class="right"><button id="runStop">stop</button> <button id="runClose">tutup</button></span></div>
     <div id="runBody" class="transcript"></div>
+  </dialog>
+
+  <dialog id="usageDlg" class="wide" aria-labelledby="usageTitle">
+    <div class="dlg-h"><strong id="usageTitle">pemakaian model</strong><span class="right"><button class="u-close">tutup</button></span></div>
+    <div class="u-body"></div>
+  </dialog>
+
+  <dialog id="connDlg" class="wide" aria-labelledby="connTitle">
+    <div class="dlg-h"><strong id="connTitle">koneksi & sesi</strong><span class="right"><button data-c-reload>↻ muat ulang</button> <button class="c-close">tutup</button></span></div>
+    <div class="c-body u-body"></div>
+  </dialog>
+
+  <dialog id="detailDlg" class="wide">
+    <div class="dlg-h"><strong class="d-title">detail</strong><span class="right"><button class="d-close">tutup</button></span></div>
+    <div class="transcript"></div>
   </dialog>
 
   <dialog id="galleryDlg" class="gallery-dlg" aria-label="Galeri Tema, Layout, dan Mod"></dialog>

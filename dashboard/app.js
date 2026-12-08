@@ -1,5 +1,6 @@
 // Pralite ADE — notebook. Vanilla JS: /api/state + SSE /api/events.
 import { createGalleryController } from "./gallery.js";
+import { createUsageController } from "./usage.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -140,6 +141,12 @@ const gallery = createGalleryController({
   },
   showToast: showLookToast,
 });
+
+const usage = createUsageController({ get, esc, toast: (e) => toast(e) });
+$("#usageBtn").onclick = () => usage.openUsage();
+$("#connBtn").onclick = () => usage.openConn();
+$("#slTok").onclick = () => usage.openUsage();
+$("#slTok").style.cursor = "pointer";
 
 async function loadLook() {
   try {
@@ -617,6 +624,7 @@ function connect() {
   es.onmessage = (m) => {
     const e = JSON.parse(m.data);
     feed(e);
+    usage.onEvent(e);
     if (e.type === "tool.end" && e.bead_id && openCells.has(e.bead_id)) loadSteps(e.bead_id);
     if (e.type === "tool.end" && tab === "file" && /write_file|shell/.test(e.data?.name ?? "")) loadFiles();
     if (e.type === "model.changed") loadModels();
@@ -798,6 +806,8 @@ document.addEventListener("keydown", async (ev) => {
   else if (ev.key === "/") { ev.preventDefault(); $("#instrText").focus(); }
   else if (ev.key === "n") { ev.preventDefault(); openNew(); }
   else if (ev.key === "g") { ev.preventDefault(); gallery.toggle(); }
+  else if (ev.key === "u") { ev.preventDefault(); usage.openUsage(); }
+  else if (ev.key === "c") { ev.preventDefault(); usage.openConn(); }
   else if ("1234".includes(ev.key)) { togglePanel(true); setTab(["file", "memori", "runs", "log"][Number(ev.key) - 1]); }
   else if (ev.key === "h") { if (sel) { view.set(sel, "hasil"); loadHasil(); renderNotebook(); } }
   else if (ev.key === "p") { if (sel) { view.set(sel, "proses"); renderNotebook(); } }
@@ -888,4 +898,11 @@ loadHasil();
 loadModels();
 syncAuthUi();
 connect();
+// tautan langsung: /#pemakaian, /#koneksi
+const openFromHash = () => {
+  if (location.hash === "#pemakaian") usage.openUsage();
+  else if (location.hash === "#koneksi") usage.openConn();
+};
+openFromHash();
+window.addEventListener("hashchange", openFromHash);
 setInterval(() => soon(), 15_000);

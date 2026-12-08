@@ -108,7 +108,7 @@ export class FailoverProvider implements Provider {
         try {
           const model = cheap && p.cheapModel ? p.cheapModel : this.modelFor(p, prefer);
           const r = await p.chat(model === p.model ? req : { ...req, model });
-          return { ...r, provider: p.name, model };
+          return { ...r, provider: p.name, model: r.model ?? model };
         } catch (e: any) {
           if (e?.name === "AbortError" || req.signal?.aborted) throw e;
           lastErr = e;
