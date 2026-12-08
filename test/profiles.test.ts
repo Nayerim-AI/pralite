@@ -563,6 +563,25 @@ describe("delegasi asisten → worker", () => {
     expect(f.text).toContain("⚠ disk penuh");
   });
 
+  test("delegasi butuh konfirmasi: kartu = balasan, teks model tidak dikirim ulang (Telegram); chat CLI tetap dapat teks", async () => {
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const { a, sent } = await assistant((req) => {
+      const done = req.messages.some((m) => m.role === "tool" && m.name === "delegate");
+      const last = req.messages[req.messages.length - 1];
+      if (done && last.role === "tool") return { text: "Udah gua kirim ke worker. Ini belum jalan, tolong tekan tombol konfirmasi ya." };
+      if (last.role === "user" && String(last.content).includes("matiin")) return { toolCalls: [call("delegate", { workspace: "vps", title: "matikan kanban dev", profile: "ops" })] };
+      return { text: "halo juga" };
+    });
+    addWorkspace(a.cfg, tmp(), "vps");
+    expect(await a.chat("42", "matiin kanban dev")).toBe("");
+    expect(sent.filter((m) => m.text.includes("Konfirmasi delegasi"))).toHaveLength(1);
+    expect(sent.some((m) => m.text.includes("tekan tombol"))).toBe(false);
+    // giliran berikutnya tanpa kartu → balasan normal
+    expect(await a.chat("42", "halo")).toBe("halo juga");
+    // CLI tidak menerima kartu → teks model tetap jadi balasan
+    expect(await a.chat("cli", "matiin kanban dev", "cli")).toContain("tekan tombol");
+  });
+
   test("kabar needs_review tanpa file laporan: progres bead & jawaban terakhir worker ikut dirangkum", async () => {
     const { a, p, sent } = await assistant((req) => req.system?.includes("didelegasikan ke worker") ? { text: "Kanban Dev: app & mysql masih jalan" } : { text: "ok" });
     const { addWorkspace } = await import("../src/assistant/workspaces.ts");

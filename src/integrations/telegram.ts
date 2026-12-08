@@ -134,7 +134,7 @@ export class Telegram implements Notifier {
     }
     void this.api("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
     const reply = await this.a.chat(chatId, text, "telegram");
-    await this.send(chatId, reply);
+    if (reply) await this.send(chatId, reply); // kosong = sudah dibalas lewat kartu konfirmasi delegasi
   }
 
   /** nama chat untuk dashboard (kv `chat:<id>`), ditulis hanya kalau berubah */
