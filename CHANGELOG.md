@@ -6,13 +6,17 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.6.1] — 2026-12-08
+
+Perbaikan lanjutan 0.6.0: worker tidak lagi disuruh mengabaikan tool bead saat delegasi diulang.
+
 ### Diperbaiki
 - **Salah diagnosis "tool tidak tersedia" tidak lagi diwariskan.** Progres kerja yang dibaca asisten (sejak 0.6.0)
   ikut membawa kalimat worker lama "bead_close/bead_update tidak tersedia". Akibatnya asisten menulis
   "jangan pakai bead_update/bead_close" di kriteria delegasi ulang, dan goal baru macet di needs_review lagi.
   Sekarang kalimat semacam itu dibuang dari progres delegasi dan catatan bead yang dibaca ulang worker. Asisten juga
   diminta tidak menulis aturan soal tool/tracker internal di kriteria, dan worker diingatkan bahwa tool bead selalu
-  tersedia.
+  tersedia. (#26)
 
 ## [0.6.0] — 2026-12-08
 
@@ -175,7 +179,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.6.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/Nayerim-AI/pralite/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Nayerim-AI/pralite/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Nayerim-AI/pralite/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Nayerim-AI/pralite/compare/v0.3.0...v0.4.0
