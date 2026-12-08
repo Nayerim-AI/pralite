@@ -567,3 +567,14 @@ test("hasil goal: draf dari laporan terakhir, file output, dan hasil akhir", asy
   expect(readWorkspaceFile(h, "catatan.md").content).toBe("isi");
   expect(() => readWorkspaceFile(h, "../luar.txt")).toThrow();
 });
+
+test("versi: satu sumber dari package.json, tampil di state", async () => {
+  const pkg = await import("../package.json");
+  const { VERSION, USER_AGENT } = await import("../src/version.ts");
+  expect(VERSION).toBe(pkg.version);
+  expect(VERSION).toMatch(/^\d+\.\d+\.\d+(-[\w.]+)?$/);
+  expect(USER_AGENT).toBe(`pralite/${VERSION}`);
+  const h = new Harness(ws(), { providers: { mock: new Mock() } as any });
+  hs.push(h);
+  expect(h.state().version).toBe(VERSION);
+});

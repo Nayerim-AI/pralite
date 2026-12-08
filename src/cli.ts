@@ -12,8 +12,11 @@ import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chat
 import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.ts";
 import { Discord } from "./integrations/discord.ts";
 import { checkGalleryFiles, cloneGalleryItem } from "./themes.ts";
+import { VERSION } from "./version.ts";
 
-const HELP = `pralite — agent harness ringan
+const HELP = `pralite ${VERSION} — agent harness ringan
+
+  pralite version                           tampilkan versi
 
   pralite serve [--port 18790] [--host H]   gateway + dashboard + watcher + scheduler (+ bot Discord)
                                             --host selain 127.0.0.1 otomatis pakai token
@@ -74,6 +77,7 @@ const { values: o, positionals: a } = parseArgs({
     goal: { type: "string" },
     bead: { type: "string" },
     help: { type: "boolean", short: "h" },
+    version: { type: "boolean", short: "v" },
   },
 });
 
@@ -82,6 +86,7 @@ const store = new AuthStore(cfg.authFile);
 const [cmd, sub, ...rest] = a;
 
 async function main() {
+  if (o.version || cmd === "version") return console.log(`pralite ${VERSION}`);
   if (!cmd || o.help) return console.log(HELP);
 
   if (cmd === "login") {

@@ -14,6 +14,7 @@ import { buildProvider, parsePick, pickToString, type FailoverProvider, type Mod
 import { Scheduler } from "./scheduler.ts";
 import { loadCatalog, lookSignature, resolveLook, type LookDirs, type LookSettings } from "./themes.ts";
 import { Watcher } from "./watcher.ts";
+import { VERSION } from "./version.ts";
 
 type Hook = (e: { run_id?: string; goal_id?: string; bead_id?: string; tool: string; args: any; result?: string }) => void | Promise<void>;
 
@@ -206,6 +207,7 @@ export class Harness {
       now: Date.now(),
       owner: this.owner,
       uptimeSec: Math.round((Date.now() - this.startedAt) / 1000),
+      version: VERSION,
       workspace: this.cfg.workspace,
       providers: this.provider.status(),
       model: pickToString(this.provider.preferred),

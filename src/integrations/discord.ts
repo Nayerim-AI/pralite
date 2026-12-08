@@ -14,6 +14,7 @@
  */
 import type { HarnessEvent } from "../events.ts";
 import type { Harness } from "../harness.ts";
+import { VERSION } from "../version.ts";
 
 const API = "https://discord.com/api/v10";
 const GATEWAY = "wss://gateway.discord.gg/?v=10&encoding=json";
@@ -100,7 +101,7 @@ export class Discord {
     for (let i = 0; i < content.length || i === 0; i += 1900) {
       const r = await this.fetcher(`${API}/channels/${channelId}/messages`, {
         method: "POST",
-        headers: { authorization: `Bot ${this.token}`, "content-type": "application/json", "user-agent": "DiscordBot (https://github.com/Nayerim-AI/pralite, 0.1)" },
+        headers: { authorization: `Bot ${this.token}`, "content-type": "application/json", "user-agent": `DiscordBot (https://github.com/Nayerim-AI/pralite, ${VERSION})` },
         body: JSON.stringify({
           content: content.slice(i, i + 1900),
           allowed_mentions: { parse: [] },
