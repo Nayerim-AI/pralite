@@ -380,6 +380,63 @@ describe("gateway keamanan", () => {
       s.stop(true);
     }
   });
+
+  test("login PIN: session cookie, rate limit, ganti PIN mencabut sesi lama, & logout", async () => {
+    const { serve } = await import("../src/gateway.ts");
+    const { hashPin } = await import("../src/pin.ts");
+    const { AuthStore } = await import("../src/providers/auth-store.ts");
+    const h = new Harness(ws());
+    hs.push(h);
+    const store = new AuthStore(h.cfg.authFile);
+    store.update((d) => (d.gatewayPin = hashPin("482910")));
+    const s = serve(h, 0, "127.0.0.1");
+    try {
+      const base = `http://127.0.0.1:${s.port}`;
+      // browser redirect ke /login; API tetap 401
+      expect((await fetch(`${base}/api/state`)).status).toBe(401);
+      const redir = await fetch(`${base}/`, { headers: { accept: "text/html" }, redirect: "manual" });
+      expect(redir.status).toBe(302);
+      expect(redir.headers.get("location")).toBe("/login");
+      const loginHtml = await (await fetch(`${base}/login`)).text();
+      expect(loginHtml).toContain("Masukkan PIN 4–12 digit");
+
+      // CSRF pada /api/login ditolak
+      expect((await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "text/plain" }, body: '{"pin":"482910"}' })).status).toBe(403);
+      expect((await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "application/json", origin: "http://evil.example" }, body: '{"pin":"482910"}' })).status).toBe(403);
+
+      // login PIN benar → cookie pralite_session → akses API 200
+      const okLogin = await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: "482910" }) });
+      expect(okLogin.status).toBe(200);
+      const sc = okLogin.headers.get("set-cookie") ?? "";
+      expect(sc).toContain("pralite_session=");
+      expect(sc).toContain("HttpOnly");
+      const cookieHdr = sc.split(";")[0];
+      expect((await fetch(`${base}/api/state`, { headers: { cookie: cookieHdr } })).status).toBe(200);
+
+      // ganti PIN lewat API → sesi baru valid, cookie lama otomatis ditolak (401)
+      const ch = await fetch(`${base}/api/auth/pin`, { method: "POST", headers: { "content-type": "application/json", cookie: cookieHdr }, body: JSON.stringify({ pin: "739104" }) });
+      expect(ch.status).toBe(200);
+      const newCookie = (ch.headers.get("set-cookie") ?? "").split(";")[0];
+      expect((await fetch(`${base}/api/state`, { headers: { cookie: cookieHdr } })).status).toBe(401);
+      expect((await fetch(`${base}/api/state`, { headers: { cookie: newCookie } })).status).toBe(200);
+
+      // logout menghapus cookie
+      const lo = await fetch(`${base}/api/logout`, { method: "POST", headers: { "content-type": "application/json", cookie: newCookie } });
+      expect(lo.status).toBe(200);
+      expect(lo.headers.get("set-cookie")).toContain("Max-Age=0");
+
+      // rate limit: 5 kali salah → 429 + Retry-After
+      for (let i = 0; i < 4; i++) {
+        const bad = await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: "000000" }) });
+        expect(bad.status).toBe(401);
+      }
+      const locked = await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: "000000" }) });
+      expect(locked.status).toBe(429);
+      expect(Number(locked.headers.get("retry-after"))).toBeGreaterThan(0);
+    } finally {
+      s.stop(true);
+    }
+  });
 });
 
 describe("discord", () => {

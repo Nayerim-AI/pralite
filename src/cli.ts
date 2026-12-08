@@ -7,6 +7,7 @@ import { loadConfig } from "./config.ts";
 import { serve } from "./gateway.ts";
 import { Harness } from "./harness.ts";
 import { AuthStore } from "./providers/auth-store.ts";
+import { hashPin, resolvePin } from "./pin.ts";
 import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chatgpt.ts";
 import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.ts";
 import { Discord } from "./integrations/discord.ts";
@@ -24,6 +25,7 @@ const HELP = `pralite — agent harness ringan
   pralite login discord --key <bot-token>   bot Discord (atau env DISCORD_BOT_TOKEN)
   pralite login telegram --key <bot-token>  bot Telegram untuk asisten (atau env TELEGRAM_BOT_TOKEN)
   pralite logout chatgpt | claude | discord | telegram
+  pralite pin [set [PIN] | clear | status]  atur PIN login dashboard (4–12 digit)
   pralite model [provider/model | auto]     lihat / ganti model default (mis. opencode-go/kimi-k3)
   pralite model goal <id> <provider/model|default>
   pralite providers                       status provider & model
@@ -56,6 +58,7 @@ const { values: o, positionals: a } = parseArgs({
     host: { type: "string" },
     key: { type: "string" },
     "from-opencode": { type: "boolean" },
+    pin: { type: "string" },
     criteria: { type: "string" },
     check: { type: "string" },
     budget: { type: "string" },
@@ -141,6 +144,20 @@ async function main() {
     if (Bun.which("ant")) await Bun.spawn(["ant", "auth", "logout"], { stdio: ["inherit", "inherit", "inherit"] }).exited;
     return console.log("✓ logout claude");
   }
+  if (cmd === "pin") {
+    if (sub === "set") {
+      const raw = o.pin ?? rest[0] ?? prompt("Masukkan PIN baru (4–12 digit):") ?? "";
+      const rec = hashPin(raw);
+      store.update((d) => (d.gatewayPin = rec));
+      return console.log("✓ PIN login dashboard disimpan di", cfg.authFile, "(semua sesi PIN lama otomatis dicabut)");
+    }
+    if (sub === "clear" || sub === "off") {
+      store.update((d) => { delete d.gatewayPin; });
+      return console.log("✓ PIN login dashboard dihapus");
+    }
+    const st = resolvePin(cfg, store);
+    return console.log(st.enabled ? `✓ PIN aktif (sumber: ${st.source})` : "✗ PIN belum diatur — jalankan: pralite pin set");
+  }
 
   const h = new Harness(cfg);
 
@@ -178,7 +195,8 @@ async function main() {
     const s = serve(h, o.port ? Number(o.port) : cfg.port, o.host ?? cfg.gateway.host);
     const shown = s.hostname === "0.0.0.0" || s.hostname === "::" ? "<ip-mesin>" : s.hostname;
     console.log(`pralite jalan → http://${shown}:${s.port}/${s.token ? `?token=${s.token}` : ""}  (workspace ${cfg.workspace})`);
-    if (s.token) console.log("  dashboard butuh token (buka URL di atas sekali; tersimpan sebagai cookie). Token: " + join(cfg.dataDir, "gateway-token"));
+    if (s.pinEnabled()) console.log(`  login PIN aktif → http://${shown}:${s.port}/login  (nonaktifkan: pralite pin clear)`);
+    else if (s.token) console.log("  login: token atau atur PIN lewat `bun src/cli.ts pin set`. Token: " + join(cfg.dataDir, "gateway-token"));
     const dtoken = process.env.DISCORD_BOT_TOKEN ?? store.read().discord?.token;
     let discord: Discord | undefined;
     if (dtoken) {

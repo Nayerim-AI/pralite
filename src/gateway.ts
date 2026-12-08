@@ -3,23 +3,28 @@
  *
  * Keamanan (dashboard bisa menyuruh agen menjalankan shell, jadi API = akses eksekusi kode):
  * - Default bind 127.0.0.1. Bind ke alamat lain WAJIB token (dibuat otomatis kalau belum ada).
- * - Token: buka /?token=XXX sekali → cookie HttpOnly SameSite=Strict; atau header Authorization: Bearer.
+ * - Login: PIN 4–12 digit (`pralite pin set` / /login) atau token (`/?token=XXX` / Bearer).
  * - Anti CSRF: request yang mengubah data wajib Content-Type application/json dan Origin (kalau ada)
  *   harus sama dengan host dashboard.
- * - Anti DNS rebinding: tanpa token, header Host harus loopback / host yang diizinkan.
+ * - Anti DNS rebinding: tanpa autentikasi, header Host harus loopback / host yang diizinkan.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
-import { timingSafeEqual } from "node:crypto";
 import type { BeadStatus } from "./beads.ts";
 import { parseWhen } from "./followups.ts";
 import type { Harness } from "./harness.ts";
+import { renderLoginPage } from "./login-page.ts";
 import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
+import { checkPin, hashPin, LoginRateLimiter, resolvePin, sameText, signSessionCookie, verifySessionCookie } from "./pin.ts";
+import { AuthStore } from "./providers/auth-store.ts";
 import { parsePick } from "./providers/index.ts";
 
 const DASH = join(import.meta.dir, "..", "dashboard");
-const COOKIE = "pralite_token";
-const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json" } });
+const TOKEN_COOKIE = "pralite_token";
+const SESSION_COOKIE = "pralite_session";
+const COOKIE_OPTS = "HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000";
+const json = (d: unknown, status = 200, extra: Record<string, string> = {}) =>
+  new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json", ...extra } });
 
 export const isLoopback = (host: string) => ["127.0.0.1", "localhost", "::1", "[::1]"].includes(host.toLowerCase());
 
@@ -36,11 +41,15 @@ export function gatewayToken(h: Harness, host: string): string | undefined {
   return nt;
 }
 
-const same = (a: string, b: string) => {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
-};
+function gatewaySecret(h: Harness, token?: string): string {
+  if (token) return token;
+  const f = join(h.cfg.dataDir, "gateway-secret");
+  if (existsSync(f)) return readFileSync(f, "utf8").trim();
+  const ns = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url");
+  mkdirSync(h.cfg.dataDir, { recursive: true });
+  writeFileSync(f, ns, { mode: 0o600 });
+  return ns;
+}
 
 function cookie(req: Request, name: string) {
   for (const part of (req.headers.get("cookie") ?? "").split(";")) {
@@ -52,16 +61,29 @@ function cookie(req: Request, name: string) {
 export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.host) {
   const enc = new TextEncoder();
   const token = gatewayToken(h, hostname);
+  const store = new AuthStore(h.cfg.authFile);
+  const limiter = new LoginRateLimiter();
   const allowedHosts = new Set([hostname, ...h.cfg.gateway.allowedHosts].map((x) => x.toLowerCase()));
+  let cachedSecret: string | undefined = token;
+  const secret = () => (cachedSecret ??= gatewaySecret(h, token));
+  const pinState = () => resolvePin(h.cfg, store);
 
   const authed = (req: Request) => {
-    if (!token) return true;
-    const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-    const c = cookie(req, COOKIE);
-    return (!!bearer && same(bearer, token)) || (!!c && same(c, token));
+    const pin = pinState();
+    if (!token && !pin.enabled) return true;
+    if (token) {
+      const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+      const tc = cookie(req, TOKEN_COOKIE);
+      if ((bearer && sameText(bearer, token)) || (tc && sameText(tc, token))) return true;
+    }
+    if (pin.enabled) {
+      const sc = cookie(req, SESSION_COOKIE);
+      if (verifySessionCookie(sc, secret(), pin.version)) return true;
+    }
+    return false;
   };
   const hostOk = (req: Request) => {
-    if (token) return true; // dengan token, DNS rebinding tidak punya cookie/token
+    if (token || pinState().enabled) return true; // dengan token/PIN, DNS rebinding tidak punya kredensial
     const host = (req.headers.get("host") ?? "").replace(/:\d+$/, "").toLowerCase();
     return isLoopback(host) || allowedHosts.has(host);
   };
@@ -186,6 +208,26 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       if (body.op === "remove") return json(mem.remove(body.target, body.old));
       return json(mem.add(body.target, body.text));
     }
+
+    if (p === "/api/auth/pin" && m === "GET") {
+      const pin = pinState();
+      return json({ enabled: pin.enabled, source: pin.source, editable: pin.source === null || pin.source === "store", tokenEnabled: !!token });
+    }
+    if (p === "/api/auth/pin" && m === "POST") {
+      const cur = pinState();
+      if (cur.source === "config" || cur.source === "env") {
+        return json({ error: `PIN diatur lewat ${cur.source}; ubah dari sana untuk mengganti` }, 400);
+      }
+      if (body.op === "clear") {
+        store.update((d) => { delete d.gatewayPin; });
+        return json({ enabled: false }, 200, { "set-cookie": `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
+      }
+      const rec = hashPin(body.pin);
+      store.update((d) => { d.gatewayPin = rec; });
+      const next = pinState();
+      const ses = signSessionCookie(secret(), next.version);
+      return json({ enabled: true }, 200, { "set-cookie": `${SESSION_COOKIE}=${encodeURIComponent(ses)}; ${COOKIE_OPTS}` });
+    }
     return json({ error: "not found" }, 404);
   };
 
@@ -193,22 +235,86 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     port,
     hostname,
     idleTimeout: 0,
-    async fetch(req) {
+    async fetch(req, srv) {
       const url = new URL(req.url);
       if (!hostOk(req)) return new Response("host tidak diizinkan", { status: 403 });
+      const pin = pinState();
+      const authRequired = !!token || pin.enabled;
+      const clientIp = srv.requestIP(req)?.address ?? "local";
 
       // login sekali lewat ?token=
       const qt = url.searchParams.get("token");
       if (token && qt) {
-        if (!same(qt, token)) return new Response("token salah", { status: 401 });
+        const wait = limiter.check(clientIp);
+        if (wait > 0) return new Response("terlalu banyak percobaan", { status: 429, headers: { "retry-after": String(wait) } });
+        if (!sameText(qt, token)) {
+          const w = limiter.fail(clientIp);
+          return w > 0
+            ? new Response("terlalu banyak percobaan", { status: 429, headers: { "retry-after": String(w) } })
+            : new Response("token salah", { status: 401 });
+        }
+        limiter.ok(clientIp);
         return new Response(null, {
           status: 302,
-          headers: { location: "/", "set-cookie": `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` },
+          headers: { location: "/", "set-cookie": `${TOKEN_COOKIE}=${encodeURIComponent(token)}; ${COOKIE_OPTS}` },
         });
       }
+
+      if (url.pathname === "/login" && req.method === "GET") {
+        if (!authRequired || authed(req)) return new Response(null, { status: 302, headers: { location: "/" } });
+        return new Response(renderLoginPage({ pinEnabled: pin.enabled, tokenEnabled: !!token, workspace: h.cfg.workspace }), {
+          status: 200,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+            "referrer-policy": "no-referrer",
+            "x-frame-options": "DENY",
+          },
+        });
+      }
+
+      if (url.pathname === "/api/login" && req.method === "POST") {
+        if (!csrfOk(req)) return json({ error: "request ditolak (CSRF)" }, 403);
+        const wait = limiter.check(clientIp);
+        if (wait > 0) return json({ error: `Terlalu banyak percobaan. Coba lagi dalam ${wait} detik.` }, 429, { "retry-after": String(wait) });
+        const body = await req.json().catch(() => ({}));
+        if (typeof body?.pin === "string") {
+          if (!pin.enabled) return json({ error: "PIN belum diatur di server." }, 401);
+          if (!checkPin(body.pin, pin)) {
+            const w = limiter.fail(clientIp);
+            if (w > 0) return json({ error: `Terlalu banyak percobaan PIN. Coba lagi dalam ${w} detik.` }, 429, { "retry-after": String(w) });
+            return json({ error: "PIN salah." }, 401);
+          }
+          limiter.ok(clientIp);
+          const ses = signSessionCookie(secret(), pin.version);
+          return json({ ok: true }, 200, { "set-cookie": `${SESSION_COOKIE}=${encodeURIComponent(ses)}; ${COOKIE_OPTS}` });
+        }
+        if (typeof body?.token === "string") {
+          if (!token || !sameText(body.token.trim(), token)) {
+            const w = limiter.fail(clientIp);
+            if (w > 0) return json({ error: `Terlalu banyak percobaan. Coba lagi dalam ${w} detik.` }, 429, { "retry-after": String(w) });
+            return json({ error: "Token salah." }, 401);
+          }
+          limiter.ok(clientIp);
+          return json({ ok: true }, 200, { "set-cookie": `${TOKEN_COOKIE}=${encodeURIComponent(token)}; ${COOKIE_OPTS}` });
+        }
+        return json({ error: "PIN atau token wajib diisi." }, 400);
+      }
+
+      if (url.pathname === "/api/logout" && req.method === "POST") {
+        if (!csrfOk(req)) return json({ error: "request ditolak (CSRF)" }, 403);
+        const headers = new Headers({ "content-type": "application/json" });
+        headers.append("set-cookie", `${TOKEN_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
+        headers.append("set-cookie", `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
+      }
+
       if (!authed(req)) {
-        if (url.pathname.startsWith("/api/")) return json({ error: "butuh token" }, 401);
-        return new Response("<h3>Pralite: butuh token.</h3><p>Buka URL yang dicetak saat <code>pralite serve</code> (berisi <code>?token=</code>).</p>", {
+        if (url.pathname.startsWith("/api/")) return json({ error: "butuh autentikasi" }, 401);
+        if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) {
+          return new Response(null, { status: 302, headers: { location: "/login", "cache-control": "no-store" } });
+        }
+        return new Response("<h3>Pralite: butuh autentikasi.</h3><p>Masuk lewat <a href=\"/login\">/login</a> atau buka URL dengan <code>?token=</code>.</p>", {
           status: 401,
           headers: { "content-type": "text/html; charset=utf-8" },
         });
@@ -228,5 +334,5 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       return existsSync(f) ? new Response(Bun.file(f)) : new Response("not found", { status: 404 });
     },
   });
-  return Object.assign(server, { token });
+  return Object.assign(server, { token, pinEnabled: () => pinState().enabled });
 }

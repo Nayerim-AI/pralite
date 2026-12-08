@@ -15,6 +15,8 @@
     <select id="globalModel" title="model default semua goal"></select>
     <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
     <button id="panelToggle" aria-pressed="false" title="panel detail: file, memori, runs, log  (\)">panel</button>
+    <button id="pinBtn" title="atur PIN login dashboard">pin</button>
+    <button id="logoutBtn" class="hidden" title="keluar sesi">keluar</button>
     <span id="conn" class="conn" title="koneksi live">● live</span>
   </header>
 
@@ -116,6 +118,25 @@
   <dialog id="runDlg">
     <div class="dlg-h"><strong id="runTitle">run</strong><span class="right"><button id="runStop">stop</button> <button id="runClose">tutup</button></span></div>
     <div id="runBody" class="transcript"></div>
+  </dialog>
+
+  <dialog id="pinDlg">
+    <form id="pinForm" class="newform">
+      <h2>PIN login dashboard</h2>
+      <p id="pinInfo" class="muted small"></p>
+      <label>PIN baru (4–12 digit)
+        <input id="pinNew" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" placeholder="mis. 482910" autocomplete="new-password" />
+      </label>
+      <label>konfirmasi PIN
+        <input id="pinConfirm" name="confirm" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" placeholder="ulangi PIN" autocomplete="new-password" />
+      </label>
+      <p id="pinErr" class="err-msg hidden"></p>
+      <div class="row end">
+        <button type="button" id="pinClear" class="warn hidden">hapus PIN</button>
+        <button type="button" id="pinCancel">tutup</button>
+        <button type="submit" id="pinSave" class="primary">simpan PIN</button>
+      </div>
+    </form>
   </dialog>
 
   <script type="module" src="app.js"></script>

@@ -14,7 +14,9 @@ export class OpencodeGoProvider implements Provider {
   constructor(private store: AuthStore, readonly model: string, private baseUrl: string, readonly cheapModel?: string) {}
 
   async listModels() {
-    const r = await fetch(this.baseUrl.replace(/\/openai\/v1\/?$/, "/v1") + "/models", { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(10_000) });
+    const key = this.key();
+    const headers: Record<string, string> = { "User-Agent": USER_AGENT, ...(key ? { Authorization: `Bearer ${key}` } : {}) };
+    const r = await fetch(this.baseUrl.replace(/\/openai\/v1\/?$/, "/v1") + "/models", { headers, signal: AbortSignal.timeout(10_000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const j: any = await r.json();
     return (j.data ?? []).filter((m: any) => !m.type || m.type === "chat").map((m: any) => m.id as string);
