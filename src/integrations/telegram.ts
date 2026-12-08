@@ -7,6 +7,7 @@
  * - Perintah: /start /help /new /today /todo /usage — selain itu diteruskan ke asisten.
  * - Status koneksi ditulis ke kv `channel:telegram` (dibaca dashboard).
  * - Tombol inline: reminder (selesai / tunda) dan konfirmasi delegasi.
+ * - Lampiran: laporan akhir delegasi dikirim sebagai dokumen (sendDocument).
  *
  * Setup: chat @BotFather → /newbot → token → `pralite login telegram --key <token>`
  * (atau env TELEGRAM_BOT_TOKEN), lalu isi telegram.allowUsers di ~/.pralite/config.json.
@@ -99,6 +100,18 @@ export class Telegram implements Notifier {
         ...(last && buttons?.length ? { reply_markup: { inline_keyboard: buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) } } : {}),
       });
     }
+  }
+
+  /** kirim file lokal sebagai dokumen (multipart, maks 50 MB menurut Bot API) */
+  async sendFile(chatId: string, path: string, caption?: string) {
+    const f = Bun.file(path);
+    const form = new FormData();
+    form.append("chat_id", chatId);
+    form.append("document", f, path.split("/").pop() || "laporan.md");
+    if (caption) form.append("caption", caption.slice(0, 1000));
+    const r = await this.fetcher(`https://api.telegram.org/bot${this.token}/sendDocument`, { method: "POST", body: form });
+    const j: any = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(`Telegram sendDocument: HTTP ${r.status} ${j.description ?? ""}`.trim());
   }
 
   /** satu update (dipisah supaya bisa dites tanpa jaringan polling) */

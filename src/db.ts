@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   run_id TEXT,
   goal_id TEXT,
   kind TEXT,                       -- jenis run: plan | work | review | chat | ...
-  purpose TEXT NOT NULL,           -- main | compact | session_summary | legacy
+  purpose TEXT NOT NULL,           -- main | compact | session_summary | delegation_report | legacy
   provider TEXT,
   model TEXT,
   tokens_in INTEGER NOT NULL DEFAULT 0,

@@ -70,7 +70,7 @@ function addMessage(h: Harness, runId: string, m: Msg, summaryOf?: string) {
   h.db.query("INSERT INTO messages (run_id,role,body,summary_of,created_at) VALUES (?,?,?,?,?)").run(runId, m.role, JSON.stringify(m), summaryOf ?? null, now());
 }
 
-export type CallPurpose = "main" | "compact" | "session_summary";
+export type CallPurpose = "main" | "compact" | "session_summary" | "delegation_report";
 
 /**
  * Catat usage satu respons: baris `llm_calls` (riwayat per panggilan) + akumulasi di run & goal
