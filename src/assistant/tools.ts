@@ -9,7 +9,8 @@ import { fitTokens } from "../memory.ts";
 import { parseWhen } from "../followups.ts";
 import { hasOffset, lastBoundary } from "../time.ts";
 import type { Assistant } from "./assistant.ts";
-import type { Item } from "./items.ts";
+import { describeOffset, describeRepeat, parseAlerts, repeatWarnings } from "../recur.ts";
+import { planReminder, previewEvents, type Item } from "./items.ts";
 import { listWorkspaces } from "./workspaces.ts";
 
 type Ctx = ToolCtx & { assistant: Assistant; chatId?: string };
@@ -29,15 +30,31 @@ export function parseUserTime(when: string, tz: string, at = Date.now()): number
   return t;
 }
 
-const view = (a: Assistant, it: Item) => ({
+const alertsLabel = (alerts: string | null) => parseAlerts(alerts).list.map((o) => `${describeOffset(o)} sebelum`).join(", ");
+
+/** kejadian berikutnya untuk dicek LLM sebelum konfirmasi: "Kam 31 Des 12:00 ⚠️ alert" */
+const nextView = (a: Assistant, it: Parameters<typeof previewEvents>[0]) =>
+  previewEvents(it, 6).map((e) => `${a.fmt(e.at)}${e.kind === "alert" ? " ⚠️ alert" : ""}`);
+
+const view = (a: Assistant, it: Item, opts: { next?: boolean } = {}) => ({
   id: it.id,
   title: it.title,
   ...(it.due_at ? { when_local: a.fmt(it.due_at) } : {}),
-  ...(it.repeat ? { repeat: it.repeat } : {}),
+  ...(it.repeat ? { repeat: it.repeat, repeat_label: describeRepeat(it.repeat) } : {}),
+  ...(it.alerts ? { alerts: it.alerts, alerts_label: alertsLabel(it.alerts) } : {}),
+  ...(opts.next && it.kind === "reminder" && it.due_at ? { next: nextView(a, it) } : {}),
+  ...(opts.next && it.repeat && repeatWarnings(it.repeat).length ? { warnings: repeatWarnings(it.repeat) } : {}),
   ...(it.progress ? { progress: it.progress } : {}),
   ...(it.body ? { body: it.body.slice(0, 300) } : {}),
   status: it.status,
 });
+
+const REPEAT_DESC =
+  "aturan ulang RRULE (RFC 5545), opsional. Contoh: FREQ=DAILY · FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR · FREQ=WEEKLY;INTERVAL=2;BYDAY=MO · " +
+  "FREQ=MONTHLY;BYMONTHDAY=1 · FREQ=MONTHLY;BYMONTHDAY=-1 (hari terakhir bulan) · FREQ=MONTHLY;BYDAY=-1FR (Jumat terakhir) · " +
+  "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1 (hari kerja terakhir) · FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=31 · tambah ;COUNT=12 atau ;UNTIL=20271231. " +
+  "Jam diambil dari `when`; `when` otomatis digeser ke kemunculan pertama yang cocok.";
+const ALERTS_DESC = "peringatan sebelum jatuh tempo, dipisah koma, opsional: -P1D (sehari sebelum, jam sama), -PT2H, -P1DT3H, atau 1d / 2h / 30m. Maks 5.";
 
 const reminderTools: Tool[] = [
   {
@@ -45,14 +62,52 @@ const reminderTools: Tool[] = [
       name: "reminder_add",
       description:
         "Pasang reminder. when = ISO 8601 DENGAN offset (mis. 2026-12-09T10:00:00+07:00) atau relatif ('15m', '2h'). " +
-        "repeat opsional: daily | weekdays | weekly:mon,thu | monthly:15. Beberapa hal di jam yang sama boleh satu reminder (title berisi daftar).",
-      parameters: obj({ when: str("kapan"), title: str("isi pengingat"), repeat: str("aturan ulang (opsional)"), body: str("detail (opsional)") }, ["when", "title"]),
+        "Peringatan sebelumnya (H-1 dst) pakai `alerts` di reminder yang sama, JANGAN reminder terpisah. " +
+        "Hasil berisi `next` (kejadian berikutnya) — cek sebelum konfirmasi ke user. dry_run=true = hitung saja tanpa menyimpan. " +
+        "Beberapa hal di jam yang sama boleh satu reminder (title berisi daftar).",
+      parameters: obj(
+        { when: str("kapan (kemunculan pertama)"), title: str("isi pengingat"), repeat: str(REPEAT_DESC), alerts: str(ALERTS_DESC), body: str("detail (opsional)"), dry_run: { type: "boolean", description: "true = pratinjau tanpa menyimpan" } },
+        ["when", "title"],
+      ),
     },
     sideEffect: true,
     run(a, ctx: Ctx) {
       const as = ctx.assistant;
-      const r = as.items.addReminder({ title: a.title, body: a.body, dueAt: parseUserTime(a.when, as.tz), tz: as.tz, repeat: a.repeat || null, chatId: ctx.chatId });
-      return JSON.stringify(view(as, r));
+      const r = { title: a.title, body: a.body, dueAt: parseUserTime(a.when, as.tz), tz: as.tz, repeat: a.repeat || null, alerts: a.alerts || null, chatId: ctx.chatId };
+      if (a.dry_run) {
+        const p = planReminder(r);
+        const fake = { id: "(dry-run)", kind: "reminder", title: a.title, body: a.body ?? null, status: "pending", tz: as.tz, fired: 0, ...p } as unknown as Item;
+        return JSON.stringify({ dry_run: true, ...view(as, fake, { next: true }) });
+      }
+      return JSON.stringify(view(as, as.items.addReminder(r), { next: true }));
+    },
+  },
+  {
+    def: {
+      name: "reminder_update",
+      description:
+        "Ubah reminder yang sudah ada: waktu, judul, repeat (string kosong = jadi sekali jalan), alerts (string kosong = hapus semua alert), body. " +
+        "Field yang tidak dikirim tidak berubah. Hasil berisi `next` untuk dicek.",
+      parameters: obj(
+        { id: str("id reminder"), when: str("waktu baru (ISO dengan offset)"), title: str("judul baru"), repeat: str(REPEAT_DESC), alerts: str(ALERTS_DESC), body: str("detail baru") },
+        ["id"],
+      ),
+    },
+    sideEffect: true,
+    run(a, ctx: Ctx) {
+      const as = ctx.assistant;
+      const it = as.items.must(a.id, "reminder");
+      if (it.status === "cancelled") throw new Error(`reminder ${it.id} sudah dibatalkan — buat baru dengan reminder_add`);
+      const due = a.when ? parseUserTime(a.when, as.tz) : undefined;
+      const f: Parameters<typeof as.items.update>[1] = {
+        title: a.title || undefined,
+        body: a.body,
+        due_at: due,
+        repeat: a.repeat === undefined ? undefined : a.repeat || null,
+        alerts: a.alerts === undefined ? undefined : a.alerts || null,
+      };
+      if (due !== undefined && (it.status === "sent" || it.status === "done")) f.status = "pending";
+      return JSON.stringify(view(as, as.items.update(it.id, f), { next: true }));
     },
   },
   {

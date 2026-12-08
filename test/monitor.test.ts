@@ -120,7 +120,7 @@ describe("item asisten dari dashboard", () => {
     const { h } = await setup();
     const due = Date.now() + 3600_000;
     const r = itemAction(h, { op: "create", kind: "reminder", title: "minum obat", due_at: due, repeat: "daily" }) as any;
-    expect(r).toMatchObject({ kind: "reminder", repeat: "daily", status: "pending", due_at: due });
+    expect(r).toMatchObject({ kind: "reminder", repeat: "FREQ=DAILY", status: "pending", due_at: due });
     itemAction(h, { op: "update", id: r.id, title: "minum obat pagi", repeat: "" });
     const t = itemAction(h, { op: "create", kind: "todo", title: "baca buku" }) as any;
     itemAction(h, { op: "update", id: t.id, progress: "bab 2" });

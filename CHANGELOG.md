@@ -6,6 +6,27 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Aturan ulang reminder pakai RRULE (RFC 5545)**: `FREQ` (DAILY/WEEKLY/MONTHLY/YEARLY), `INTERVAL`, `BYDAY` termasuk
+  urutan (`-1FR` = Jumat terakhir), `BYMONTHDAY` termasuk negatif (`-1` = hari terakhir bulan), `BYMONTH`, `BYSETPOS`,
+  `COUNT`, `UNTIL`. Ditulis sendiri tanpa dependency. Waktu yang diberikan otomatis digeser ke kemunculan pertama
+  yang cocok dengan aturan, dan aturan yang tidak mungkin terjadi ditolak.
+- **Alert sebelum jatuh tempo** (`alerts`, mis. `-P1D`, `-PT2H`, atau `1d,2h`) menempel di reminder yang sama, jadi tidak
+  perlu reminder terpisah. Hitungan hari pakai kalender lokal sehingga jamnya tetap sama. Alert dikirim dengan tombol
+  "✓ Udah beres" (jatuh tempo kemunculan itu dilewati) dan "Ingetin 1 jam lagi". Kalau mesin sempat mati, alert yang
+  terlewat diringkas jadi satu, dan dilewati kalau jatuh temponya sudah lewat.
+- Tool `reminder_update` untuk asisten (ubah waktu/judul/aturan/alert tanpa membatalkan lalu membuat ulang).
+- Hasil `reminder_add` / `reminder_update` berisi `next` (6 kejadian berikutnya, alert ditandai ⚠️), `repeat_label`,
+  dan `warnings` untuk jebakan umum (mis. `BYMONTHDAY=31` yang dilewati di bulan pendek). `dry_run=true` menghitung
+  jadwal tanpa menyimpan.
+- Dashboard: label aturan yang mudah dibaca, input alert, dan daftar kejadian berikutnya di tiap reminder.
+
+### Perlu diperhatikan saat upgrade
+- Kolom baru di tabel `items` (`alerts`, `alerts_sent`, `fire_at`, `fired`) ditambahkan otomatis. Singkatan lama
+  (`daily`, `weekdays`, `weekly:mon,thu`, `monthly:15`) diubah sekali jadi RRULE. Singkatan itu masih diterima sebagai
+  input.
+- Kalau `profile.json` asisten menimpa daftar `tools`, tambahkan `reminder_update` secara manual.
+
 ## [0.5.0] — 2026-12-08
 
 Kabar hasil delegasi di Telegram jadi rapi dan informatif: dirangkum asisten dari laporan akhir, laporan lengkap

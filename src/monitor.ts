@@ -9,7 +9,8 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { Items } from "./assistant/items.ts";
+import { fireAt, Items, previewEvents } from "./assistant/items.ts";
+import { describeOffset, describeRepeat, parseAlerts } from "./recur.ts";
 import { channelsReport } from "./channels.ts";
 import { hasFts, kvGet, OUTBOX_SQL, type DB } from "./db.ts";
 import type { Harness } from "./harness.ts";
@@ -228,10 +229,23 @@ export function assistantItems(h: Harness) {
   const db = assistantDb(h);
   if (!db || !hasTable(db, "items")) return { found: !!db, reminders: [], sent: [], todos: [], todosDone: [], notes: [] };
   const q = (sql: string, ...a: any[]) => db.query(sql).all(...a) as any[];
+  // label manusia + alert berikutnya dihitung di server supaya dashboard tidak perlu parser RRULE
+  const label = (r: any) => {
+    const out: any = { ...r, repeat_label: r.repeat ? describeRepeat(r.repeat) : "", alerts_label: "" };
+    try { out.alerts_label = parseAlerts(r.alerts).list.map((o) => `${describeOffset(o)} sebelum`).join(", "); } catch {}
+    try {
+      if (r.due_at != null && r.alerts != null) {
+        const f = fireAt({ ...r, alerts_sent: r.alerts_sent ?? 0 });
+        if (f != null && f < r.due_at) out.next_alert = f;
+      }
+      if (r.due_at != null && (r.status === "pending" || r.status === "sending")) out.upcoming = previewEvents({ ...r, alerts_sent: r.alerts_sent ?? 0, fired: r.fired ?? 0 }, 4);
+    } catch {}
+    return out;
+  };
   return {
     found: true,
-    reminders: q("SELECT * FROM items WHERE kind='reminder' AND status IN ('pending','sending') ORDER BY due_at"),
-    sent: q("SELECT * FROM items WHERE kind='reminder' AND status IN ('sent','done','cancelled') ORDER BY updated_at DESC LIMIT 40"),
+    reminders: q("SELECT * FROM items WHERE kind='reminder' AND status IN ('pending','sending') ORDER BY due_at").map(label),
+    sent: q("SELECT * FROM items WHERE kind='reminder' AND status IN ('sent','done','cancelled') ORDER BY updated_at DESC LIMIT 40").map(label),
     todos: q("SELECT * FROM items WHERE kind='todo' AND status='pending' ORDER BY created_at DESC"),
     todosDone: q("SELECT * FROM items WHERE kind='todo' AND status IN ('done','cancelled') ORDER BY updated_at DESC LIMIT 40"),
     notes: q("SELECT * FROM items WHERE kind='note' AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 300"),
@@ -250,7 +264,7 @@ export function itemAction(h: Harness, body: any) {
       if (body.kind === "reminder") {
         const due = Number(body.due_at);
         if (!Number.isFinite(due) || due <= 0) throw new Error("waktu reminder wajib");
-        return items.addReminder({ title, dueAt: due, tz, repeat: str(body.repeat) ?? null, body: str(body.body) });
+        return items.addReminder({ title, dueAt: due, tz, repeat: str(body.repeat) ?? null, alerts: str(body.alerts) ?? null, body: str(body.body) });
       }
       if (body.kind === "todo") return items.addTodo({ title, body: str(body.body), tags: str(body.tags) });
       if (body.kind === "note") return items.addNote({ title, body: str(body.body), tags: str(body.tags) });
@@ -264,6 +278,7 @@ export function itemAction(h: Harness, body: any) {
         if (it.kind === "reminder" && (it.status === "sent" || it.status === "done") && f.due_at > Date.now()) f.status = "pending";
       }
       if (body.repeat !== undefined) f.repeat = str(body.repeat) ?? null;
+      if (body.alerts !== undefined) f.alerts = str(body.alerts) ?? null;
       return items.update(body.id, f);
     }
     case "done": return items.update(body.id, { status: "done" });

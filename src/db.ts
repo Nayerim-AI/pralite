@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
+import { normalizeRepeat } from "./recur.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS goals (
@@ -76,7 +77,11 @@ CREATE TABLE IF NOT EXISTS items (
   title TEXT NOT NULL,
   body TEXT,
   due_at INTEGER,                  -- epoch ms UTC (reminder)
-  repeat TEXT,                     -- daily | weekdays | weekly:mon,thu | monthly:15
+  repeat TEXT,                     -- RRULE (RFC 5545), mis. FREQ=MONTHLY;BYMONTHDAY=-1
+  alerts TEXT,                     -- offset sebelum jatuh tempo, mis. -P1D,-PT2H
+  alerts_sent INTEGER NOT NULL DEFAULT 0, -- alert kemunculan ini yang sudah lewat/terkirim
+  fire_at INTEGER,                 -- instan aksi berikutnya (alert atau jatuh tempo)
+  fired INTEGER NOT NULL DEFAULT 0,       -- kemunculan yang sudah terkirim (untuk COUNT)
   tz TEXT,
   status TEXT NOT NULL,            -- pending | sending | sent | done | cancelled
   progress TEXT,
@@ -178,8 +183,23 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
     "ALTER TABLE runs ADD COLUMN stub_before INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE runs ADD COLUMN profile TEXT",
     "ALTER TABLE chat_sessions ADD COLUMN channel TEXT",
+    "ALTER TABLE items ADD COLUMN alerts TEXT",
+    "ALTER TABLE items ADD COLUMN alerts_sent INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE items ADD COLUMN fire_at INTEGER",
+    "ALTER TABLE items ADD COLUMN fired INTEGER NOT NULL DEFAULT 0",
   ]) {
     try { db.exec(sql); } catch {}
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS items_fire ON items(kind, status, fire_at)");
+  // reminder lama: fire_at = due_at; singkatan repeat (daily, monthly:15, …) → RRULE
+  db.exec("UPDATE items SET fire_at=due_at WHERE kind='reminder' AND fire_at IS NULL AND due_at IS NOT NULL");
+  if (!kvGet(db, "migr:rrule")) {
+    db.transaction(() => {
+      for (const r of db.query("SELECT id, repeat FROM items WHERE repeat IS NOT NULL AND repeat NOT LIKE 'FREQ=%'").all() as { id: string; repeat: string }[]) {
+        try { db.query("UPDATE items SET repeat=? WHERE id=?").run(normalizeRepeat(r.repeat), r.id); } catch {}
+      }
+      kvSet(db, "migr:rrule", now());
+    })();
   }
   // riwayat lama (sebelum llm_calls ada): satu baris per run, sekali saja
   if (!kvGet(db, "migr:llm_calls")) {
