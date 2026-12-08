@@ -506,6 +506,39 @@ describe("asisten", () => {
     expect(a.items.todos().map((item) => item.id)).toEqual([todo.id]);
   });
 
+  test("hasil pencarian kosong bukan tool error, dan draf salah tidak masuk riwayat", async () => {
+    const { a, p } = await assistant((_req, i) => i === 0
+      ? { toolCalls: [call("note_search", { query: "kantor" })] }
+      : { text: i === 1 ? "Hasilnya kosong. Gua sempat coba cari lagi pakai kata kunci pendek, tapi dua-duanya error." : "Pencariannya error." });
+    const reply = await a.chat("42", "Cari catatan kantor.");
+    expect(reply).toBe("Pencarian catatan selesai. Tidak ada hasil yang cocok dengan kata kunci terakhir.");
+    expect(p.reqs).toHaveLength(3);
+    const history = a.h.db.query("SELECT body FROM messages WHERE role='assistant'").all();
+    expect(JSON.stringify(history)).not.toMatch(/dua-duanya error|Pencariannya error/);
+  });
+
+  test("klaim tool error tanpa panggilan dikoreksi, tetapi error sungguhan tetap dilaporkan", async () => {
+    const { a, p } = await assistant((req, i) => {
+      if (i === 0) return { text: "Tool pencarian catatan lagi gak tersedia, udah gua coba dua kali." };
+      if (i === 1) return { toolCalls: [call("note_get", { id: "n_hilang" })] };
+      const last = req.messages.at(-1);
+      return { text: last?.role === "tool" ? `Tool note_get gagal: ${last.content}` : "Belum ada hasil." };
+    });
+    expect(await a.chat("42", "Buka catatan n_hilang.")).toMatch(/ERROR: note n_hilang tidak ditemukan/);
+    expect(p.reqs).toHaveLength(3);
+  });
+
+  test("koreksi klaim error tidak mengulangi tool yang sudah menulis catatan", async () => {
+    const create = { title: "Catatan kantor", body: "router di C3" };
+    const { a, p } = await assistant((_req, i) => i === 1
+      ? { text: "Tool penyimpanan catatan lagi error." }
+      : { toolCalls: [call("note_add", create)] });
+    const reply = await a.chat("42", "Simpan catatan kantor.");
+    expect(a.items.searchNotes("kantor").map(({ title, body }) => ({ title, body }))).toEqual([create]);
+    expect(reply).toBe("Tool yang tercatat berhasil: note_add.");
+    expect(p.reqs).toHaveLength(3);
+  });
+
   test("memori belajar dari preferensi eksplisit dan memperbarui nilai saat dikoreksi", async () => {
     const { a, p } = await assistant((req) => {
       let userIndex = req.messages.length - 1;
