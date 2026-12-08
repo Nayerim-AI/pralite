@@ -184,7 +184,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .msg.user { border-color: var(--blue); } .msg.assistant { border-color: var(--green); } .msg.tool { color: var(--muted); }
 .msg.compacted { opacity: .45; }
 .msg .who { color: var(--amber); }
-#newDlg { width: min(560px, 94vw); }
+#newDlg, #pinDlg { width: min(560px, 94vw); }
+#pinDlg { width: min(420px, 94vw); }
+.err-msg { color: var(--red); margin: 0; font-size: 12px; }
+#pinBtn.on { color: var(--green); border-color: #24493a; }
 .newform { padding: 18px; display: flex; flex-direction: column; gap: 12px; }
 .newform h2 { margin: 0; font-size: 15px; }
 .newform label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; flex: 1; }

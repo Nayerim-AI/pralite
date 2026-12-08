@@ -12,11 +12,16 @@ const when = (ms) => {
 };
 const api = (path, body, method = "POST") =>
   fetch(path, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => {
+    if (r.status === 401) { location.replace("/login"); throw new Error("butuh login"); }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || r.status);
     return j;
   });
-const get = (path) => fetch(path).then((r) => r.json());
+const get = (path) =>
+  fetch(path).then((r) => {
+    if (r.status === 401) { location.replace("/login"); throw new Error("butuh login"); }
+    return r.json();
+  });
 
 const GLYPH = { running: "▶", open: "○", in_progress: "▶", blocked: "■", closed: "✓", active: "▶", waiting: "■", paused: "‖", done: "✓", failed: "✗", budget_exhausted: "✗", needs_review: "!" };
 const LABEL = {
@@ -436,7 +441,10 @@ function feed(e) {
 function connect() {
   const es = new EventSource("/api/events");
   es.onopen = () => $("#conn").classList.add("on");
-  es.onerror = () => $("#conn").classList.remove("on");
+  es.onerror = () => {
+    $("#conn").classList.remove("on");
+    fetch("/api/auth/pin").then((r) => { if (r.status === 401) location.replace("/login"); }).catch(() => {});
+  };
   es.onmessage = (m) => {
     const e = JSON.parse(m.data);
     feed(e);
@@ -497,6 +505,8 @@ document.addEventListener("click", async (ev) => {
     if (t.id === "prevDownload") return download($("#prevDlg").dataset.path);
     if (t.id === "panelToggle") return togglePanel();
     if (t.id === "modelRefresh") return loadModels(true);
+    if (t.id === "pinBtn") return openPinDlg();
+    if (t.id === "logoutBtn") { await api("/api/logout", {}); location.replace("/login"); return; }
     if (d.run) return openRun(d.run);
     if (t.hasAttribute("data-new") || t.id === "newSession") return openNew();
   } catch (e) { toast(e); }
@@ -606,6 +616,62 @@ const clock = () => ($("#slClock").textContent = new Date().toLocaleString("id-I
 clock();
 setInterval(clock, 15_000);
 
+async function syncAuthUi() {
+  try {
+    const p = await get("/api/auth/pin");
+    $("#pinBtn").textContent = p.enabled ? "pin ✓" : "pin";
+    $("#pinBtn").classList.toggle("on", !!p.enabled);
+    $("#logoutBtn").classList.toggle("hidden", !(p.enabled || p.tokenEnabled));
+    return p;
+  } catch { return null; }
+}
+
+async function openPinDlg() {
+  const p = await syncAuthUi();
+  if (!p) return;
+  $("#pinForm").reset();
+  $("#pinErr").classList.add("hidden");
+  $("#pinErr").textContent = "";
+  const editable = p.editable;
+  $("#pinNew").disabled = !editable;
+  $("#pinConfirm").disabled = !editable;
+  $("#pinSave").disabled = !editable;
+  $("#pinClear").classList.toggle("hidden", !(p.enabled && editable));
+  $("#pinInfo").textContent = !editable
+    ? `PIN aktif lewat ${p.source} (ubah dari config/env PRALITE_PIN).`
+    : p.enabled
+      ? "PIN aktif. Isi form di bawah untuk mengganti PIN (sesi di perangkat lain otomatis keluar)."
+      : "PIN belum diatur. Pasang PIN 4–12 digit supaya login dari Tailscale lebih praktis.";
+  $("#pinDlg").showModal();
+  if (editable) $("#pinNew").focus();
+}
+$("#pinCancel").onclick = () => $("#pinDlg").close();
+$("#pinClear").onclick = async () => {
+  try {
+    await api("/api/auth/pin", { op: "clear" });
+    $("#pinDlg").close();
+    await syncAuthUi();
+  } catch (e) {
+    $("#pinErr").textContent = e.message;
+    $("#pinErr").classList.remove("hidden");
+  }
+};
+$("#pinForm").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const a = $("#pinNew").value.trim(), b = $("#pinConfirm").value.trim();
+  const errEl = $("#pinErr");
+  if (!/^\d{4,12}$/.test(a)) { errEl.textContent = "PIN harus 4–12 digit angka (0–9)."; errEl.classList.remove("hidden"); return; }
+  if (a !== b) { errEl.textContent = "Konfirmasi PIN tidak sama."; errEl.classList.remove("hidden"); return; }
+  try {
+    await api("/api/auth/pin", { pin: a });
+    $("#pinDlg").close();
+    await syncAuthUi();
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.classList.remove("hidden");
+  }
+};
+
 await refresh();
 {
   const gl = goal();
@@ -615,5 +681,6 @@ setTab(tab);
 togglePanel(localStorage.getItem("pralite.panel") === "1");
 loadHasil();
 loadModels();
+syncAuthUi();
 connect();
 setInterval(() => soon(), 15_000);
