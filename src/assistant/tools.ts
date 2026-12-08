@@ -241,7 +241,7 @@ const delegateTools: Tool[] = [
         {
           workspace: str("nama workspace (lihat workspace_list)"),
           title: str("judul pekerjaan, jelas & spesifik"),
-          criteria: str("kriteria selesai yang bisa diverifikasi"),
+          criteria: str("kriteria selesai yang bisa diverifikasi (hasil & batasan saja, tanpa aturan soal tool/tracker internal worker)"),
           profile: { type: "string", enum: ["coder", "researcher", "ops"] },
           check_cmd: str("perintah cek otomatis, mis. 'bun test' (opsional)"),
         },
@@ -253,7 +253,7 @@ const delegateTools: Tool[] = [
       const r = await ctx.assistant.delegate(ctx.chatId, a);
       return JSON.stringify(
         r.status === "pending_confirm"
-          ? { ...r, note: "MENUNGGU KONFIRMASI user lewat tombol yang sudah dikirim. Belum berjalan." }
+          ? { ...r, note: "Kartu konfirmasi (judul, kriteria, tombol Jalankan/Batal) sudah dikirim ke user dan itulah balasanmu — jangan ulangi isinya atau minta user menekan tombol. Belum berjalan sampai user menekan tombol." }
           : { ...r, note: "goal dibuat dan mulai dikerjakan; user akan dikabari otomatis." },
       );
     },
@@ -272,12 +272,16 @@ const delegateTools: Tool[] = [
           const s = as.delegationStatus(d!);
           const fp = as.reportPath(d!);
           // laporan penuh hanya untuk id yang diminta / delegasi terbaru, supaya konteks tidak membengkak
-          const report = fp && a.report && (a.id || i === 0) ? fitTokens(readFileSync(fp, "utf8"), 6000) : undefined;
+          const want = a.report && (a.id || i === 0);
+          const report = fp && want ? fitTokens(readFileSync(fp, "utf8"), 6000) : undefined;
+          // belum ada laporan akhir (mis. berhenti di needs_review) → progres kerja worker
+          const progress = !fp && want ? as.progressNotes(d!) || undefined : undefined;
           return {
             id: s.id, title: s.title, workspace: s.workspace, profile: s.profile, delegation: s.status,
             goal: s.goal ? { id: s.goal.id, status: s.goal.status, result: s.goal.result?.slice(0, 300), error: s.goal.last_error?.slice(0, 200) } : null,
             has_report: !!fp,
             ...(report ? { report } : {}),
+            ...(progress ? { progress } : {}),
           };
         }),
       );

@@ -57,6 +57,25 @@ export function stubFor(id: number, name: string, content: string) {
 
 const STUB_MIN = 400;
 
+/** model melaporkan tool "tidak tersedia" padahal salah jalur pemanggilan (mis. tool native Claude Code CLI) */
+export const TOOL_MISFIRE = /no such tool available/i;
+/**
+ * Buang kalimat yang menyimpulkan tool "tidak tersedia" dari teks yang dibaca ulang (catatan bead, progres untuk asisten).
+ * Itu salah diagnosis model, bukan fakta — kalau dibiarkan, ia diwariskan jadi instruksi "jangan pakai bead_close".
+ */
+export function scrubToolMisfire(text: string): string {
+  if (!TOOL_MISFIRE.test(text)) return text;
+  return text
+    .split(/(?<=[.!?])\s+|\n/)
+    .filter((part) => !TOOL_MISFIRE.test(part) && !/\b(bead_close|bead_update)\b.*(tidak|nggak|gak) (tersedia|bisa)|(tidak|nggak|gak) bisa ditutup/i.test(part))
+    .join(" ")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+export const TOOL_MISFIRE_NUDGE =
+  "[harness] Tool Pralite tidak rusak — \"No such tool available\" berarti kamu memanggilnya lewat jalur yang salah. " +
+  "Minta aksi HANYA lewat toolCalls (nama tool + argumen JSON), lalu lanjutkan pekerjaan dari langkah terakhir.";
+
 /**
  * Pesan yang dikirim ke model. Pesan asli tidak pernah diubah di DB:
  * - pesan yang sudah dikompaksi disembunyikan (ringkasannya di depan)
@@ -254,8 +273,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
   try {
     let step = (h.db.query("SELECT step FROM runs WHERE id=?").get(runId) as any)?.step ?? 0;
     const maxSteps = step + (spec.maxSteps ?? cfg.goal.maxStepsPerRun);
-    const chatOutcomes = spec.kind === "chat" ? new Map<string, "ok" | "empty" | "error">() : undefined;
-    let correctingReply = false;
+    let misfires = 0;
     while (step < maxSteps) {
       if (controller.signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
       const goalModel = spec.goalId ? (h.db.query("SELECT model FROM goals WHERE id=?").get(spec.goalId) as any)?.model : null;
@@ -313,7 +331,17 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       addMessage(h, runId, { role: "assistant", content: res.text, ...(res.toolCalls.length ? { toolCalls: res.toolCalls } : {}), ...(res.raw ? { raw: res.raw } : {}) });
       h.bus.emit("llm.response", ref, { step, text: res.text.slice(0, 600), tools: res.toolCalls.map((c) => c.name), usage: acc.usage, cost: acc.cost, provider: res.provider, model: res.model });
 
-      if (!res.toolCalls.length) return finish("done", res.text);
+      if (!res.toolCalls.length) {
+        // model mengira tool rusak ("No such tool available" dari jalur native provider) lalu menyerah:
+        // itu salah jalur, bukan jawaban akhir → tegur dan lanjutkan, jangan dianggap selesai
+        if (tools.length && TOOL_MISFIRE.test(res.text) && misfires < 2) {
+          misfires++;
+          h.bus.emit("run.tool_misfire", ref, { step, attempt: misfires });
+          addMessage(h, runId, { role: "user", content: TOOL_MISFIRE_NUDGE });
+          continue;
+        }
+        return finish("done", res.text);
+      }
 
       for (const call of res.toolCalls) {
         const tool = tools.find((t) => t.def.name === call.name);

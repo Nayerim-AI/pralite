@@ -39,6 +39,7 @@ class Mock implements Provider {
   calls = 0;
   hangOnce = false;
   waitFollowup = false;
+  misfireOnce = false;
   available() { return true; }
   async chat(req: ChatRequest): Promise<ChatResponse> {
     this.calls++;
@@ -62,6 +63,10 @@ class Mock implements Provider {
       if (this.hangOnce) {
         this.hangOnce = false;
         await new Promise((_, rej) => req.signal?.addEventListener("abort", () => rej(Object.assign(new Error("abort"), { name: "AbortError" }))));
+      }
+      if (this.misfireOnce) {
+        this.misfireOnce = false;
+        return res('Tool bead_close tidak tersedia (error "No such tool available"). Bead tetap in_progress.');
       }
       const done = ms.some((m) => m.role === "tool" && m.name === "bead_close");
       if (done) return res("selesai");
@@ -185,6 +190,26 @@ describe("goals", () => {
     await h.goals.start(g.id);
     expect(h.goals.get(g.id)!.status).toBe("needs_review");
     expect(h.beads.children(g.epic_id).some((b) => b.title.startsWith("Perbaiki"))).toBe(true);
+  });
+
+  test("model bilang tool 'No such tool available' → ditegur & lanjut, bead tidak jadi blocked", async () => {
+    const mock = new Mock();
+    mock.misfireOnce = true;
+    const { h } = make(ws(), mock);
+    const g = h.goals.create({ title: "Buat a.txt dan b.txt" });
+    await h.goals.start(g.id);
+    expect(h.goals.get(g.id)!.status).toBe("done");
+    expect(h.beads.children(g.epic_id).every((b) => b.status === "closed")).toBe(true);
+    expect(h.bus.recent(500).filter((e) => e.type === "run.tool_misfire")).toHaveLength(1);
+    const nudged = h.db.query("SELECT COUNT(*) n FROM messages WHERE body LIKE '%jalur yang salah%'").get() as any;
+    expect(nudged.n).toBe(1);
+  });
+
+  test("scrubToolMisfire membuang salah diagnosis tool, sisanya utuh", async () => {
+    const { scrubToolMisfire } = await import("../src/agent/loop.ts");
+    const t = 'Inventaris: app & mysql running. Tool bead_close tidak tersedia (error "No such tool available"). Bead TIDAK bisa ditutup.\ntestdb ambigu.';
+    expect(scrubToolMisfire(t)).toBe("Inventaris: app & mysql running. testdb ambigu.");
+    expect(scrubToolMisfire("biasa saja")).toBe("biasa saja");
   });
 
   test("budget habis → berhenti", async () => {

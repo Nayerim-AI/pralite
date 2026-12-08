@@ -701,6 +701,51 @@ describe("delegasi asisten → worker", () => {
     expect(f.text).toContain("⚠ disk penuh");
   });
 
+  test("delegasi butuh konfirmasi: kartu = balasan, teks model tidak dikirim ulang (Telegram); chat CLI tetap dapat teks", async () => {
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const { a, sent } = await assistant((req) => {
+      const done = req.messages.some((m) => m.role === "tool" && m.name === "delegate");
+      const last = req.messages[req.messages.length - 1];
+      if (done && last.role === "tool") return { text: "Udah gua kirim ke worker. Ini belum jalan, tolong tekan tombol konfirmasi ya." };
+      if (last.role === "user" && String(last.content).includes("matiin")) return { toolCalls: [call("delegate", { workspace: "vps", title: "matikan kanban dev", profile: "ops" })] };
+      return { text: "halo juga" };
+    });
+    addWorkspace(a.cfg, tmp(), "vps");
+    expect(await a.chat("42", "matiin kanban dev")).toBe("");
+    expect(sent.filter((m) => m.text.includes("Konfirmasi delegasi"))).toHaveLength(1);
+    expect(sent.some((m) => m.text.includes("tekan tombol"))).toBe(false);
+    // giliran berikutnya tanpa kartu → balasan normal
+    expect(await a.chat("42", "halo")).toBe("halo juga");
+    // CLI tidak menerima kartu → teks model tetap jadi balasan
+    expect(await a.chat("cli", "matiin kanban dev", "cli")).toContain("tekan tombol");
+  });
+
+  test("kabar needs_review tanpa file laporan: progres bead & jawaban terakhir worker ikut dirangkum", async () => {
+    const { a, p, sent } = await assistant((req) => req.system?.includes("didelegasikan ke worker") ? { text: "Kanban Dev: app & mysql masih jalan" } : { text: "ok" });
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const proj = tmp();
+    addWorkspace(a.cfg, proj, "vps");
+    const r = (await a.delegate("42", { workspace: "vps", title: "matikan kanban dev", profile: "researcher" })) as any;
+    const w = a.worker(proj);
+    const g = w.goals.get(r.goal_id)!;
+    const b = w.beads.create({ title: "Inventaris kanban dev", parent: g.epic_id });
+    w.beads.update(b.id, { status: "blocked", note: "running: kanban-dev-app-1, kanban-dev-mysql-1" });
+    w.beads.update(b.id, { note: 'agen berhenti tanpa menutup bead: Bead SELESAI tapi TIDAK bisa ditutup. Tool bead_close dan bead_update sama-sama "No such tool available".' });
+    w.bus.emit("run.done", { goal_id: g.id }, { text: 'sudah berhenti: kanban-dev-queue-1. Tool bead_update tidak tersedia (error "No such tool available").' });
+    w.goals.setStatus(g.id, "needs_review", { last_error: "semua bead tersisa blocked" });
+    await a.tick();
+    await a.settle();
+    const req = p.reqs.find((q) => q.system?.includes("didelegasikan ke worker"))!;
+    const input = req.messages[0].content as string;
+    expect(input).toContain("kanban-dev-mysql-1");
+    expect(input).toContain("kanban-dev-queue-1");
+    expect(input).not.toContain("tidak ada file laporan");
+    // salah diagnosis "tool tidak tersedia" tidak boleh diwariskan ke asisten (nanti jadi instruksi ke worker)
+    expect(input).not.toMatch(/no such tool|tidak tersedia|bisa ditutup/i);
+    expect(sent.some((m) => m.text.includes("app & mysql masih jalan"))).toBe(true);
+    expect(a.progressNotes({ path: proj, goal_id: g.id })).toContain("[blocked] Inventaris kanban dev");
+  });
+
   test("telegram: allowlist user & chat, perintah, pesan ke asisten, tombol", async () => {
     const { a } = await assistant(() => ({ text: "halo juga" }));
     const { Telegram } = await import("../src/integrations/telegram.ts");

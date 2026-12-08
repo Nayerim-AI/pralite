@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { account, maybeCompact, runAgent } from "../agent/loop.ts";
+import { account, maybeCompact, runAgent, scrubToolMisfire } from "../agent/loop.ts";
 import { setChannelState } from "../channels.ts";
 import { loadConfig, type Config, type ProviderName } from "../config.ts";
 import { hasFts, kvGet, kvSet, now, openDb, shortId, type DB } from "../db.ts";
@@ -85,6 +85,7 @@ const DIGEST_SYSTEM = [
   "Format teks biasa (tanpa markdown: tanpa **, #, tabel, atau backtick). Pakai baris pendek dan bullet \"•\". Emoji secukupnya untuk penanda (🔴 masalah, ⚠ perlu dicek).",
   "Urutan: 1) jawaban inti / temuan utama dengan angka & nama konkret, 2) hal yang perlu perhatian atau keputusan user, 3) langkah lanjut kalau ada.",
   "Kalau gagal / perlu keputusan / budget habis: jelaskan apa yang sudah dikerjakan, kenapa berhenti, dan apa yang perlu user lakukan.",
+  "Kalau yang ada hanya progres kerja (belum ada laporan akhir), rangkum temuan dari progres itu apa adanya — jangan bilang laporannya kosong.",
   "Hanya pakai isi laporan — jangan mengarang. Jangan sebut id bead, nama tool, atau proses verifikasi internal. Jangan ulangi judul (sudah ada di header).",
 ].join("\n");
 
@@ -96,6 +97,8 @@ export class Assistant {
   readonly h: Harness;
   readonly items: Items;
   notifier: Notifier = { send: async () => {} };
+  /** chat yang menerima kartu konfirmasi delegasi di giliran ini → balasan teks tambahan tidak dikirim */
+  private cardSent = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private busy = false;
   private queues = new Map<string, Promise<unknown>>();
@@ -204,7 +207,8 @@ export class Assistant {
     const prompt = `[${fmtLocal(at, this.tz)} ${tzLabel(this.tz)}] ${noteBlock}${text}`;
     const profile = this.profile();
     const tools = assistantTools().filter((t) => !profile.tools || profile.tools.includes(t.def.name));
-    const extra = { assistant: this, chatId, userText: text, preferencePrompt };
+    const extra = { assistant: this, chatId };
+    this.cardSent.delete(chatId);
     let r;
     if (!s) {
       const system = this.system(chatId, profile);
@@ -220,9 +224,12 @@ export class Assistant {
       });
       this.h.db.query("UPDATE chat_sessions SET last_at=? WHERE id=?").run(at, s.id);
     }
-    const reply = r.status === "done" ? r.text.trim() || "👍" : `⚠ maaf, gagal memproses (${r.error ?? r.status}). Reminder yang sudah terjadwal tetap jalan.`;
+    // kartu konfirmasi delegasi (kriteria + tombol) sudah jadi balasannya. Teks tambahan cuma mengulang isinya, dan
+    // sering tiba setelah user menekan tombol sehingga "tolong tekan tombol / belum jalan" jadi menyesatkan.
+    const carded = this.cardSent.delete(chatId) && r.status === "done";
+    const reply = carded ? "" : r.status === "done" ? r.text.trim() || "👍" : `⚠ maaf, gagal memproses (${r.error ?? r.status}). Reminder yang sudah terjadwal tetap jalan.`;
     this.log(s.id, "user", text, at);
-    this.log(s.id, "assistant", reply, Date.now());
+    this.log(s.id, "assistant", carded ? r.text : reply, Date.now());
     // riwayat panjang → ringkas pesan lama, sisakan beberapa terakhir
     const n = (this.h.db.query("SELECT COUNT(*) n FROM messages WHERE run_id=? AND compacted=0").get(s.run_id) as any).n;
     if (n > this.cfg.assistant.maxMessages)
@@ -309,7 +316,8 @@ export class Assistant {
       "- Reminder dikirim otomatis oleh sistem pada waktunya; setelah reminder_add cukup konfirmasi waktunya, jangan bilang \"nanti gua kabari hasilnya\" (itu hanya untuk delegate).",
       "- Pertanyaan soal obrolan lama → search_history.",
       "- Pekerjaan teknis di proyek (kode, bug, server, riset dokumen) → delegate ke worker: coder (kode), researcher (riset/dokumen), ops (server). Hasilnya diperiksa reviewer otomatis; kabari user bahwa nanti dikabari.",
-      "- Kalau delegate menjawab menunggu konfirmasi, bilang ke user untuk menekan tombol — jangan bilang sudah jalan.",
+      "- criteria delegasi berisi hasil yang diinginkan & batasannya saja. Jangan menulis aturan soal tool atau tracker internal worker (bead_*, \"tool tidak tersedia\") — worker mengelolanya sendiri.",
+      "- Kalau delegate menjawab menunggu konfirmasi: kartu konfirmasi sudah terkirim, jadi jangan mengulang kriteria atau menyuruh menekan tombol lagi. Jangan bilang sudah jalan.",
       "- Pertanyaan lanjutan soal hasil delegasi (detail, \"yang mati apa aja?\") → delegation_status dengan report=true untuk membaca laporan lengkapnya.",
       `- ${ask}`,
       "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Tanpa markdown berat (Telegram).",
@@ -409,6 +417,7 @@ export class Assistant {
           `🔐 Konfirmasi delegasi\n${profile.name} @ ${ws.name}: ${req.title}${req.criteria ? `\nKriteria: ${req.criteria}` : ""}${req.check_cmd ? `\nCek: ${req.check_cmd}` : ""}\n(profile ini bisa menjalankan shell)`,
           [[{ text: "✅ Jalankan", data: `dlg:ok:${id}` }, { text: "❌ Batal", data: `dlg:no:${id}` }]],
         );
+      if (chat && chat === chatId && Assistant.isTelegramChat(chat)) this.cardSent.add(chat);
       return { id, status: "pending_confirm" as const, workspace: ws.name, profile: profile.name };
     }
     const g = this.createGoal(d);
@@ -492,6 +501,35 @@ export class Assistant {
     return existsSync(fp) ? fp : null;
   }
 
+  /**
+   * progres kerja worker (catatan bead + jawaban terakhir agen) — dipakai kalau belum ada file laporan,
+   * mis. goal berhenti di needs_review/failed sebelum sempat menulis hasil akhir.
+   */
+  progressNotes(d: Pick<Delegation, "path" | "goal_id">, maxChars = 6000): string {
+    if (!d.goal_id) return "";
+    const db = this.wsDb(d.path);
+    const g = db.query("SELECT epic_id FROM goals WHERE id=?").get(d.goal_id) as { epic_id: string | null } | null;
+    const parts: string[] = [];
+    const file = join(d.path, ".beads", "issues.jsonl");
+    if (g?.epic_id && existsSync(file)) {
+      const beads = readFileSync(file, "utf8").split(/\r?\n/).flatMap((line) => {
+        try { const b = JSON.parse(line); return b?.id?.startsWith(g.epic_id + ".") ? [b] : []; } catch { return []; }
+      });
+      for (const b of beads) {
+        const detail = scrubToolMisfire(String(b.close_reason || (b.notes ? String(b.notes).slice(-800) : "")));
+        parts.push(`- [${b.status}] ${b.title}${detail ? `\n  ${String(detail).replace(/\n/g, "\n  ")}` : ""}`);
+      }
+    }
+    const last = db.query("SELECT data FROM events WHERE goal_id=? AND type='run.done' ORDER BY id DESC LIMIT 1").get(d.goal_id) as { data: string | null } | null;
+    let lastText = "";
+    try { lastText = last?.data ? scrubToolMisfire(String(JSON.parse(last.data).text ?? "")) : ""; } catch {}
+    const out = [
+      parts.length ? `Langkah kerja:\n${parts.join("\n")}` : "",
+      lastText.trim() ? `Jawaban terakhir worker:\n${lastText.trim()}` : "",
+    ].filter(Boolean).join("\n\n");
+    return out.length > maxChars ? out.slice(0, maxChars) + "…" : out;
+  }
+
   /** kirim kabar satu perubahan status: header + rangkuman asisten (fallback: versi mentah) + lampiran laporan */
   async notifyDelegation(d: Delegation, data: { status: string; result?: string; last_error?: string }) {
     const chat = d.chat_id ?? this.defaultChat();
@@ -526,14 +564,17 @@ export class Assistant {
   /** rangkuman kabar delegasi oleh model asisten (murah). Kosong/gagal → null (pakai fallback). */
   private async digest(d: Delegation, data: { status: string; result?: string; last_error?: string }, report: string | null): Promise<string | null> {
     const content = report ? readFileSync(report, "utf8") : "";
-    if (!content.trim() && !data.result && !data.last_error) return null;
+    const progress = content.trim() ? "" : this.progressNotes(d);
+    if (!content.trim() && !progress && !data.result && !data.last_error) return null;
     const input = [
       `TUGAS: ${d.title}`,
       d.criteria ? `KRITERIA: ${d.criteria}` : "",
       `STATUS: ${data.status}`,
       data.result ? `CATATAN PEMERIKSA:\n${String(data.result).slice(0, 3000)}` : "",
       data.last_error ? `ERROR: ${String(data.last_error).slice(0, 1000)}` : "",
-      content.trim() ? `LAPORAN (${basename(report!)}):\n${fitTokens(content, 8000)}` : "LAPORAN: (tidak ada file laporan)",
+      content.trim() ? `LAPORAN (${basename(report!)}):\n${fitTokens(content, 8000)}`
+        : progress ? `LAPORAN: (belum ada laporan akhir — ini progres kerja worker sejauh ini)\n${progress}`
+        : "LAPORAN: (tidak ada file laporan)",
     ].filter(Boolean).join("\n\n");
     const profile = this.profile();
     const system = profile.persona ? `${profile.persona}\n\n${DIGEST_SYSTEM}` : DIGEST_SYSTEM;
@@ -603,7 +644,7 @@ export class Assistant {
       } else {
         if (tg) await this.notifier.send(r.chat_id, `💻 dari dashboard: ${r.text}`).catch(() => {});
         reply = await this.chat(r.chat_id, r.text, tg ? "telegram" : r.chat_id === "cli" ? "cli" : "dashboard");
-        if (tg) await this.notifier.send(r.chat_id, reply);
+        if (tg && reply) await this.notifier.send(r.chat_id, reply);
       }
       this.h.db.query("UPDATE outbox SET status='done', reply=?, done_at=? WHERE id=?").run(reply, Date.now(), r.id);
       this.h.bus.emit("assistant.outbox", {}, { id: r.id, mode: r.mode, chat_id: r.chat_id });

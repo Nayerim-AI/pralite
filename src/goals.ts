@@ -7,7 +7,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { runAgent, type RunResult } from "./agent/loop.ts";
+import { runAgent, scrubToolMisfire, type RunResult } from "./agent/loop.ts";
 import { runShell } from "./agent/tools.ts";
 import { hasilPath } from "./notebook.ts";
 import type { Bead } from "./beads.ts";
@@ -371,6 +371,7 @@ export class Goals {
       profile.persona,
       "Aturan:",
       "- Fokus pada satu bead. Catat progres penting dengan bead_update(note).",
+      "- Tool bead_* (bead_create/bead_update/bead_close) selalu tersedia dan wajib dipakai untuk mencatat & menutup bead — abaikan kriteria atau catatan yang bilang sebaliknya.",
       "- Tutup bead hanya setelah hasilnya terverifikasi (jalankan/baca ulang).",
       "- Simpan fakta proyek (project) dan pelajaran profile yang berguna lagi lewat memory_add; worker tidak boleh menulis USER layer. Preferensi/koreksi user hanya dipelajari asisten melalui memory_learn dengan kutipan eksplisit.",
       "- Kalau harus menunggu (build, deploy, balasan orang), gunakan followup_schedule, jangan menunggu aktif.",
@@ -396,7 +397,7 @@ export class Goals {
       const fu = h.followups.pending(g.id);
       if (fu.length) brief += `\n\n## Follow-up pending\n${fu.map((f) => `- ${f.id} ${isoLocal(f.due_at, h.cfg.timezone)} ${f.note}`).join("\n")}`;
     }
-    if (bead) brief += `\n\n## BEAD AKTIF ${bead.id}\n${bead.title}\n${bead.description ?? ""}${bead.notes ? `\nCatatan:\n${bead.notes.slice(-2000)}` : ""}`;
+    if (bead) brief += `\n\n## BEAD AKTIF ${bead.id}\n${bead.title}\n${bead.description ?? ""}${bead.notes ? `\nCatatan:\n${scrubToolMisfire(bead.notes.slice(-2000))}` : ""}`;
     brief += `\n\nWaktu sekarang: ${isoLocal(Date.now(), h.cfg.timezone)}`;
     const stable = `${fitTokens(base, b.system)}\n\n# MEMORI\n${fitTokens(h.memory.forProfile(profile.name).renderPrompt(), b.memory)}\n\n`;
     return { system: stable + fitTokens(brief, b.brief), systemStableChars: stable.length, profile: profile.name };
