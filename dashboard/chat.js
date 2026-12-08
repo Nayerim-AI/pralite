@@ -4,7 +4,7 @@ import { $, ago, api, CH_ICON, CH_LABEL, dayKey, dayTitle, esc, get, md, modelOp
 
 const CHANNELS = [["", "semua"], ["telegram", "Telegram"], ["cli", "terminal"], ["dashboard", "dashboard"]];
 
-export function createChatPage(root, { toast, onSeen, modelCtl }) {
+export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspector }) {
   const C = {
     channel: localStorage.getItem("pralite.chat.channel") || "",
     q: "",
@@ -206,7 +206,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl }) {
     if (!el) return;
     root.querySelector(".chat")?.classList.toggle("has-sel", !!C.cur);
     if (C.cur === "web:new") {
-      el.innerHTML = `<div class="chat-h"><button class="link back" data-back>←</button><div><strong>${CH_ICON.dashboard} ngobrol dari dashboard</strong><div class="muted small">sesi baru dengan asisten — sama seperti chat Telegram, tapi balasannya hanya di sini</div></div></div>
+      el.innerHTML = `<div class="chat-h"><button class="link back" data-back>←</button><div><strong>${CH_ICON.dashboard} ngobrol dari dashboard</strong><div class="muted small">sesi baru dengan asisten — sama seperti chat Telegram, tapi balasannya hanya di sini</div></div><span class="right chat-h-a"><button data-toggle-insp title="buka/tutup workspace inspector (\\)">inspector</button></span></div>
         <div class="chat-scroll"><div class="chat-empty muted">Tulis pesan di bawah. Asisten bisa bikin reminder, todo, catatan, dan delegasi seperti biasa.</div></div>${composer("web", "dashboard")}`;
       return;
     }
@@ -240,6 +240,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl }) {
           <button class="icon" data-nav="${esc(neighbors.prev ?? "")}" ${neighbors.prev ? "" : "disabled"} title="sesi sebelumnya di chat ini">‹</button>
           <button class="icon" data-nav="${esc(neighbors.next ?? "")}" ${neighbors.next ? "" : "disabled"} title="sesi berikutnya di chat ini">›</button>
           <button data-tools aria-pressed="${C.showTools}" title="tampilkan detail panggilan tool">tool</button>
+          <button data-toggle-insp title="buka/tutup workspace inspector (\\)">inspector</button>
         </span>
       </div>
       <div class="chat-scroll">${body}</div>
@@ -273,6 +274,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl }) {
       if (d.nav) { location.hash = `#/chat/${encodeURIComponent(d.nav)}`; return; }
       if (t.hasAttribute("data-tools")) { C.showTools = !C.showTools; localStorage.setItem("pralite.chat.tools", C.showTools ? "1" : "0"); return renderMain(); }
       if (t.hasAttribute("data-m-refresh")) { await modelCtl?.refresh(true); return; }
+      if (t.hasAttribute("data-toggle-insp")) { onToggleInspector?.(); return; }
     } catch (e) { toast(e); }
   });
   root.addEventListener("change", async (ev) => {

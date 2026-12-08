@@ -81,44 +81,89 @@ export function modelOptions(modelsData, firstLabel, current) {
   return h;
 }
 
+export const fmtBytes = (n) => {
+  if (n == null || !Number.isFinite(n)) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+};
+
 // ---------- markdown kecil & aman (escape dulu, baru format) ----------
 export function inline(s) {
   return s
     .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/~~([^~]+)~~/g, "<del>$1</del>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
 }
-export function md(text) {
-  const lines = esc(text).split("\n");
+export function md(text, opts = {}) {
+  const rawLines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const lines = rawLines.map(esc);
   const out = [];
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
-    if (/^```/.test(l)) {
-      const buf = [];
-      while (++i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i]);
-      out.push(`<pre>${buf.join("\n")}</pre>`);
+    const fence = /^```([^\s`]*)/.exec(l);
+    if (fence) {
+      const lang = fence[1] || "";
+      const rawBuf = [];
+      const escBuf = [];
+      while (++i < lines.length && !/^```/.test(lines[i])) {
+        rawBuf.push(rawLines[i]);
+        escBuf.push(lines[i]);
+      }
+      const codeHtml = opts.highlight && lang ? opts.highlight(rawBuf.join("\n"), lang) : escBuf.join("\n");
+      const badge = lang ? `<span class="md-lang">${esc(lang)}</span>` : "";
+      out.push(`<div class="md-code">${badge}<pre><code>${codeHtml}</code></pre></div>`);
+    } else if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(l)) {
+      out.push("<hr>");
+    } else if (/^&gt;(?:\s|$)/.test(l)) {
+      const quote = [];
+      for (; i < lines.length && /^&gt;(?:\s|$)/.test(lines[i]); i++) {
+        quote.push(lines[i].replace(/^&gt;\s?/, ""));
+      }
+      i--;
+      const callout = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(quote[0] ?? "");
+      if (callout) {
+        const kind = callout[1].toUpperCase();
+        const rest = [callout[2], ...quote.slice(1)].filter((x, idx) => idx > 0 || x);
+        out.push(`<blockquote class="md-callout is-${kind.toLowerCase()}"><div class="md-callout-t">${kind}</div><p>${inline(rest.join("<br>"))}</p></blockquote>`);
+      } else {
+        out.push(`<blockquote><p>${inline(quote.join("<br>"))}</p></blockquote>`);
+      }
     } else if (/^\s*\|.*\|\s*$/.test(l)) {
       const rows = [];
       for (; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) rows.push(lines[i]);
       i--;
       const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
       const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r));
-      const [head, ...rest] = body;
-      out.push(`<div class="tbl"><table><thead><tr>${cells(head).map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rest.map((r) => `<tr>${cells(r).map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
-    } else if (/^#{1,4}\s/.test(l)) {
-      const n = Math.min(4, l.match(/^#+/)[0].length + 1);
+      if (body.length) {
+        const [head, ...rest] = body;
+        out.push(`<div class="tbl"><table><thead><tr>${cells(head).map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rest.map((r) => `<tr>${cells(r).map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+      }
+    } else if (/^#{1,6}\s/.test(l)) {
+      const level = l.match(/^#+/)[0].length;
+      const n = Math.min(6, level + (opts.headingOffset ?? 1));
       out.push(`<h${n}>${inline(l.replace(/^#+\s/, ""))}</h${n}>`);
     } else if (/^\s*([-*]|\d+\.)\s/.test(l)) {
       const ordered = /^\s*\d+\./.test(l);
       const items = [];
-      for (; i < lines.length && /^\s*([-*]|\d+\.)\s/.test(lines[i]); i++) items.push(`<li>${inline(lines[i].replace(/^\s*([-*]|\d+\.)\s/, ""))}</li>`);
+      for (; i < lines.length && /^\s*([-*]|\d+\.)\s/.test(lines[i]); i++) {
+        const txt = lines[i].replace(/^\s*([-*]|\d+\.)\s/, "");
+        const task = /^\[([ xX])\]\s+(.*)$/.exec(txt);
+        if (task) {
+          const checked = task[1].toLowerCase() === "x";
+          items.push(`<li class="md-task"><input type="checkbox" disabled ${checked ? "checked" : ""} /><span>${inline(task[2])}</span></li>`);
+        } else {
+          items.push(`<li>${inline(txt)}</li>`);
+        }
+      }
       i--;
       out.push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`);
     } else if (l.trim()) {
       const para = [l];
-      while (i + 1 < lines.length && lines[i + 1].trim() && !/^(```|#{1,4}\s|\s*\||\s*([-*]|\d+\.)\s)/.test(lines[i + 1])) para.push(lines[++i]);
+      while (i + 1 < lines.length && lines[i + 1].trim() && !/^(```|#{1,6}\s|\s*\||&gt;(?:\s|$)|\s*([-*]|\d+\.)\s|\s*([-*_])(?:\s*\1){2,}\s*$)/.test(lines[i + 1])) para.push(lines[++i]);
       out.push(`<p>${inline(para.join("<br>"))}</p>`);
     }
   }

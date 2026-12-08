@@ -27,8 +27,8 @@ const EVENT_LABEL = {
 };
 const evText = (e) => (EVENT_LABEL[e.type]?.(e.data) ?? [e.type, e.data?.error, e.data?.status, e.data?.title, e.data?.note].filter(Boolean).join(" · "));
 
-export function createPages({ toast, usage, openGoal, modelCtl }) {
-  const chat = createChatPage($("#pgChat"), { toast, onSeen: (id) => markSeen(id), modelCtl });
+export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspector }) {
+  const chat = createChatPage($("#pgChat"), { toast, onSeen: (id) => markSeen(id), modelCtl, onToggleInspector });
   const asisten = createAsistenPage($("#pgAsisten"), { toast, openGoal, modelCtl });
   let current = "";
   let berandaT = null;
