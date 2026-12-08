@@ -10,6 +10,7 @@ import { AuthStore } from "./providers/auth-store.ts";
 import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chatgpt.ts";
 import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.ts";
 import { Discord } from "./integrations/discord.ts";
+import { checkGalleryFiles, cloneGalleryItem } from "./themes.ts";
 
 const HELP = `pralite — agent harness ringan
 
@@ -24,6 +25,7 @@ const HELP = `pralite — agent harness ringan
   pralite logout chatgpt | claude | discord
   pralite model [provider/model | auto]     lihat / ganti model default (mis. opencode-go/kimi-k3)
   pralite model goal <id> <provider/model|default>
+  pralite theme [list|use|mod|clone|check|reset]  kelola tema, layout, dan mod dashboard
   pralite providers                       status provider & model
 
   pralite goal add "<judul>" [--criteria ".."] [--check "<cmd>"] [--budget N] [--run]
@@ -178,6 +180,75 @@ async function main() {
   if (cmd === "memory") {
     if (sub === "add") console.log(h.memory.add(rest[0] === "user" ? "user" : "memory", rest.slice(1).join(" ")));
     return console.log(h.memory.render());
+  }
+
+  if (cmd === "theme" || cmd === "look") {
+    const { catalog, settings, resolved } = h.look();
+    if (!sub || sub === "status") {
+      console.log(`layout: ${resolved.layoutId} (${resolved.layoutTitle}) · surface: ${resolved.surface} · appearance: ${resolved.appearance}`);
+      console.log(`theme: dark=${resolved.variants.dark.themeId} · light=${resolved.variants.light.themeId}${settings.theme ? " (override)" : ""}`);
+      console.log(`mods aktif: ${resolved.enabledMods.map((m) => m.id).join(", ") || "(tidak ada)"}`);
+      if (resolved.warnings.length) console.log("peringatan:", resolved.warnings.join(" | "));
+      if (resolved.errors.length) console.log("error file:", resolved.errors.map((e) => `${e.file}: ${e.error}`).join("\n"));
+      return;
+    }
+    if (sub === "list") {
+      console.log("LAYOUTS:");
+      console.table(catalog.layouts.map((l) => ({ id: l.id, title: l.title, surface: l.look?.surface ?? "flat", source: l.source, active: l.id === resolved.layoutId })));
+      console.log("THEMES:");
+      console.table(catalog.themes.map((t) => ({ id: t.id, title: t.title, bg: t.background, source: t.source })));
+      console.log("MODS:");
+      const on = new Set(resolved.enabledMods.map((m) => m.id));
+      console.table(catalog.mods.map((m) => ({ id: m.id, title: m.title, slot: m.slot, source: m.source, enabled: on.has(m.id) })));
+      return;
+    }
+    if (sub === "use") {
+      const target = rest[0];
+      if (!target) throw new Error("pakai: pralite theme use <layout-atau-tema-id>");
+      const isLayout = catalog.layouts.some((l) => l.id === target);
+      const isTheme = catalog.themes.some((t) => t.id === target);
+      if (isLayout) {
+        const res = h.updateLook({ layout: target });
+        return console.log(`✓ layout aktif: ${res.resolved.layoutId} (${res.resolved.layoutTitle})`);
+      }
+      if (isTheme) {
+        const res = h.updateLook({ theme: target });
+        return console.log(`✓ tema override: ${target} (layout: ${res.resolved.layoutId})`);
+      }
+      throw new Error(`layout atau tema "${target}" tidak ditemukan`);
+    }
+    if (sub === "mod") {
+      const action = rest[0];
+      const modId = rest[1];
+      if (!["on", "off"].includes(action ?? "") || !modId) throw new Error("pakai: pralite theme mod <on|off> <id>");
+      if (!catalog.mods.some((m) => m.id === modId)) throw new Error(`mod "${modId}" tidak ditemukan`);
+      const cur = new Set(settings.enabledMods ?? []);
+      if (action === "on") cur.add(modId); else cur.delete(modId);
+      h.updateLook({ enabledMods: [...cur] });
+      return console.log(`✓ mod ${modId}: ${action}`);
+    }
+    if (sub === "clone") {
+      const [kind, id, as] = rest;
+      if (kind !== "theme" && kind !== "layout" && kind !== "mod") throw new Error("pakai: pralite theme clone <theme|layout|mod> <id> [nama-baru]");
+      if (!id) throw new Error("id wajib diisi");
+      const res = cloneGalleryItem(h.lookDirs(), { kind, id, as, scope: "workspace" });
+      h.notifyLookChanged("cli");
+      return console.log(`✓ diduplikat ke ${res.file} (id: ${res.id})`);
+    }
+    if (sub === "reset") {
+      h.updateLook({ op: "reset" });
+      return console.log("✓ tampilan dikembalikan ke default (pralite)");
+    }
+    if (sub === "check") {
+      const chk = checkGalleryFiles(h.lookDirs());
+      console.log(`✓ diperiksa: ${chk.counts.layouts} layout, ${chk.counts.themes} tema, ${chk.counts.mods} mod`);
+      if (!chk.ok) {
+        for (const e of chk.errors) console.error(`✗ [${e.kind}] ${e.file}: ${e.error}`);
+        process.exitCode = 1;
+      }
+      return;
+    }
+    throw new Error(`subperintah theme tidak dikenal: ${sub}`);
   }
 
   if (cmd === "status") {
