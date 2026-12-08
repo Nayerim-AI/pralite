@@ -497,6 +497,28 @@ describe("asisten", () => {
       .toThrow(/kutipan literal/);
   });
 
+  test("memori belajar bahasa santai, tetapi instruksi per giliran tidak mengganti preferensi", async () => {
+    const { a } = await assistant(() => ({ text: "Siap." }));
+    const memory = a.h.memory.forProfile("asisten", false);
+    const learn = (kind: string, key: string, value: string, text: string) =>
+      memory.learnUserSignal(kind, key, value, text, text);
+
+    expect(learn("preference", "address", "bos", "gua gak suka dipanggil bro, panggil bos aja").action).toBe("added");
+    expect(learn("preference", "response_style", "pakai contoh", "tolong selalu kasih contoh").action).toBe("added");
+    expect(learn("preference", "tone", "tanpa emoji", "jangan pernah pakai emoji").action).toBe("added");
+    expect(learn("correction", "location", "Bandung", "salah, kota gue Bandung").action).toBe("added");
+    expect(learn("correction", "location", "Bandung", "koreksi: gue tinggal bukan di Jakarta, tapi Bandung").action).toBe("unchanged");
+    const revision = "meeting ingetin 15 menit aja deh, 30 kelamaan";
+    expect(() => learn("correction", "reminder_lead", "15 menit", revision)).toThrow(/sinyal/);
+    expect(learn("preference", "reminder_lead", "30 menit", "mulai sekarang ingetin meeting 30 menit sebelumnya").action).toBe("added");
+    expect(learn("correction", "reminder_lead", "15 menit", revision).action).toBe("updated");
+    expect(() => learn("preference", "response_style", "panjang", "kali ini jawab panjang")).toThrow(/sesaat/);
+    expect(() => learn("preference", "response_style", "panjang", "gue lebih suka jawaban panjang buat kali ini aja")).toThrow(/sesaat/);
+    expect(() => learn("correction", "reminder_lead", "45 menit", "ingetin meeting Kamis jam 2")).toThrow(/sinyal/);
+    expect(memory.search(a.h.db, "reminder_lead", "user")).toEqual([{ target: "user", text: "pref: reminder_lead=15 menit" }]);
+    expect(memory.entries("user")).toContain("pref: response_style=pakai contoh");
+  });
+
   test("jawaban langsung atas pertanyaan preferensi bisa dipelajari", async () => {
     const { a } = await assistant((req) => {
       let userIndex = req.messages.length - 1;

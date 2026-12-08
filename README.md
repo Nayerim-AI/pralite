@@ -42,7 +42,7 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 ### Memori retrieval dan instruksi terpin
 
 Mode default tetap `full` agar kompatibel. Untuk mengambil catatan sesuai kebutuhan, atur `memory.promptMode` ke `"search"` di `~/.pralite/config.json` atau `pralite.config.json`. Agen memakai `memory_search` untuk mencari tiga lapis memori; file Markdown tetap sumber kebenaran.
-Chat asisten menyimpan hanya preferensi eksplisit dan koreksi user melalui `memory_learn`; kutipan harus ada di pesan saat ini, dan koreksi dengan key yang sama memperbarui nilai lama. Permintaan sesaat dan preferensi hasil tebakan tidak dipelajari.
+Pembelajaran preferensi di chat aktif di kedua mode; `search` hanya mengubah cara asisten mengambil memori. Chat menyimpan preferensi eksplisit dan koreksi melalui `memory_learn`, termasuk bahasa sehari-hari seperti “gua gak suka dipanggil bro, panggil bos aja”. Koreksi dengan key yang sama memperbarui nilai lama. Permintaan “kali ini” tidak disimpan.
 
 Aturan user yang harus selalu masuk ke prompt dikelola terpisah dan tidak dapat ditulis lewat tool agen:
 

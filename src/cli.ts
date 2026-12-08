@@ -51,7 +51,7 @@ const HELP = `pralite ${VERSION} — agent harness ringan
 
   pralite bead list [--status s] | ready | show <id>
   pralite followup add "<catatan>" --in 30m [--goal <id>] [--bead <id>]
-  pralite memory [add <user|profile|project> "<teks>"] [--profile <nama>]
+  pralite memory [add <target> <teks> | search <query> [--target user|profile|project] [--limit N] | pin <aturan> | pins | unpin <n>] [--profile <nama>]
   pralite status
 
 Opsi global: --workspace <dir> (default: folder sekarang)`;
@@ -74,6 +74,8 @@ const { values: o, positionals: a } = parseArgs({
     days: { type: "string" },
     source: { type: "string" },
     runs: { type: "string" },
+    target: { type: "string" },
+    limit: { type: "string" },
     run: { type: "boolean" },
     status: { type: "string" },
     in: { type: "string" },
