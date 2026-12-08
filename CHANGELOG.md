@@ -6,22 +6,26 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.8.0] — 2026-12-08
+
+Workspace Inspector & live code editor CodeMirror 6 di dashboard, pengaturan model dari seluruh halaman, dan pembatalan goal.
+
 ### Ditambahkan
-- **Workspace Inspector & Live Code Editor** di halaman goal dan chat: file explorer (tree, search nama/isi, CRUD/upload/download, badge Git), editor kode CodeMirror 6 langsung edit dengan autosave, deteksi konflik disk (SHA-256), toolbar & split preview Markdown, diff viewer Unified/Split (`Working Tree` & `vs Branch`), dan browser riwayat `Commits`. Tab `Memori`, `Runs`, dan `Log` tetap tergabung dalam tab bar scrollable, serta panel dapat di-dock, di-resize, dan di-expand penuh.
+- **Workspace Inspector & Live Code Editor** di halaman goal dan chat: file explorer (tree, search nama/isi, CRUD/upload/download, badge Git), editor kode CodeMirror 6 langsung edit dengan autosave, deteksi konflik disk (SHA-256), toolbar & split preview Markdown, diff viewer Unified/Split (`Working Tree` & `vs Branch`), dan browser riwayat `Commits`. Tab `Memori`, `Runs`, dan `Log` tetap tergabung dalam tab bar scrollable, serta panel dapat di-dock, di-resize, dan di-expand penuh. (#36)
 - **Ganti model dari semua halaman dashboard**: dropdown model default workspace (`#globalModel`) kini tampil di
   header seluruh halaman (tidak lagi hanya di `#/goal`); kontrol ganti model asisten (`POST /api/assistant/model`,
   otomatis disinkronkan ke proses `pralite assistant` yang sedang berjalan) di halaman **Chat**, **Asisten**, dan
   **Sistem**; serta pengaturan model per profile (`POST /api/profiles/:name/model`) dan input ID model manual di
-  halaman **Sistem**.
+  halaman **Sistem**. (#33)
 - **Batalkan goal** dari dashboard (tombol "batalkan" di header goal, dengan alasan opsional), `POST /api/goals/:id/cancel`,
   dan `pralite goal cancel <id> [alasan]`. Run yang jalan dihentikan, bead tersisa dan epic ditutup, follow-up pending
   dibatalkan. Goal berstatus `cancelled` keluar dari "Butuh perhatian", tidak dibangunkan lagi oleh watcher/follow-up,
-  dan tidak bisa dilanjutkan — buat goal baru kalau perlu.
+  dan tidak bisa dilanjutkan — buat goal baru kalau perlu. (#35)
 
 ### Diperbaiki
 - Worker tidak lagi berhenti tanpa menutup bead saat menolak `bead_update`/`bead_close` dengan alasan "dilarang" atau
   "tidak tersedia" tanpa menyebut error aslinya: klaim itu kini ikut memicu teguran harness. Larangan tool bead warisan
-  run lama juga dibuang dari kriteria goal baru, kriteria yang dibaca worker, dan deskripsi bead.
+  run lama juga dibuang dari kriteria goal baru, kriteria yang dibaca worker, dan deskripsi bead. (#35)
 
 ## [0.7.0] — 2026-12-08
 
@@ -232,7 +236,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.7.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Nayerim-AI/pralite/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Nayerim-AI/pralite/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/Nayerim-AI/pralite/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Nayerim-AI/pralite/compare/v0.6.1...v0.6.2
