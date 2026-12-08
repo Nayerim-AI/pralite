@@ -6,11 +6,15 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.6.3] — 2026-12-08
+
+Konfirmasi delegasi di Telegram jadi ringkas: cukup kartu dengan tombol, tanpa pesan susulan yang mengulang isinya.
+
 ### Diubah
 - **Kartu konfirmasi delegasi jadi satu-satunya balasan** di Telegram. Sebelumnya asisten mengirim teks tambahan yang
   mengulang kriteria dan meminta "tolong tekan tombol, belum jalan". Teks itu sering tiba setelah tombol ditekan
   sehingga menyesatkan. Teks model tetap tercatat di riwayat. Chat CLI/dashboard (yang tidak menerima kartu) tetap
-  mendapat teksnya.
+  mendapat teksnya. (#30)
 
 ## [0.6.2] — 2026-12-08
 
@@ -195,7 +199,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.6.2...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/Nayerim-AI/pralite/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Nayerim-AI/pralite/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Nayerim-AI/pralite/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Nayerim-AI/pralite/compare/v0.5.0...v0.6.0
