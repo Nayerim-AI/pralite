@@ -4,16 +4,34 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Pralite</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230e0f0f'/%3E%3Cpath d='M9 10l6 6-6 6M17 22h6' stroke='%237ee2a8' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
+  <script>
+    (() => {
+      try {
+        if (new URLSearchParams(location.search).has("safe")) return;
+        const raw = localStorage.getItem("pralite.look.cache");
+        if (!raw) return;
+        const c = JSON.parse(raw);
+        const root = document.documentElement;
+        if (c.vars) for (const [k, v] of Object.entries(c.vars)) root.style.setProperty(k, v);
+        if (c.colorScheme) root.style.colorScheme = c.colorScheme;
+        if (c.attrs) for (const [k, v] of Object.entries(c.attrs)) root.dataset[k] = v;
+      } catch {}
+    })();
+  </script>
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="gallery.css" />
 </head>
 <body>
   <header class="top">
     <strong class="brand">pralite</strong>
     <span id="ws" class="muted"></span>
     <div id="rail" class="rail" aria-label="progres goal terpilih"></div>
+    <div id="modHeaderSlot" class="mod-slot"></div>
     <label class="sr" for="globalModel">model default</label>
     <select id="globalModel" title="model default semua goal"></select>
     <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+    <button id="galleryBtn" title="Galeri Tema, Layout & Mod  (g · ctrl+shift+l)">galeri</button>
     <button id="panelToggle" aria-pressed="false" title="panel detail: file, memori, runs, log  (\)">panel</button>
     <span id="conn" class="conn" title="koneksi live">● live</span>
   </header>
@@ -22,6 +40,7 @@
     <nav class="side" aria-label="sesi">
       <label class="sr" for="sessionFilter">cari sesi</label>
       <input id="sessionFilter" placeholder="cari sesi  (ctrl+k)" autocomplete="off" />
+      <div id="modSidebarSlot" class="mod-slot-col"></div>
       <div class="lbl">SESI</div>
       <ul id="sessions" class="sessions"></ul>
       <button id="newSession" class="dashed">+ sesi baru <kbd>n</kbd></button>
@@ -30,9 +49,8 @@
       <div class="keys muted">
         <div><kbd>j</kbd><kbd>k</kbd> pindah sesi</div>
         <div><kbd>h</kbd> hasil · <kbd>p</kbd> proses</div>
-        <div><kbd>/</kbd> instruksi</div>
-        <div><kbd>\</kbd> panel detail</div>
-        <div><kbd>ctrl</kbd>+<kbd>k</kbd> cari</div>
+        <div><kbd>/</kbd> instruksi · <kbd>g</kbd> galeri</div>
+        <div><kbd>\</kbd> panel · <kbd>ctrl</kbd>+<kbd>k</kbd> cari</div>
       </div>
     </nav>
 
@@ -85,6 +103,7 @@
 
   <footer class="status">
     <span id="slModel"></span><span id="slRuns"></span><span id="slTok"></span><span id="slProc"></span>
+    <span id="modFooterSlot" class="mod-slot"></span>
     <span id="slClock" class="right"></span>
   </footer>
 
@@ -114,6 +133,10 @@
     <div class="dlg-h"><strong id="runTitle">run</strong><span class="right"><button id="runStop">stop</button> <button id="runClose">tutup</button></span></div>
     <div id="runBody" class="transcript"></div>
   </dialog>
+
+  <dialog id="galleryDlg" class="gallery-dlg" aria-label="Galeri Tema, Layout, dan Mod"></dialog>
+  <dialog id="galleryDetailDlg" class="gallery-detail-dlg" aria-label="Detail Tampilan"></dialog>
+  <div id="lookToast" class="look-toast" role="status" aria-live="polite" hidden></div>
 
   <script type="module" src="app.js"></script>
 </body>
