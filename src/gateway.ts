@@ -16,6 +16,14 @@ import { parseWhen } from "./followups.ts";
 import type { Harness } from "./harness.ts";
 import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
 import { parsePick } from "./providers/index.ts";
+import {
+  checkGalleryFiles,
+  cloneGalleryItem,
+  deleteGalleryItem,
+  formatRecipeMarkdown,
+  importGalleryItem,
+  THEMING_AGENT_GUIDE,
+} from "./themes.ts";
 
 const DASH = join(import.meta.dir, "..", "dashboard");
 const COOKIE = "pralite_token";
@@ -176,6 +184,45 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       const t = body.target === "user" ? "user" : "memory";
       if (body.op === "remove") return json(h.memory.remove(t, body.old));
       return json(h.memory.add(t, body.text));
+    }
+
+    if (p === "/api/look" && m === "GET") return json(h.look());
+    if (p === "/api/look/guide" && m === "GET") return json({ guide: THEMING_AGENT_GUIDE });
+    if (p === "/api/look/recipe" && m === "GET") {
+      const kind = url.searchParams.get("kind");
+      const id = url.searchParams.get("id") ?? "";
+      const cat = h.lookCatalog();
+      const item =
+        kind === "theme" ? cat.themes.find((x) => x.id === id)
+        : kind === "layout" ? cat.layouts.find((x) => x.id === id)
+        : kind === "mod" ? cat.mods.find((x) => x.id === id)
+        : undefined;
+      if (!item || (kind !== "theme" && kind !== "layout" && kind !== "mod")) {
+        return json({ error: "item tidak ditemukan" }, 404);
+      }
+      return json({ markdown: formatRecipeMarkdown(kind, item) });
+    }
+    if (p === "/api/look" && m === "POST") return json(h.updateLook(body));
+    if (p === "/api/look/clone" && m === "POST") {
+      if (!["theme", "layout", "mod"].includes(body.kind) || !body.id) return json({ error: "kind dan id wajib" }, 400);
+      const res = cloneGalleryItem(h.lookDirs(), { kind: body.kind, id: body.id, as: body.as, scope: body.scope });
+      h.notifyLookChanged("clone");
+      return json({ ...res, look: h.look() }, 201);
+    }
+    if (p === "/api/look/import" && m === "POST") {
+      if (!["theme", "layout", "mod"].includes(body.kind) || !body.data) return json({ error: "kind dan data wajib" }, 400);
+      const res = importGalleryItem(h.lookDirs(), { kind: body.kind, data: body.data, id: body.id, scope: body.scope, overwrite: !!body.overwrite });
+      h.notifyLookChanged("import");
+      return json({ ...res, look: h.look() }, 201);
+    }
+    if (p === "/api/look/delete" && m === "POST") {
+      if (!["theme", "layout", "mod"].includes(body.kind) || !body.id) return json({ error: "kind dan id wajib" }, 400);
+      const res = deleteGalleryItem(h.lookDirs(), { kind: body.kind, id: body.id, scope: body.scope });
+      h.notifyLookChanged("delete");
+      return json({ ...res, look: h.look() });
+    }
+    if (p === "/api/look/check" && m === "POST") {
+      return json(checkGalleryFiles(h.lookDirs()));
     }
     return json({ error: "not found" }, 404);
   };
