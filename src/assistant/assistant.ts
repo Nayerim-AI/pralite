@@ -85,6 +85,7 @@ const DIGEST_SYSTEM = [
   "Format teks biasa (tanpa markdown: tanpa **, #, tabel, atau backtick). Pakai baris pendek dan bullet \"•\". Emoji secukupnya untuk penanda (🔴 masalah, ⚠ perlu dicek).",
   "Urutan: 1) jawaban inti / temuan utama dengan angka & nama konkret, 2) hal yang perlu perhatian atau keputusan user, 3) langkah lanjut kalau ada.",
   "Kalau gagal / perlu keputusan / budget habis: jelaskan apa yang sudah dikerjakan, kenapa berhenti, dan apa yang perlu user lakukan.",
+  "Kalau yang ada hanya progres kerja (belum ada laporan akhir), rangkum temuan dari progres itu apa adanya — jangan bilang laporannya kosong.",
   "Hanya pakai isi laporan — jangan mengarang. Jangan sebut id bead, nama tool, atau proses verifikasi internal. Jangan ulangi judul (sudah ada di header).",
 ].join("\n");
 
@@ -470,6 +471,35 @@ export class Assistant {
     return existsSync(fp) ? fp : null;
   }
 
+  /**
+   * progres kerja worker (catatan bead + jawaban terakhir agen) — dipakai kalau belum ada file laporan,
+   * mis. goal berhenti di needs_review/failed sebelum sempat menulis hasil akhir.
+   */
+  progressNotes(d: Pick<Delegation, "path" | "goal_id">, maxChars = 6000): string {
+    if (!d.goal_id) return "";
+    const db = this.wsDb(d.path);
+    const g = db.query("SELECT epic_id FROM goals WHERE id=?").get(d.goal_id) as { epic_id: string | null } | null;
+    const parts: string[] = [];
+    const file = join(d.path, ".beads", "issues.jsonl");
+    if (g?.epic_id && existsSync(file)) {
+      const beads = readFileSync(file, "utf8").split(/\r?\n/).flatMap((line) => {
+        try { const b = JSON.parse(line); return b?.id?.startsWith(g.epic_id + ".") ? [b] : []; } catch { return []; }
+      });
+      for (const b of beads) {
+        const detail = b.close_reason || (b.notes ? String(b.notes).slice(-800) : "");
+        parts.push(`- [${b.status}] ${b.title}${detail ? `\n  ${String(detail).replace(/\n/g, "\n  ")}` : ""}`);
+      }
+    }
+    const last = db.query("SELECT data FROM events WHERE goal_id=? AND type='run.done' ORDER BY id DESC LIMIT 1").get(d.goal_id) as { data: string | null } | null;
+    let lastText = "";
+    try { lastText = last?.data ? String(JSON.parse(last.data).text ?? "") : ""; } catch {}
+    const out = [
+      parts.length ? `Langkah kerja:\n${parts.join("\n")}` : "",
+      lastText.trim() ? `Jawaban terakhir worker:\n${lastText.trim()}` : "",
+    ].filter(Boolean).join("\n\n");
+    return out.length > maxChars ? out.slice(0, maxChars) + "…" : out;
+  }
+
   /** kirim kabar satu perubahan status: header + rangkuman asisten (fallback: versi mentah) + lampiran laporan */
   async notifyDelegation(d: Delegation, data: { status: string; result?: string; last_error?: string }) {
     const chat = d.chat_id ?? this.defaultChat();
@@ -504,14 +534,17 @@ export class Assistant {
   /** rangkuman kabar delegasi oleh model asisten (murah). Kosong/gagal → null (pakai fallback). */
   private async digest(d: Delegation, data: { status: string; result?: string; last_error?: string }, report: string | null): Promise<string | null> {
     const content = report ? readFileSync(report, "utf8") : "";
-    if (!content.trim() && !data.result && !data.last_error) return null;
+    const progress = content.trim() ? "" : this.progressNotes(d);
+    if (!content.trim() && !progress && !data.result && !data.last_error) return null;
     const input = [
       `TUGAS: ${d.title}`,
       d.criteria ? `KRITERIA: ${d.criteria}` : "",
       `STATUS: ${data.status}`,
       data.result ? `CATATAN PEMERIKSA:\n${String(data.result).slice(0, 3000)}` : "",
       data.last_error ? `ERROR: ${String(data.last_error).slice(0, 1000)}` : "",
-      content.trim() ? `LAPORAN (${basename(report!)}):\n${fitTokens(content, 8000)}` : "LAPORAN: (tidak ada file laporan)",
+      content.trim() ? `LAPORAN (${basename(report!)}):\n${fitTokens(content, 8000)}`
+        : progress ? `LAPORAN: (belum ada laporan akhir — ini progres kerja worker sejauh ini)\n${progress}`
+        : "LAPORAN: (tidak ada file laporan)",
     ].filter(Boolean).join("\n\n");
     const profile = this.profile();
     const system = profile.persona ? `${profile.persona}\n\n${DIGEST_SYSTEM}` : DIGEST_SYSTEM;

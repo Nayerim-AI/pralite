@@ -563,6 +563,29 @@ describe("delegasi asisten → worker", () => {
     expect(f.text).toContain("⚠ disk penuh");
   });
 
+  test("kabar needs_review tanpa file laporan: progres bead & jawaban terakhir worker ikut dirangkum", async () => {
+    const { a, p, sent } = await assistant((req) => req.system?.includes("didelegasikan ke worker") ? { text: "Kanban Dev: app & mysql masih jalan" } : { text: "ok" });
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const proj = tmp();
+    addWorkspace(a.cfg, proj, "vps");
+    const r = (await a.delegate("42", { workspace: "vps", title: "matikan kanban dev", profile: "researcher" })) as any;
+    const w = a.worker(proj);
+    const g = w.goals.get(r.goal_id)!;
+    const b = w.beads.create({ title: "Inventaris kanban dev", parent: g.epic_id });
+    w.beads.update(b.id, { status: "blocked", note: "running: kanban-dev-app-1, kanban-dev-mysql-1" });
+    w.bus.emit("run.done", { goal_id: g.id }, { text: "sudah berhenti: kanban-dev-queue-1" });
+    w.goals.setStatus(g.id, "needs_review", { last_error: "semua bead tersisa blocked" });
+    await a.tick();
+    await a.settle();
+    const req = p.reqs.find((q) => q.system?.includes("didelegasikan ke worker"))!;
+    const input = req.messages[0].content as string;
+    expect(input).toContain("kanban-dev-mysql-1");
+    expect(input).toContain("kanban-dev-queue-1");
+    expect(input).not.toContain("tidak ada file laporan");
+    expect(sent.some((m) => m.text.includes("app & mysql masih jalan"))).toBe(true);
+    expect(a.progressNotes({ path: proj, goal_id: g.id })).toContain("[blocked] Inventaris kanban dev");
+  });
+
   test("telegram: allowlist user & chat, perintah, pesan ke asisten, tombol", async () => {
     const { a } = await assistant(() => ({ text: "halo juga" }));
     const { Telegram } = await import("../src/integrations/telegram.ts");
