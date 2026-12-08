@@ -64,12 +64,19 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
 
   // ------------------------------------------------------------- data
   async function loadList() {
+    const follow = C.follow;
     const r = await get(`/api/chat/sessions?limit=300${C.channel ? `&channel=${C.channel}` : ""}`);
     C.sessions = r.sessions ?? [];
     C.found = r.found;
-    if (C.follow) {
-      const s = C.sessions.find((x) => x.chat_id === C.follow.chat && x.last_at >= C.follow.since - 5000);
-      if (s && s.id !== C.cur) { C.cur = s.id; C.focusAt = null; history.replaceState(null, "", `#/chat/${s.id}`); }
+    if (follow && C.follow === follow) {
+      const s = C.sessions.find((x) => x.chat_id === follow.chat && x.last_at >= follow.since - 5000);
+      if (s && s.id !== C.cur) {
+        C.cur = s.id;
+        C.t = null;
+        C.focusAt = null;
+        C.follow = null;
+        history.replaceState(null, "", `#/chat/${s.id}`);
+      }
     }
     renderList();
   }
@@ -83,12 +90,16 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
   }
 
   async function loadCur() {
-    if (!C.cur || C.cur === "web:new") { renderMain(); return; }
+    const id = C.cur;
+    if (!id || id === "web:new") return;
+    let transcript;
     try {
-      C.t = await get(`/api/chat/sessions/${encodeURIComponent(C.cur)}`);
+      transcript = await get(`/api/chat/sessions/${encodeURIComponent(id)}`);
     } catch (e) {
-      C.t = { error: e.message };
+      transcript = { error: e.message };
     }
+    if (C.cur !== id) return;
+    C.t = transcript;
     renderMain();
   }
 
@@ -104,7 +115,13 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
       onSeen?.(p.lastMsg);
       if (!force && p.key === C.pulse) return;
       C.pulse = p.key;
-      await Promise.all([loadList(), loadCur()]);
+      if (C.follow) {
+        // Daftar sesi bisa memindah C.cur; ambil transkrip setelah ID tujuan diketahui.
+        await loadList();
+        await loadCur();
+      } else {
+        await Promise.all([loadList(), loadCur()]);
+      }
     } catch {}
   }
 
@@ -333,7 +350,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     async show(arg) {
       if (!built) build();
       const next = arg || null;
-      if (next !== C.cur) { C.cur = next; C.t = null; }
+      if (next !== C.cur) { C.cur = next; C.t = null; C.follow = null; }
       renderModel();
       renderList();
       renderMain();
@@ -342,7 +359,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
       loadAsst();
       await tick(true);
     },
-    hide() { clearInterval(timer); timer = null; },
+    hide() { clearInterval(timer); timer = null; C.follow = null; },
     onModels: renderModel,
     key,
   };
