@@ -23,6 +23,7 @@ import { hasilPath } from "../notebook.ts";
 import { hasShell, loadProfile, type Profile } from "../profiles.ts";
 import { parsePick, type Provider } from "../providers/index.ts";
 import { fmtLocal, isoLocal, lastBoundary, zonedParts } from "../time.ts";
+import { describeRepeat } from "../recur.ts";
 import { Items, type Item } from "./items.ts";
 import { assistantTools } from "./tools.ts";
 import { resolveWorkspace } from "./workspaces.ts";
@@ -266,6 +267,9 @@ export class Assistant {
       `- Zona waktu user: ${this.tz} (${tzLabel(this.tz)}). Teks [..] di awal tiap pesan user = waktu sekarang.`,
       `- reminder_add: \`when\` WAJIB ISO 8601 dengan offset, mis. ${isoLocal(t, this.tz).slice(0, 11)}10:00:00${isoLocal(t, this.tz).slice(19)}, atau relatif (15m, 2h). Hitung tanggalnya sendiri dari waktu sekarang.`,
       `- Setelah membuat reminder, konfirmasi balik waktu persisnya dalam ${tzLabel(this.tz)} (pakai when_local dari hasil tool).`,
+      "- Reminder berulang: repeat = RRULE (FREQ=…;BYMONTHDAY=-1 untuk hari terakhir bulan, BYDAY=-1FR untuk Jumat terakhir, dst). Untuk aturan yang tidak cocok dengan RRULE, bilang terus terang, jangan ditambal pakai beberapa reminder.",
+      "- Peringatan sebelum jatuh tempo (\"ingetin sehari sebelumnya\") → `alerts` di reminder yang SAMA (mis. -P1D), bukan reminder terpisah. Kalau user minta hal yang sama untuk reminder lain, ubah reminder itu dengan reminder_update.",
+      "- Sebelum bilang \"udah kepasang\", cek `next` di hasil tool. Kalau jadwalnya tidak sesuai maksud user atau ada `warnings`, perbaiki dulu. Kalau ragu, coba dulu pakai dry_run=true.",
       "- Hal tanpa waktu (\"mau baca X, nggak tau kapan\") → todo_add, bukan reminder. Catatan/info → note_add.",
       "- Pertanyaan soal obrolan lama → search_history.",
       "- Pekerjaan teknis di proyek (kode, bug, server, riset dokumen) → delegate ke worker: coder (kode), researcher (riset/dokumen), ops (server). Hasilnya diperiksa reviewer otomatis; kabari user bahwa nanti dikabari.",
@@ -278,7 +282,7 @@ export class Assistant {
       fitTokens(this.h.memory.forProfile(profile.name, false).render(), 1500),
       "",
       `# AGENDA (saat sesi mulai, ${fmtLocal(t, this.tz, false)} ${p.d}/${p.mo}; untuk data terbaru pakai reminder_list / todo_list)`,
-      today.length ? today.map((r) => `- ${fmtLocal(r.due_at!, this.tz, false)} ${r.title}${r.repeat ? ` (${r.repeat})` : ""} [${r.id}]`).join("\n") : "- (tidak ada reminder hari ini)",
+      today.length ? today.map((r) => `- ${fmtLocal(r.due_at!, this.tz, false)} ${r.title}${r.repeat ? ` (${describeRepeat(r.repeat)})` : ""} [${r.id}]`).join("\n") : "- (tidak ada reminder hari ini)",
       todos.length ? `Todo someday (${todos.length}): ${todos.slice(0, 6).map((x) => x.title + (x.progress ? ` [${x.progress}]` : "")).join("; ")}` : "Todo someday: (kosong)",
       ...(last ? ["", `# SESI SEBELUMNYA (${this.fmt(last.closed_at)})`, fitTokens(last.summary, 500)] : []),
     ].join("\n");
@@ -302,18 +306,23 @@ export class Assistant {
 
   // ---------- aksi tombol ----------
 
-  /** data tombol inline: done:<id> | snz:<id>:<menit> | dlg:ok:<id> | dlg:no:<id> */
+  /** data tombol inline: done:<id> | snz:<id>:<menit> | snc:<id>:<menit> (salinan) | skip:<id>:<due_at> | dlg:ok:<id> | dlg:no:<id> */
   async action(chatId: string, data: string): Promise<string> {
     const [kind, a, b] = data.split(":");
     if (kind === "done") {
       const it = this.items.must(a);
-      if (it.kind === "reminder" && it.repeat) return `🔁 "${it.title}" berulang (${it.repeat}) — tetap dijadwalkan berikutnya ${this.fmt(it.due_at!)}`;
+      if (it.kind === "reminder" && it.repeat) return `🔁 "${it.title}" berulang (${describeRepeat(it.repeat)}) — tetap dijadwalkan berikutnya ${this.fmt(it.due_at!)}`;
       this.items.update(a, { status: "done" });
       return `✓ "${it.title}" ditandai selesai`;
     }
-    if (kind === "snz") {
-      const it = this.items.snooze(a, Number(b) || 10);
+    if (kind === "snz" || kind === "snc") {
+      const it = this.items.snooze(a, Number(b) || 10, Date.now(), { copy: kind === "snc" });
       return `⏰ ditunda → ${this.fmt(it.due_at!)}: ${it.title}`;
+    }
+    if (kind === "skip") {
+      const it = this.items.skip(a, Number(b));
+      if (!it) return "kemunculan itu sudah lewat/berubah — tidak ada yang dilewati";
+      return it.status === "pending" && it.repeat ? `✓ dilewati — berikutnya ${this.fmt(it.due_at!)}: ${it.title}` : `✓ "${it.title}" beres, reminder-nya tidak dikirim`;
     }
     if (kind === "dlg") {
       const d = this.delegation(b);
@@ -568,13 +577,38 @@ export class Assistant {
     return `⏰ ${it.title}${it.body ? `\n${it.body}` : ""}${lateTxt}`;
   }
 
+  /** teks alert sebelum jatuh tempo: "⚠️ Besok jam 12:00 (Jum 01 Jan): bayar CC" */
+  alertText(it: Item, at = Date.now()) {
+    const due = it.due_at!;
+    const day = (ms: number) => { const p = zonedParts(ms, this.tz); return Date.UTC(p.y, p.mo - 1, p.d) / 864e5; };
+    const diff = day(due) - day(at);
+    const hm = fmtLocal(due, this.tz, false);
+    const mins = Math.round((due - at) / 60_000);
+    const when =
+      diff === 0 ? (mins < 120 ? `${mins} menit lagi (${hm})` : `Hari ini jam ${hm}`)
+      : diff === 1 ? `Besok jam ${hm} (${this.fmt(due).slice(0, 10)})`
+      : `${diff} hari lagi — ${this.fmt(due)}`;
+    return `⚠️ ${when}: ${it.title}${it.body ? `\n${it.body}` : ""}`;
+  }
+
   async sendDueReminders(at = Date.now()) {
     this.items.releaseStale(at);
     for (const it of this.items.due(at)) {
       if (!this.items.claim(it.id, at)) continue; // sudah diambil proses lain
       const chat = it.chat_id ?? this.defaultChat();
+      const act = this.items.pendingAction(it, at);
       try {
         if (!chat) throw new Error("tidak ada chat tujuan (isi telegram.allowUsers)");
+        if (act.kind === "alert") {
+          // "udah beres" melewati jatuh tempo kemunculan ini; due_at di data tombol supaya tombol basi tidak melewati kemunculan lain
+          await this.notifier.send(chat, this.alertText(it, at), [[
+            { text: "✓ Udah beres", data: `skip:${it.id}:${it.due_at}` },
+            { text: "Ingetin 1 jam lagi", data: `snc:${it.id}:60` },
+          ]]);
+          this.items.markAlertSent(it, act.index);
+          this.h.bus.emit("reminder.alert", {}, { id: it.id, title: it.title, due_at: it.due_at });
+          continue;
+        }
         const buttons: Button[][] = [[
           { text: "✓ Selesai", data: `done:${it.id}` },
           { text: "+10 mnt", data: `snz:${it.id}:10` },

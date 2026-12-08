@@ -68,13 +68,14 @@ describe("waktu & zona waktu", () => {
   });
 
   test("reminder berulang & batas hari", async () => {
-    const { nextOccurrence, lastBoundary, fmtLocal, isoLocal } = await import("../src/time.ts");
+    const { lastBoundary, fmtLocal, isoLocal } = await import("../src/time.ts");
+    const { nextOccurrence } = await import("../src/recur.ts");
     const tz = "Asia/Jakarta";
     const a = Date.parse("2026-12-09T03:00:00Z"); // Rab 10:00 WIB
     expect(nextOccurrence("daily", tz, a)).toBe(a + 864e5);
-    expect(new Date(nextOccurrence("weekly:mon,fri", tz, a)).toISOString()).toBe("2026-12-11T03:00:00.000Z"); // Jumat
-    expect(new Date(nextOccurrence("weekdays", tz, Date.parse("2026-12-11T03:00:00Z"))).toISOString()).toBe("2026-12-14T03:00:00.000Z"); // Jumat → Senin
-    expect(new Date(nextOccurrence("monthly:15", tz, a)).toISOString()).toBe("2026-12-15T03:00:00.000Z");
+    expect(new Date(nextOccurrence("weekly:mon,fri", tz, a)!).toISOString()).toBe("2026-12-11T03:00:00.000Z"); // Jumat
+    expect(new Date(nextOccurrence("weekdays", tz, Date.parse("2026-12-11T03:00:00Z"))!).toISOString()).toBe("2026-12-14T03:00:00.000Z"); // Jumat → Senin
+    expect(new Date(nextOccurrence("monthly:15", tz, a)!).toISOString()).toBe("2026-12-15T03:00:00.000Z");
     expect(() => nextOccurrence("tiap kapan", tz, a)).toThrow(/tidak dikenal/);
     // jam 03:30 WIB masih termasuk "hari kemarin" untuk reset jam 04:00
     expect(new Date(lastBoundary(Date.parse("2026-12-09T20:30:00Z"), tz, 4)).toISOString()).toBe("2026-12-08T21:00:00.000Z");
@@ -344,7 +345,7 @@ describe("asisten", () => {
     expect(p.reqs[0].tools.map((t) => t.name)).toContain("delegate");
     expect(p.reqs[0].tools.map((t) => t.name)).not.toContain("shell");
     const [r] = a.items.reminders();
-    expect(r).toMatchObject({ title: "meeting", repeat: "daily", chat_id: "42" });
+    expect(r).toMatchObject({ title: "meeting", repeat: "FREQ=DAILY", chat_id: "42" });
     // jatuh tempo → dikirim, lalu dijadwalkan besok
     const calls = p.reqs.length;
     await a.tick(r.due_at! + 1000);
@@ -355,6 +356,46 @@ describe("asisten", () => {
     expect(a.items.get(r.id)!.due_at).toBe(r.due_at! + 864e5);
     await a.tick(r.due_at! + 2000);
     expect(sent).toHaveLength(1); // tidak dobel
+  });
+
+  test("reminder: RRULE + alert lewat tool (dry run, next, update), alert dikirim dengan tombol skip", async () => {
+    const { isoLocal, zonedParts, zonedToUtc } = await import("../src/time.ts");
+    const tz = "Asia/Jakarta";
+    const p0 = zonedParts(Date.now(), tz);
+    // tanggal 1 bulan depan jam 12:00 WIB
+    const first = zonedToUtc(p0.mo === 12 ? p0.y + 1 : p0.y, (p0.mo % 12) + 1, 1, 12, 0, 0, tz);
+    let id = "";
+    const { a, sent } = await assistant((req, i) => {
+      const tools = req.messages.filter((m) => m.role === "tool");
+      const last = tools.length ? JSON.parse(tools[tools.length - 1].content) : null;
+      if (i === 0) return { toolCalls: [call("reminder_add", { when: isoLocal(first, tz), title: "bayar CC BRI", repeat: "FREQ=MONTHLY;BYMONTHDAY=1", alerts: "-P1D", dry_run: true })] };
+      if (i === 1) return { toolCalls: [call("reminder_add", { when: isoLocal(first, tz), title: "bayar CC BRI", repeat: "FREQ=MONTHLY;BYMONTHDAY=1" })] };
+      if (i === 2) { id = last.id; return { toolCalls: [call("reminder_update", { id, alerts: "-P1D" })] }; }
+      return { text: `ok ${last.next.join(" | ")}` };
+    });
+    await a.chat("42", "ingetin bayar cc tiap tgl 1, warning sehari sebelumnya");
+    const results = (a.h.db.query("SELECT body FROM messages WHERE role='tool' ORDER BY id").all() as any[]).map((r) => JSON.parse(r.body).content);
+    const parsed = results.map((c: string) => JSON.parse(c));
+    expect(parsed[0]).toMatchObject({ dry_run: true, repeat_label: "tiap tanggal 1", alerts_label: "1 hari sebelum" });
+    expect(parsed[0].next[0]).toContain("⚠️ alert");
+    expect(a.items.reminders()).toHaveLength(1); // dry run tidak menyimpan
+    expect(parsed[2]).toMatchObject({ id, alerts: "-P1D" });
+    expect(parsed[2].next).toHaveLength(6);
+    const it = a.items.get(id)!;
+    // alert H-1 terkirim dengan tombol skip/salinan
+    await a.tick(it.fire_at! + 1000);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].text).toMatch(/^⚠️ Besok jam 12:00 .*bayar CC BRI/);
+    expect(sent[0].buttons[0].map((b: any) => b.data)).toEqual([`skip:${id}:${it.due_at}`, `snc:${id}:60`]);
+    await a.tick(it.fire_at! + 2000);
+    expect(sent).toHaveLength(1); // tidak dobel
+    // "udah beres" → jatuh tempo bulan ini dilewati, langsung bulan depan
+    const msg = await a.action("42", `skip:${id}:${it.due_at}`);
+    expect(msg).toMatch(/dilewati — berikutnya/);
+    expect(a.items.get(id)!.due_at).toBeGreaterThan(it.due_at!);
+    await a.tick(it.due_at! + 1000);
+    expect(sent).toHaveLength(1);
+    expect(await a.action("42", `skip:${id}:${it.due_at}`)).toMatch(/sudah lewat/);
   });
 
   test("reminder: gagal kirim → retry dengan backoff; klaim basi dilepas; terlambat ditandai; tombol snooze/selesai", async () => {

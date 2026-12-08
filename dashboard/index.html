@@ -179,7 +179,10 @@
       <label>judul <input name="title" required /></label>
       <label class="f-rem">waktu <input name="due" type="datetime-local" /></label>
       <label class="f-rem">ulang
-        <input name="repeat" list="repeatOpts" placeholder="kosong = sekali · daily · weekdays · weekly:mon,thu · monthly:15" />
+        <input name="repeat" list="repeatOpts" placeholder="kosong = sekali · RRULE, mis. FREQ=MONTHLY;BYMONTHDAY=-1" />
+      </label>
+      <label class="f-rem">alert sebelum
+        <input name="alerts" list="alertOpts" placeholder="kosong = tanpa · -P1D · -PT2H · 1d,2h" />
       </label>
       <label class="f-todo">progres <input name="progress" placeholder="mis. bab 3" /></label>
       <label class="f-body">isi <textarea name="body" rows="5"></textarea></label>
@@ -191,7 +194,24 @@
       </div>
     </form>
   </dialog>
-  <datalist id="repeatOpts"><option value="daily"></option><option value="weekdays"></option><option value="weekly:mon"></option><option value="monthly:1"></option></datalist>
+  <datalist id="repeatOpts">
+    <option value="FREQ=DAILY">tiap hari</option>
+    <option value="FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR">tiap hari kerja</option>
+    <option value="FREQ=WEEKLY;BYDAY=MO">tiap Senin</option>
+    <option value="FREQ=WEEKLY;INTERVAL=2;BYDAY=MO">tiap 2 minggu (Senin)</option>
+    <option value="FREQ=MONTHLY;BYMONTHDAY=1">tiap tanggal 1</option>
+    <option value="FREQ=MONTHLY;BYMONTHDAY=-1">tiap hari terakhir bulan</option>
+    <option value="FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1">tiap hari kerja terakhir bulan</option>
+    <option value="FREQ=MONTHLY;BYDAY=-1FR">tiap Jumat terakhir bulan</option>
+    <option value="FREQ=YEARLY">tiap tahun</option>
+  </datalist>
+  <datalist id="alertOpts">
+    <option value="-PT15M">15 menit sebelum</option>
+    <option value="-PT1H">1 jam sebelum</option>
+    <option value="-P1D">sehari sebelum</option>
+    <option value="-P3D,-P1D">3 hari & sehari sebelum</option>
+    <option value="-P7D">seminggu sebelum</option>
+  </datalist>
 
   <dialog id="galleryDlg" class="gallery-dlg" aria-label="Galeri Tema, Layout, dan Mod"></dialog>
   <dialog id="galleryDetailDlg" class="gallery-detail-dlg" aria-label="Detail Tampilan"></dialog>

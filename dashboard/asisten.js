@@ -5,15 +5,6 @@ import { $, ago, api, esc, get, md, stamp, toLocalInput, usd, when } from "./uti
 const TABS = [["reminder", "reminder"], ["todo", "todo"], ["catatan", "catatan"], ["delegasi", "delegasi"], ["memori", "memori"]];
 const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review" };
 const DLG_ST = { pending_confirm: "menunggu konfirmasi", created: "jalan", rejected: "dibatalkan", finished: "selesai" };
-const REPEAT_LABEL = (r) => {
-  if (!r) return "";
-  if (r === "daily") return "tiap hari";
-  if (r === "weekdays") return "hari kerja";
-  if (r.startsWith("weekly:")) return `tiap ${r.slice(7)}`;
-  if (r.startsWith("monthly:")) return `tiap tgl ${r.slice(8)}`;
-  return r;
-};
-
 export function createAsistenPage(root, { toast, openGoal }) {
   const A = { tab: localStorage.getItem("pralite.asst.tab") || "reminder", data: null, dels: null, mem: null, profile: null, noteQ: "", showDone: false };
   let timer = null;
@@ -59,13 +50,14 @@ export function createAsistenPage(root, { toast, openGoal }) {
     const soon = Date.now() + 864e5;
     const rows = (list) => list.map((it) => `<li class="it ${it.due_at < Date.now() ? "late" : it.due_at < soon ? "soon" : ""}">
         <span class="it-when">${esc(when(it.due_at))}</span>
-        <span class="it-t"><b>${esc(it.title)}</b>${it.repeat ? ` <span class="tag">🔁 ${esc(REPEAT_LABEL(it.repeat))}</span>` : ""}${it.attempts ? ` <span class="tag warn">gagal kirim ${it.attempts}×</span>` : ""}${it.body ? `<span class="it-b">${esc(it.body)}</span>` : ""}</span>
+        <span class="it-t"><b>${esc(it.title)}</b>${it.repeat ? ` <span class="tag" title="${esc(it.repeat)}">🔁 ${esc(it.repeat_label || it.repeat)}</span>` : ""}${it.alerts ? ` <span class="tag" title="${esc(it.alerts)}${it.next_alert ? ` · alert berikutnya ${esc(when(it.next_alert))}` : ""}">⚠️ ${esc(it.alerts_label || it.alerts)}</span>` : ""}${it.attempts ? ` <span class="tag warn">gagal kirim ${it.attempts}×</span>` : ""}${it.body ? `<span class="it-b">${esc(it.body)}</span>` : ""}${it.upcoming?.length > 1 ? `<span class="it-b muted small">berikutnya: ${it.upcoming.slice(1).map((e) => `${esc(when(e.at))}${e.kind === "alert" ? " ⚠️" : ""}`).join(" · ")}</span>` : ""}</span>
         ${itemActions(it)}
       </li>`).join("");
     return `<form class="add-form" data-add="reminder">
         <input name="title" placeholder="ingetin apa? mis. bayar listrik" required />
         <input name="due" type="datetime-local" required value="${toLocalInput(Date.now() + 3600_000).slice(0, 14)}00" />
-        <input name="repeat" list="repeatOpts" placeholder="ulang (opsional)" />
+        <input name="repeat" list="repeatOpts" placeholder="ulang (opsional, RRULE)" />
+        <input name="alerts" list="alertOpts" placeholder="alert sebelum (opsional)" />
         <button class="primary" type="submit">+ reminder</button>
       </form>
       <div class="lbl">AKAN DATANG (${d.reminders.length})</div>
@@ -147,6 +139,7 @@ export function createAsistenPage(root, { toast, openGoal }) {
     form.elements.tags.value = it.tags ?? "";
     form.elements.progress.value = it.progress ?? "";
     form.elements.repeat.value = it.repeat ?? "";
+    form.elements.alerts.value = it.alerts ?? "";
     form.elements.due.value = it.due_at ? toLocalInput(it.due_at) : "";
     for (const el of form.querySelectorAll(".f-rem")) el.classList.toggle("hidden", it.kind !== "reminder");
     for (const el of form.querySelectorAll(".f-todo")) el.classList.toggle("hidden", it.kind !== "todo");
@@ -160,6 +153,7 @@ export function createAsistenPage(root, { toast, openGoal }) {
     if (f.kind.value === "reminder") {
       if (f.due.value) body.due_at = new Date(f.due.value).getTime();
       body.repeat = f.repeat.value.trim();
+      body.alerts = f.alerts.value.trim();
     }
     if (f.kind.value === "todo") body.progress = f.progress.value;
     try { await api("/api/assistant/items", body); dlg.close(); load(); } catch (e) { $("#itemErr").textContent = e.message; $("#itemErr").classList.remove("hidden"); }
@@ -188,7 +182,7 @@ export function createAsistenPage(root, { toast, openGoal }) {
     try {
       if (f.dataset.add) {
         const body = { op: "create", kind: f.dataset.add, title: v.title, body: v.body || undefined };
-        if (f.dataset.add === "reminder") { body.due_at = new Date(v.due).getTime(); body.repeat = v.repeat || undefined; }
+        if (f.dataset.add === "reminder") { body.due_at = new Date(v.due).getTime(); body.repeat = v.repeat || undefined; body.alerts = v.alerts || undefined; }
         await api("/api/assistant/items", body);
       } else if (f.dataset.amem) {
         await api("/api/memory", { target: f.dataset.amem, text: v.text, profile: A.profile });
