@@ -29,6 +29,30 @@ import {
   importGalleryItem,
   THEMING_AGENT_GUIDE,
 } from "./themes.ts";
+import {
+  createWorkspaceDir,
+  createWorkspaceFile,
+  deleteWorkspaceEntry,
+  listWorkspaceDir,
+  rawWorkspaceResponse,
+  readEditorFile,
+  renameWorkspaceEntry,
+  searchWorkspace,
+  uploadWorkspaceFile,
+  workspaceInfo,
+  writeEditorFile,
+} from "./workspace.ts";
+import {
+  gitChanges,
+  gitCommitDetail,
+  gitCommitFileContent,
+  gitCommitFileDiff,
+  gitCommits,
+  gitDiffDetail,
+  gitFileAction,
+  type DiffKind,
+  type GitActionName,
+} from "./workspace-git.ts";
 
 const DASH = join(import.meta.dir, "..", "dashboard");
 const TOKEN_COOKIE = "pralite_token";
@@ -133,7 +157,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
   const api = async (req: Request, url: URL): Promise<Response> => {
     const p = url.pathname;
     const m = req.method;
-    const body = m === "POST" || m === "PATCH" ? await req.json().catch(() => ({})) : {};
+    const body = ["POST", "PATCH", "PUT", "DELETE"].includes(m) ? await req.json().catch(() => ({})) : {};
     let r: RegExpMatchArray | null;
 
     if (p === "/api/state") return json(h.state());
@@ -206,6 +230,64 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if (p === "/api/file") return json(readWorkspaceFile(h, url.searchParams.get("path") ?? ""));
     if (p === "/api/files") return json(changedFiles(h));
     if (p === "/api/files/diff") return json({ diff: fileDiff(h, url.searchParams.get("path") ?? "") });
+
+    // ---- workspace inspector & code editor APIs
+    if (p === "/api/fs/info" && m === "GET") return json(workspaceInfo(h));
+    if (p === "/api/fs/list" && m === "GET") return json(listWorkspaceDir(h, sp.get("path") ?? "", sp.get("hidden") === "1"));
+    if (p === "/api/fs/search" && m === "GET") {
+      const mode = sp.get("mode") === "content" ? "content" : "files";
+      return json(searchWorkspace(h, sp.get("q") ?? "", mode, sp.get("hidden") === "1"));
+    }
+    if (p === "/api/fs/read" && m === "GET") return json(readEditorFile(h, sp.get("path") ?? ""));
+    if (p === "/api/fs/raw" && m === "GET") return rawWorkspaceResponse(h, sp.get("path") ?? "", sp.get("download") === "1");
+    if (p === "/api/fs/write" && m === "POST") {
+      const res = writeEditorFile(h, {
+        path: String(body.path ?? ""),
+        content: body.content,
+        expectedHash: body.expectedHash ?? null,
+        force: Boolean(body.force),
+      });
+      return "conflict" in res ? json(res, 409) : json(res);
+    }
+    if (p === "/api/fs/create" && m === "POST") return json(createWorkspaceFile(h, String(body.path ?? ""), typeof body.content === "string" ? body.content : ""), 201);
+    if (p === "/api/fs/mkdir" && m === "POST") return json(createWorkspaceDir(h, String(body.path ?? "")), 201);
+    if (p === "/api/fs/rename" && m === "POST") return json(renameWorkspaceEntry(h, String(body.from ?? ""), String(body.to ?? "")));
+    if (p === "/api/fs/delete" && m === "POST") return json(deleteWorkspaceEntry(h, String(body.path ?? "")));
+    if (p === "/api/fs/upload" && m === "POST") {
+      return json(uploadWorkspaceFile(h, { directory: body.directory, filename: body.filename, contentBase64: body.contentBase64, overwrite: Boolean(body.overwrite) }), 201);
+    }
+
+    if (p === "/api/git/changes" && m === "GET") {
+      const mode = sp.get("mode") === "branch" ? "branch" : "working";
+      return json(gitChanges(h, { mode, base: sp.get("base") || undefined }));
+    }
+    if (p === "/api/git/diff" && m === "GET") {
+      const mode = sp.get("mode") === "branch" ? "branch" : "working";
+      return json(gitDiffDetail(h, {
+        path: sp.get("path") ?? "",
+        kind: (sp.get("kind") as DiffKind) || undefined,
+        mode,
+        base: sp.get("base") || undefined,
+      }));
+    }
+    if (p === "/api/git/action" && m === "POST") {
+      return json(gitFileAction(h, {
+        action: body.action as GitActionName,
+        path: body.path,
+        expectedSize: typeof body.expectedSize === "number" ? body.expectedSize : undefined,
+        expectedMtimeMs: typeof body.expectedMtimeMs === "number" ? body.expectedMtimeMs : undefined,
+      }));
+    }
+    if (p === "/api/git/commits" && m === "GET") {
+      return json(gitCommits(h, {
+        head: sp.get("head") || undefined,
+        offset: Number(sp.get("offset") ?? 0),
+        limit: Number(sp.get("limit") ?? 30),
+      }));
+    }
+    if (p === "/api/git/commit" && m === "GET") return json(gitCommitDetail(h, sp.get("sha") ?? ""));
+    if (p === "/api/git/commit/diff" && m === "GET") return json(gitCommitFileDiff(h, sp.get("sha") ?? "", sp.get("path") ?? ""));
+    if (p === "/api/git/commit/file" && m === "GET") return json(gitCommitFileContent(h, sp.get("sha") ?? "", sp.get("path") ?? ""));
     if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(pause|resume|budget)$/)) && m === "POST") {
       const [, id, act] = r;
       if (act === "pause") h.goals.pause(id);

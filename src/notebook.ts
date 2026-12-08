@@ -2,9 +2,10 @@
  * Data untuk tampilan notebook (ADE): langkah-langkah agen per bead dan file yang berubah.
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, normalize, relative } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { Harness } from "./harness.ts";
 import type { Msg } from "./providers/types.ts";
+import { resolveWorkspacePath } from "./workspace.ts";
 
 export interface Step {
   kind: "shell" | "write" | "read" | "tool" | "text" | "user";
@@ -63,12 +64,10 @@ function git(h: Harness, args: string[]) {
   return { ok: p.exitCode === 0, out: p.stdout.toString() };
 }
 
-/** Path di dalam workspace (tolak ../ dan path absolut di luar). */
+/** Path di dalam workspace (tolak ../, path absolut di luar, dan symlink keluar root). */
 function safePath(h: Harness, p: string) {
-  const abs = isAbsolute(p) ? normalize(p) : join(h.cfg.workspace, p);
-  const rel = relative(h.cfg.workspace, abs);
-  if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error("path di luar workspace");
-  return { abs, rel: rel.replace(/\\/g, "/") };
+  const { abs, rel } = resolveWorkspacePath(h.cfg.workspace, p, { mode: "read" });
+  return { abs, rel };
 }
 
 /** File yang berubah: git status kalau workspace repo git, kalau tidak dari tool write_file agen. */
