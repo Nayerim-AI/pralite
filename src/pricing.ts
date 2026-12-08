@@ -13,9 +13,44 @@ import type { Usage } from "./providers/types.ts";
 
 export type Price = Config["pricing"][string];
 
+/** alias model (Claude Code CLI menerima "sonnet"/"opus"/"haiku") → id lengkap untuk tabel harga */
+const MODEL_ALIAS: Record<string, string> = {
+  opus: "claude-opus-5-5",
+  sonnet: "claude-sonnet-5-5",
+  haiku: "claude-haiku-5-5",
+  fable: "claude-fable-5-2",
+};
+
+/** id model kanonik: alias dibuka, sufiks "[1m]" dibuang */
+export function canonicalModel(model: string): string {
+  const m = model.trim().replace(/\[1m\]$/i, "");
+  return MODEL_ALIAS[m.toLowerCase()] ?? m;
+}
+
 export function priceFor(cfg: Config, provider: string | null | undefined, model: string | null | undefined): Price | undefined {
   if (!model) return undefined;
-  return cfg.pricing[`${provider}/${model}`] ?? cfg.pricing[model];
+  const c = canonicalModel(model);
+  return cfg.pricing[`${provider}/${model}`] ?? cfg.pricing[model] ?? cfg.pricing[`${provider}/${c}`] ?? cfg.pricing[c];
+}
+
+/**
+ * Provider langganan (bukan tagihan per token): biaya yang dicatat = "setara harga API",
+ * berguna untuk membandingkan & mengukur hemat, bukan uang yang benar-benar keluar.
+ */
+export const SUBSCRIPTION_PROVIDERS = new Set(["claude-code", "chatgpt"]);
+export const isSubscription = (provider: string | null | undefined) => !!provider && SUBSCRIPTION_PROVIDERS.has(provider);
+
+/**
+ * Hemat dari prompt caching (USD): selisih biaya kalau semua token cache dibayar sebagai input biasa.
+ * cacheRead menghemat (input − hargaCacheRead), cacheWrite menambah (hargaCacheWrite − input). Bisa negatif
+ * kalau cache banyak ditulis tapi jarang dibaca.
+ */
+export function cacheSavingsUsd(price: Price | undefined, u: Partial<Usage>): number {
+  if (!price) return 0;
+  const n = normUsage(u);
+  const cr = price.cacheRead ?? price.in * 0.1;
+  const cw = price.cacheWrite ?? price.in * 1.25;
+  return (n.cacheRead * (price.in - cr) - n.cacheWrite * (cw - price.in)) / 1e6;
 }
 
 export function normUsage(u: Partial<Usage> | undefined): Required<Usage> {

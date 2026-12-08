@@ -12,7 +12,8 @@
  */
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { maybeCompact, runAgent } from "../agent/loop.ts";
+import { account, maybeCompact, runAgent } from "../agent/loop.ts";
+import { setChannelState } from "../channels.ts";
 import { loadConfig, type Config, type ProviderName } from "../config.ts";
 import { hasFts, kvGet, kvSet, now, openDb, shortId, type DB } from "../db.ts";
 import { Harness } from "../harness.ts";
@@ -115,6 +116,7 @@ export class Assistant {
 
   stop() {
     clearInterval(this.timer);
+    try { setChannelState(this.h.db, "assistant", { status: "stopped", pid: process.pid }); } catch {}
     for (const w of this.workers.values()) w.stop();
     this.h.stop();
   }
@@ -129,9 +131,9 @@ export class Assistant {
   // ---------- chat ----------
 
   /** pesan user → balasan asisten (antre per chat supaya urutan terjaga) */
-  chat(chatId: string, text: string): Promise<string> {
+  chat(chatId: string, text: string, channel?: string): Promise<string> {
     const prev = this.queues.get(chatId) ?? Promise.resolve();
-    const p = prev.catch(() => {}).then(() => this.chatNow(chatId, text));
+    const p = prev.catch(() => {}).then(() => this.chatNow(chatId, text, channel ?? (chatId === "cli" ? "cli" : "telegram")));
     this.queues.set(chatId, p);
     return p.finally(() => {
       if (this.queues.get(chatId) === p) this.queues.delete(chatId);
@@ -149,7 +151,7 @@ export class Assistant {
     return null;
   }
 
-  private async chatNow(chatId: string, text: string): Promise<string> {
+  private async chatNow(chatId: string, text: string, channel: string): Promise<string> {
     let s = this.openSession(chatId);
     if (s && this.expired(s)) {
       await this.closeSession(s.id, this.expired(s)!);
@@ -165,8 +167,8 @@ export class Assistant {
       const system = this.system(chatId, profile);
       r = await runAgent(this.h, { kind: "chat", toolset: "followup", profile: profile.name, system, systemStableChars: system.length, prompt, tools, extra, maxSteps: 12 });
       this.h.db
-        .query("INSERT INTO chat_sessions (id,chat_id,run_id,started_at,last_at,system) VALUES (?,?,?,?,?,?)")
-        .run(shortId("ses"), chatId, r.runId, at, at, system);
+        .query("INSERT INTO chat_sessions (id,chat_id,run_id,started_at,last_at,system,channel) VALUES (?,?,?,?,?,?,?)")
+        .run(shortId("ses"), chatId, r.runId, at, at, system, channel);
       s = this.openSession(chatId);
     } else {
       r = await runAgent(this.h, {
@@ -206,6 +208,7 @@ export class Assistant {
     if (!msgs) return;
     try {
       const profile = this.profile();
+      const t0 = Date.now();
       const res = await this.h.provider.chat(
         {
           system: "Ringkas percakapan asisten pribadi ini dalam 3–6 poin singkat bahasa Indonesia: permintaan user, keputusan, hal yang masih terbuka. Jangan mengulang isi reminder/todo yang sudah tersimpan.",
@@ -216,6 +219,7 @@ export class Assistant {
         parsePick(profile.models?.summarize) ?? parsePick(profile.models?.main) ?? this.h.provider.preferred,
         { purpose: "summarize", explicit: !!profile.models?.summarize },
       );
+      account(this.h, s.run_id, undefined, res, { purpose: "session_summary", latencyMs: Date.now() - t0 });
       this.h.db.query("UPDATE chat_sessions SET summary=? WHERE id=?").run(res.text.trim(), id);
       this.log(id, "summary", res.text.trim(), Date.now());
       this.h.bus.emit("assistant.session_closed", {}, { id, reason });
@@ -416,6 +420,7 @@ export class Assistant {
     if (this.busy) return;
     this.busy = true;
     try {
+      setChannelState(this.h.db, "assistant", { status: "online", pid: process.pid, profile: this.cfg.assistant.profile }, 30_000);
       await this.sendDueReminders(at);
       await this.recap(at);
       await this.pollDelegations();

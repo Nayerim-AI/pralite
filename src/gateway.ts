@@ -11,12 +11,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 import type { BeadStatus } from "./beads.ts";
+import { channelsReport, sessionTranscript } from "./channels.ts";
 import { parseWhen } from "./followups.ts";
 import type { Harness } from "./harness.ts";
 import { renderLoginPage } from "./login-page.ts";
 import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
 import { checkPin, hashPin, LoginRateLimiter, resolvePin, sameText, signSessionCookie, verifySessionCookie } from "./pin.ts";
 import { AuthStore } from "./providers/auth-store.ts";
+import { runCalls, runMessages, usageReport, usageRuns } from "./usage.ts";
 import { parsePick } from "./providers/index.ts";
 import {
   checkGalleryFiles,
@@ -152,6 +154,15 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       return json({ model: body.model ?? null });
     }
     if (p === "/api/usage") return json(h.usageSince(Date.now() - Number(url.searchParams.get("days") ?? 1) * 864e5));
+    if (p === "/api/usage/report") return json(usageReport(h, { days: Number(url.searchParams.get("days") ?? 7), source: url.searchParams.get("source") }));
+    if (p === "/api/usage/runs")
+      return json(usageRuns(h, { days: Number(url.searchParams.get("days") ?? 7), source: url.searchParams.get("source"), model: url.searchParams.get("model"), limit: Number(url.searchParams.get("limit") ?? 100) }));
+    if ((r = p.match(/^\/api\/usage\/runs\/([^/]+)\/([\w-]+)$/))) {
+      const src = decodeURIComponent(r[1]);
+      return json({ calls: runCalls(h, src, r[2]), messages: runMessages(h, src, r[2]) });
+    }
+    if (p === "/api/channels") return json(channelsReport(h, { host: hostname, port: server.port }));
+    if ((r = p.match(/^\/api\/channels\/sessions\/([\w-]+)$/))) return json(sessionTranscript(h, r[1]));
     if (p === "/api/profiles") return json(h.state().profiles);
     if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(model|instruct|steps|profile)$/)) && m === "POST") {
       const [, id, act] = r;

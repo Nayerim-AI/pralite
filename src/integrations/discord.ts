@@ -13,6 +13,7 @@
  * "Message Content Intent", undang bot ke server (scope bot, izin Send Messages + Read Message History).
  */
 import type { HarnessEvent } from "../events.ts";
+import { setChannelState } from "../channels.ts";
 import type { Harness } from "../harness.ts";
 import { VERSION } from "../version.ts";
 
@@ -58,6 +59,7 @@ export class Discord {
   stop() {
     this.stopped = true;
     this.off?.();
+    setChannelState(this.h.db, "discord", { status: "stopped" });
     clearInterval(this.hb);
     this.ws?.close(1000);
   }
@@ -80,20 +82,27 @@ export class Discord {
       else if (p.op === 0 && p.t === "READY") {
         this.botId = p.d.user.id;
         this.h.bus.emit("discord.ready", {}, { user: p.d.user.username });
+        setChannelState(this.h.db, "discord", { status: "online", bot: p.d.user.username, detail: this.h.cfg.discord.channelId ? `channel ${this.h.cfg.discord.channelId}` : "hanya DM" });
       } else if (p.op === 0 && p.t === "MESSAGE_CREATE") void this.onMessage(p.d);
     };
     ws.onclose = (ev) => {
       clearInterval(this.hb);
       if (this.stopped) return;
       const fatal = FATAL_CLOSE[ev.code];
-      if (fatal) return void this.h.bus.emit("discord.error", {}, { error: fatal, code: ev.code });
+      if (fatal) {
+        setChannelState(this.h.db, "discord", { status: "error", detail: fatal });
+        return void this.h.bus.emit("discord.error", {}, { error: fatal, code: ev.code });
+      }
       setTimeout(() => this.connect(), 5_000);
     };
     ws.onerror = () => {};
   }
 
   private beat() {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ op: 1, d: this.seq }));
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ op: 1, d: this.seq }));
+      if (this.botId) setChannelState(this.h.db, "discord", { status: "online" }, 30_000);
+    }
   }
 
   // ---------- REST ----------

@@ -43,6 +43,10 @@ export interface ChatResponse {
   toolCalls: ToolCall[];
   usage: Usage;
   raw?: RawContent;
+  /** model sebenarnya yang menjawab (mis. alias "sonnet" → "claude-sonnet-5-5"); default: model yang diminta */
+  model?: string;
+  /** biaya yang dilaporkan provider sendiri (USD, harga API); dipakai kalau tabel harga tidak punya modelnya */
+  costUsd?: number;
 }
 
 /** Usage ternormalisasi: `input` = token input yang TIDAK ter-cache. */

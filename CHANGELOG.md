@@ -6,6 +6,21 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Tracking pemakaian per panggilan** (`llm_calls`): waktu, tujuan (utama/kompaksi/ringkasan sesi), model asli, token,
+  biaya, latensi; laporan lintas workspace + asisten lewat `pralite usage --days/--source/--runs`, `/usage [hari]` di
+  Telegram, dan dialog **pemakaian** di dashboard (grafik harian per model, hemat dari cache, riwayat run + transkrip). (#16)
+- **Dialog koneksi** di dashboard: status Telegram/Discord/terminal, heartbeat asisten, sesi chat + transkrip, delegasi. (#16)
+
+### Diperbaiki
+- Biaya Claude Code tidak lagi $0: alias `sonnet`/`opus`/`haiku` dipetakan ke tabel harga, model asli dibaca dari CLI;
+  biaya langganan dicatat sebagai setara harga API, dipisah dari biaya ditagih. (#16)
+- Cache Claude Code kena antar-request (system stabil + daftar tool lewat `--system-prompt-file`). (#16)
+- Ringkasan sesi asisten ikut tercatat di pemakaian. (#16)
+
+### Perlu diperhatikan saat upgrade
+- Migrasi otomatis saat start: tabel `llm_calls` (diisi sekali dari `runs` lama) dan kolom `chat_sessions.channel`. (#16)
+
 ## [0.2.0] — 2026-12-08
 
 Rilis besar pertama setelah MVP: provider Claude, Discord & Telegram, dashboard ADE "Notebook" dengan tab Hasil,

@@ -1,0 +1,340 @@
+// Pralite — dialog "pemakaian" (token, biaya, riwayat per model) & "koneksi" (channel + sesi chat).
+// Data: /api/usage/report, /api/usage/runs, /api/usage/runs/:source/:id, /api/channels, /api/channels/sessions/:id
+
+const fmt = new Intl.NumberFormat("id-ID");
+const short = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1).replace(".", ",") + " jt" : n >= 1e3 ? Math.round(n / 1e3) + "rb" : String(Math.round(n)));
+const usd = (n) => (!n ? "$0" : n >= 1 ? `$${n.toFixed(2)}` : n >= 0.01 ? `$${n.toFixed(3)}` : `$${n.toFixed(4)}`);
+const tot = (x) => x.tin + x.tout + x.tcr + x.tcw;
+const pct = (x) => `${Math.round(x * 100)}%`;
+const ago = (ms) => {
+  if (!ms) return "—";
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 60) return `${s} dtk lalu`;
+  if (s < 3600) return `${Math.round(s / 60)} mnt lalu`;
+  if (s < 86400) return `${Math.round(s / 3600)} jam lalu`;
+  return `${Math.round(s / 86400)} hari lalu`;
+};
+const dt = (v) => {
+  const d = typeof v === "number" ? new Date(v) : new Date(v);
+  return d.toLocaleString("id-ID", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+};
+const dayLabel = (d) => new Date(`${d}T12:00:00`).toLocaleDateString("id-ID", { day: "numeric", month: "short" });
+
+// warna mengikuti model (bukan peringkat): slot dibagikan sekali lalu diingat
+const SLOTS = 7;
+let slotMap = {};
+try { slotMap = JSON.parse(localStorage.getItem("pralite.usage.slots") || "{}"); } catch {}
+function slotOf(key) {
+  if (slotMap[key] != null) return slotMap[key];
+  const used = new Set(Object.values(slotMap));
+  let s = 0;
+  while (used.has(s) && s < SLOTS) s++;
+  slotMap[key] = s < SLOTS ? s : SLOTS; // SLOTS = "lainnya"
+  try { localStorage.setItem("pralite.usage.slots", JSON.stringify(slotMap)); } catch {}
+  return slotMap[key];
+}
+const colorOf = (key) => `var(--series-${slotOf(key) + 1})`;
+
+const CH_ICON = { dashboard: "▣", telegram: "✈", discord: "◆", cli: "›_" };
+const ST_LABEL = { online: "online", offline: "offline", error: "error", not_configured: "belum diatur", idle: "siap" };
+const ST_CLASS = { online: "ok", offline: "warn", error: "err", not_configured: "", idle: "" };
+const KIND_LABEL = { chat: "chat asisten", work: "kerja (bead)", plan: "rencana", review: "review", followup: "follow-up", heartbeat: "heartbeat", "-": "lainnya" };
+const PURPOSE_LABEL = { main: "", compact: "kompaksi", session_summary: "ringkasan sesi", legacy: "data lama" };
+
+export function createUsageController({ get, esc, toast }) {
+  const U = { days: Number(localStorage.getItem("pralite.usage.days") || 7), source: "all", metric: "tokens", tab: "ringkasan", model: "" };
+  let report = null;
+  let runs = [];
+  const dlg = document.getElementById("usageDlg");
+  const cdlg = document.getElementById("connDlg");
+  const tdlg = document.getElementById("detailDlg");
+
+  // ---------------------------------------------------------------- pemakaian
+  async function openUsage() {
+    if (!dlg.open) dlg.showModal();
+    await loadUsage();
+  }
+
+  async function loadUsage() {
+    const body = dlg.querySelector(".u-body");
+    body.setAttribute("aria-busy", "true");
+    try {
+      const q = `days=${U.days}&source=${encodeURIComponent(U.source)}`;
+      [report, runs] = await Promise.all([get(`/api/usage/report?${q}`), get(`/api/usage/runs?${q}&limit=200`)]);
+      if (report.error) throw new Error(report.error);
+      renderUsage();
+    } catch (e) {
+      body.innerHTML = `<p class="err-msg">gagal memuat: ${esc(e.message)}</p>`;
+      toast?.(e);
+    } finally {
+      body.removeAttribute("aria-busy");
+    }
+  }
+
+  function filters() {
+    const srcOpts = [`<option value="all">semua sumber</option>`, ...(report?.sources ?? []).map((s) => `<option value="${esc(s.id)}" ${s.id === U.source ? "selected" : ""}>${esc(s.label)}${s.error ? " ⚠" : ""}</option>`)];
+    return `<div class="u-filters">
+      <div class="seg" role="group" aria-label="rentang waktu">${[1, 7, 30, 90].map((d) => `<button data-u-days="${d}" aria-pressed="${U.days === d}">${d === 1 ? "24 jam" : `${d} hari`}</button>`).join("")}</div>
+      <label class="sr" for="uSource">sumber</label><select id="uSource">${srcOpts.join("")}</select>
+      <div class="seg" role="tablist" aria-label="tampilan">${["ringkasan", "riwayat"].map((t) => `<button role="tab" data-u-tab="${t}" aria-selected="${U.tab === t}">${t}</button>`).join("")}</div>
+      <button class="icon" data-u-reload title="muat ulang" aria-label="muat ulang">↻</button>
+    </div>`;
+  }
+
+  function renderUsage() {
+    const body = dlg.querySelector(".u-body");
+    body.innerHTML = filters() + (U.tab === "ringkasan" ? summaryHtml() : historyHtml());
+    dlg.querySelector("#uSource").onchange = (ev) => { U.source = ev.target.value; loadUsage(); };
+    const um = dlg.querySelector("#uModel");
+    if (um) um.onchange = (ev) => { U.model = ev.target.value; renderUsage(); };
+  }
+
+  function summaryHtml() {
+    const r = report;
+    const t = r.totals;
+    if (!t.calls) return `<p class="muted u-empty">Belum ada panggilan model dalam ${r.days === 1 ? "24 jam" : `${r.days} hari`} terakhir.</p>`;
+    const tiles = [
+      ["total token", short(tot(t)), `${fmt.format(t.calls)} panggilan · ${fmt.format(t.runs)} run`],
+      ["cache hit", pct(t.hitRate), `baca ${short(t.tcr)} · tulis ${short(t.tcw)}`],
+      ["hemat dari cache", usd(t.savings), "dibanding tanpa prompt caching"],
+      ["biaya ditagih", usd(t.costBilled), "provider bayar per token"],
+      ["langganan (setara API)", usd(t.costSubscription), "Claude Code / ChatGPT, tidak ditagih per token"],
+      ["latensi rata-rata", t.avgLatencyMs ? `${(t.avgLatencyMs / 1000).toFixed(1)} dtk` : "—", "per panggilan"],
+    ];
+    return `<div class="u-tiles">${tiles.map(([l, v, s]) => `<div class="u-tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("")}</div>
+      ${chartHtml()}
+      <div class="lbl">PER MODEL</div>
+      ${modelTable()}
+      <div class="u-cols">
+        <div><div class="lbl">PER JENIS PEKERJAAN</div>${kindTable()}</div>
+        <div><div class="lbl">PER SUMBER</div>${sourceTable()}</div>
+      </div>
+      <p class="muted small">Biaya provider langganan dihitung dengan harga API (tabel <code>pricing</code> di config) supaya bisa dibandingkan; uang yang benar-benar keluar hanya "biaya ditagih". Hari dihitung di zona waktu ${esc(r.tz ?? "server")}.</p>`;
+  }
+
+  function chartHtml() {
+    const r = report;
+    const days = r.dayList;
+    const keys = [...new Set(r.byModel.map((m) => `${m.provider}/${m.model}`))];
+    const val = (d) => (U.metric === "cost" ? d.cost : d.tokens);
+    const per = new Map(days.map((d) => [d, []]));
+    for (const d of r.daily) per.get(d.day)?.push(d);
+    const totals = days.map((d) => (per.get(d) ?? []).reduce((s, x) => s + val(x), 0));
+    const max = Math.max(...totals, 0);
+    const W = 760, H = 200, PL = 52, PB = 22, PT = 8;
+    const iw = W - PL - 8, ih = H - PB - PT;
+    const bw = Math.max(2, Math.min(36, iw / days.length - 4));
+    const step = iw / days.length;
+    const nice = (v) => { if (v <= 0) return 1; const p = 10 ** Math.floor(Math.log10(v)); return Math.ceil(v / p) * p; };
+    const top = nice(max);
+    const y = (v) => PT + ih - (v / top) * ih;
+    const fmtV = (v) => (U.metric === "cost" ? usd(v) : short(v));
+    const grid = [0, 0.5, 1].map((f) => `<line x1="${PL}" x2="${W - 8}" y1="${y(top * f)}" y2="${y(top * f)}" class="u-grid"/><text x="${PL - 6}" y="${y(top * f) + 4}" class="u-ax" text-anchor="end">${fmtV(top * f)}</text>`).join("");
+    const every = Math.ceil(days.length / 10);
+    let bars = "";
+    days.forEach((d, i) => {
+      const x = PL + i * step + (step - bw) / 2;
+      let acc = 0;
+      const segs = (per.get(d) ?? []).slice().sort((a, b) => slotOf(a.key) - slotOf(b.key));
+      segs.forEach((s, j) => {
+        const v = val(s);
+        if (v <= 0) return;
+        const y0 = y(acc), y1 = y(acc + v);
+        const h = Math.max(1, y0 - y1 - (j ? 2 : 0));
+        const isTop = j === segs.length - 1;
+        bars += `<rect x="${x}" y="${y1}" width="${bw}" height="${h}" rx="${isTop ? Math.min(4, bw / 2) : 0}" fill="${colorOf(s.key)}"/>`;
+        acc += v;
+      });
+      const tip = [`${dayLabel(d)} — ${fmtV(totals[i])}`, ...segs.map((s) => `${s.key}: ${fmtV(val(s))} · ${s.calls}×`)].join("\n");
+      bars += `<rect x="${PL + i * step}" y="${PT}" width="${step}" height="${ih}" class="u-hit" data-tip="${esc(tip)}"></rect>`;
+      if (i % every === 0 || i === days.length - 1) bars += `<text x="${x + bw / 2}" y="${H - 6}" class="u-ax" text-anchor="middle">${dayLabel(d)}</text>`;
+    });
+    const legend = keys.map((k) => `<span class="u-leg"><i style="background:${colorOf(k)}"></i>${esc(k)}</span>`).join("");
+    return `<div class="u-chart">
+      <div class="u-chart-h"><strong>${U.metric === "cost" ? "Biaya" : "Token"} per hari, per model</strong>
+        <div class="seg" role="group" aria-label="ukuran"><button data-u-metric="tokens" aria-pressed="${U.metric === "tokens"}">token</button><button data-u-metric="cost" aria-pressed="${U.metric === "cost"}">biaya</button></div></div>
+      ${keys.length > 1 ? `<div class="u-legend">${legend}</div>` : ""}
+      <div class="u-scroll"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${U.metric === "cost" ? "biaya" : "token"} per hari per model" class="u-svg">${grid}${bars}</svg></div>
+      <div class="u-tip" hidden></div>
+    </div>`;
+  }
+
+  function modelTable() {
+    return `<div class="u-scroll"><table class="u-table"><thead><tr><th>model</th><th class="r">panggilan</th><th class="r">input</th><th class="r">cache baca</th><th class="r">cache tulis</th><th class="r">output</th><th class="r">hit</th><th class="r">hemat</th><th class="r">biaya</th><th>terakhir</th><th></th></tr></thead><tbody>${report.byModel
+      .map((m) => {
+        const key = `${m.provider}/${m.model}`;
+        return `<tr><td><i class="u-sw" style="background:${colorOf(key)}"></i>${esc(key)}${m.subscription ? ` <span class="tag">langganan</span>` : ""}${m.priced ? "" : ` <span class="tag warn" title="tambahkan harga di config pricing">tanpa harga</span>`}</td><td class="r">${fmt.format(m.calls)}</td><td class="r">${short(m.tin)}</td><td class="r">${short(m.tcr)}</td><td class="r">${short(m.tcw)}</td><td class="r">${short(m.tout)}</td><td class="r">${pct(m.hitRate)}</td><td class="r">${usd(m.savings)}</td><td class="r">${usd(m.cost)}</td><td class="muted">${dt(m.lastAt)}</td><td><button class="link" data-u-model="${esc(key)}" title="lihat riwayat model ini">riwayat →</button></td></tr>`;
+      })
+      .join("")}</tbody></table></div>`;
+  }
+
+  function kindTable() {
+    return `<table class="u-table"><thead><tr><th>jenis</th><th class="r">panggilan</th><th class="r">token</th><th class="r">biaya</th></tr></thead><tbody>${report.byKind
+      .map((k) => `<tr><td>${esc(KIND_LABEL[k.kind] ?? k.kind)}${PURPOSE_LABEL[k.purpose] ? ` <span class="muted">· ${PURPOSE_LABEL[k.purpose]}</span>` : ""}</td><td class="r">${fmt.format(k.calls)}</td><td class="r">${short(k.tokens)}</td><td class="r">${usd(k.cost)}</td></tr>`)
+      .join("")}</tbody></table>`;
+  }
+
+  function sourceTable() {
+    return `<table class="u-table"><thead><tr><th>sumber</th><th class="r">panggilan</th><th class="r">token</th><th class="r">biaya</th></tr></thead><tbody>${report.sources
+      .map((s) => `<tr title="${esc(s.error ?? "")}"><td>${esc(s.label)}${s.error ? ` <span class="tag warn">⚠ tidak terbaca</span>` : ""}</td><td class="r">${fmt.format(s.calls)}</td><td class="r">${short(s.tokens)}</td><td class="r">${usd(s.cost)}</td></tr>`)
+      .join("")}</tbody></table>`;
+  }
+
+  function historyHtml() {
+    const list = U.model ? runs.filter((x) => `${x.provider}/${x.model}` === U.model) : runs;
+    const models = [...new Set(runs.map((x) => `${x.provider}/${x.model}`))];
+    const head = `<div class="u-filters"><label class="sr" for="uModel">model</label>
+      <select id="uModel"><option value="">semua model</option>${models.map((m) => `<option ${m === U.model ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
+      <span class="muted small">${list.length} run · klik baris untuk detail panggilan & transkrip</span></div>`;
+    if (!list.length) return head + `<p class="muted u-empty">Tidak ada run di rentang ini.</p>`;
+    return head + `<div class="u-scroll"><table class="u-table u-runs"><thead><tr><th>terakhir</th><th>sumber</th><th>jenis</th><th>keterangan</th><th>model</th><th class="r">panggilan</th><th class="r">token</th><th class="r">hit</th><th class="r">biaya</th></tr></thead><tbody>${list
+      .map((x) => {
+        const inp = x.tin + x.tcr + x.tcw;
+        const what = x.goal_title ? esc(x.goal_title) + (x.bead_id ? ` <span class="muted">${esc(x.bead_id)}</span>` : "") : x.channel ? `sesi ${esc(x.channel)}` : "—";
+        return `<tr data-u-run="${esc(x.source)}|${esc(x.id)}" tabindex="0"><td class="muted">${dt(x.last_at)}</td><td>${esc(x.source.replace(/^ws:/, ""))}</td><td>${esc(KIND_LABEL[x.kind] ?? x.kind)}</td><td class="u-what">${what}</td><td><i class="u-sw" style="background:${colorOf(`${x.provider}/${x.model}`)}"></i>${esc(x.model ?? "—")}</td><td class="r">${x.calls}</td><td class="r">${short(tot(x))}</td><td class="r">${inp ? pct(x.tcr / inp) : "—"}</td><td class="r">${usd(x.cost)}${x.subscription ? "*" : ""}</td></tr>`;
+      })
+      .join("")}</tbody></table></div><p class="muted small">* langganan: setara harga API</p>`;
+  }
+
+  async function openRunDetail(source, id) {
+    const r = await get(`/api/usage/runs/${encodeURIComponent(source)}/${encodeURIComponent(id)}`);
+    showDetail(`run ${id} · ${source.replace(/^ws:/, "")}`, r.calls, r.messages);
+  }
+
+  function callsTable(calls) {
+    if (!calls?.length) return "";
+    return `<div class="lbl">PANGGILAN MODEL</div><div class="u-scroll"><table class="u-table"><thead><tr><th>waktu</th><th>tujuan</th><th>model</th><th class="r">input</th><th class="r">cache baca</th><th class="r">cache tulis</th><th class="r">output</th><th class="r">dtk</th><th class="r">biaya</th></tr></thead><tbody>${calls
+      .map((c) => `<tr><td class="muted">${dt(c.ts)}</td><td>${esc(PURPOSE_LABEL[c.purpose] || "utama")}</td><td>${esc(`${c.provider}/${c.model}`)}</td><td class="r">${short(c.tin)}</td><td class="r">${short(c.tcr)}</td><td class="r">${short(c.tcw)}</td><td class="r">${short(c.tout)}</td><td class="r">${c.latency_ms ? (c.latency_ms / 1000).toFixed(1) : "—"}</td><td class="r">${usd(c.cost)}</td></tr>`)
+      .join("")}</tbody></table></div>`;
+  }
+
+  function msgsHtml(msgs) {
+    return msgs
+      .map((m) => {
+        const b = m.body;
+        const txt = b.role === "assistant" ? `${b.content ?? ""}${b.toolCalls?.length ? `\n→ ${b.toolCalls.map((c) => `${c.name}(${c.args})`).join("\n→ ")}` : ""}` : b.content;
+        return `<div class="msg ${b.role} ${m.compacted ? "compacted" : ""}"><span class="who">${b.role}${b.name ? " · " + esc(b.name) : ""}${m.summary_of ? ` · ringkasan #${m.summary_of}` : ""} <span class="muted">${dt(m.created_at)}</span></span>\n${esc(String(txt ?? "").slice(0, 6000))}</div>`;
+      })
+      .join("");
+  }
+
+  function showDetail(title, calls, msgs, extra = "") {
+    tdlg.querySelector(".d-title").textContent = title;
+    tdlg.querySelector(".transcript").innerHTML = extra + callsTable(calls) + `<div class="lbl">TRANSKRIP</div>` + (msgs.length ? msgsHtml(msgs) : `<p class="muted">kosong</p>`);
+    if (!tdlg.open) tdlg.showModal();
+  }
+
+  // ---------------------------------------------------------------- koneksi
+  async function openConn() {
+    if (!cdlg.open) cdlg.showModal();
+    await loadConn();
+  }
+
+  async function loadConn() {
+    const body = cdlg.querySelector(".c-body");
+    try {
+      const r = await get("/api/channels");
+      if (r.error) throw new Error(r.error);
+      body.innerHTML = connHtml(r);
+    } catch (e) {
+      body.innerHTML = `<p class="err-msg">gagal memuat: ${esc(e.message)}</p>`;
+    }
+  }
+
+  function connHtml(r) {
+    const cards = r.channels
+      .map((c) => `<div class="c-card ${ST_CLASS[c.status] ?? ""}">
+        <div class="c-top"><span class="c-ic" aria-hidden="true">${CH_ICON[c.id] ?? "•"}</span><strong>${esc(c.label)}</strong><span class="c-st"><span class="dot"></span>${ST_LABEL[c.status] ?? c.status}</span></div>
+        <div class="small">${c.bot ? `${esc(c.bot)} · ` : ""}${esc(c.process)}${c.sessions != null ? ` · ${c.sessions} sesi` : ""}</div>
+        ${c.detail ? `<div class="small muted">${esc(c.detail)}</div>` : ""}
+        <div class="small muted">aktif terakhir: ${ago(c.lastSeen)}</div>
+        ${c.hint ? `<div class="small c-hint">${esc(c.hint)}</div>` : ""}
+      </div>`)
+      .join("");
+    const a = r.assistant;
+    const asst = !a.found
+      ? `<p class="muted small">DB asisten belum ada — jalankan <code>pralite assistant</code> sekali.</p>`
+      : `<p class="small">proses asisten: <strong class="${a.alive ? "ok-t" : "warn-t"}">${a.alive ? "jalan" : "tidak terdeteksi"}</strong>${a.pid ? ` · pid ${a.pid}` : ""} · heartbeat ${ago(a.lastSeen)} · ${r.items.reminders} reminder aktif · ${r.items.todos} todo · ${r.items.notes} catatan</p>`;
+    const sessions = r.sessions.length
+      ? `<div class="u-scroll"><table class="u-table u-runs"><thead><tr><th>channel</th><th>mulai</th><th>terakhir</th><th>status</th><th class="r">pesan</th><th class="r">token</th><th class="r">biaya</th><th>model</th><th>ringkasan</th></tr></thead><tbody>${r.sessions
+          .map((s) => `<tr data-c-ses="${esc(s.id)}" tabindex="0"><td>${CH_ICON[s.channel] ?? "•"} ${esc(s.channel)}</td><td class="muted">${dt(s.started_at)}</td><td class="muted">${ago(s.last_at)}</td><td>${s.open ? `<span class="tag ok">terbuka</span>` : `<span class="muted">ditutup · ${esc(s.close_reason ?? "")}</span>`}</td><td class="r">${s.messages}</td><td class="r">${short(s.tokens)}</td><td class="r">${usd(s.cost)}${s.subscription ? "*" : ""}</td><td class="muted">${esc(s.model ?? "—")}</td><td class="u-what muted">${esc((s.summary ?? "").replace(/\s+/g, " ").slice(0, 90))}</td></tr>`)
+          .join("")}</tbody></table></div>`
+      : `<p class="muted small">Belum ada sesi chat.</p>`;
+    const dels = r.delegations.length
+      ? `<table class="u-table"><thead><tr><th>dibuat</th><th>proyek</th><th>tugas</th><th>profile</th><th>status</th></tr></thead><tbody>${r.delegations
+          .map((d) => `<tr><td class="muted">${dt(d.created_at)}</td><td>${esc(d.workspace)}</td><td class="u-what">${esc(d.title)}</td><td>${esc(d.profile)}</td><td>${esc(d.last_status ?? d.status)}</td></tr>`)
+          .join("")}</tbody></table>`
+      : `<p class="muted small">Belum ada delegasi dari asisten.</p>`;
+    return `<div class="c-cards">${cards}</div>${asst}
+      <div class="lbl">SESI CHAT (TELEGRAM & TERMINAL)</div>${sessions}
+      <div class="lbl">DELEGASI KE PROYEK</div>${dels}
+      <p class="muted small">* langganan: setara harga API. Status diperbarui tiap ±30 detik oleh proses masing-masing.</p>`;
+  }
+
+  async function openSession(id) {
+    const r = await get(`/api/channels/sessions/${encodeURIComponent(id)}`);
+    const s = r.session;
+    const extra = `<p class="small">${esc(s.channel)} · chat ${esc(s.chat_id)} · mulai ${dt(s.started_at)} · ${s.closed_at ? `ditutup ${dt(s.closed_at)} (${esc(s.close_reason ?? "")})` : "masih terbuka"}</p>${s.summary ? `<div class="lbl">RINGKASAN SESI</div><p class="small" style="white-space:pre-wrap">${esc(s.summary)}</p>` : ""}`;
+    showDetail(`sesi ${s.channel} ${id}`, r.calls, r.messages, extra);
+  }
+
+  // ---------------------------------------------------------------- event
+  dlg.addEventListener("click", async (ev) => {
+    const t = ev.target.closest("button, tr[data-u-run]");
+    if (!t) return;
+    const d = t.dataset;
+    try {
+      if (d.uDays) { U.days = Number(d.uDays); localStorage.setItem("pralite.usage.days", d.uDays); return loadUsage(); }
+      if (d.uTab) { U.tab = d.uTab; return renderUsage(); }
+      if (d.uMetric) { U.metric = d.uMetric; return renderUsage(); }
+      if (d.uReload !== undefined) return loadUsage();
+      if (d.uModel) { U.model = d.uModel; U.tab = "riwayat"; return renderUsage(); }
+      if (d.uRun) { const [src, id] = d.uRun.split("|"); return openRunDetail(src, id); }
+      if (t.classList.contains("u-close")) return dlg.close();
+    } catch (e) { toast?.(e); }
+  });
+  dlg.addEventListener("keydown", (ev) => {
+    const tr = ev.target.closest?.("tr[data-u-run]");
+    if (tr && ev.key === "Enter") { const [src, id] = tr.dataset.uRun.split("|"); openRunDetail(src, id).catch((e) => toast?.(e)); }
+  });
+  // tooltip grafik
+  dlg.addEventListener("pointermove", (ev) => {
+    const tip = dlg.querySelector(".u-tip");
+    if (!tip) return;
+    const hit = ev.target.closest?.(".u-hit");
+    if (!hit) { tip.hidden = true; return; }
+    const box = dlg.querySelector(".u-chart").getBoundingClientRect();
+    tip.textContent = hit.dataset.tip;
+    tip.hidden = false;
+    const x = Math.min(ev.clientX - box.left + 12, box.width - tip.offsetWidth - 4);
+    tip.style.left = `${Math.max(4, x)}px`;
+    tip.style.top = `${ev.clientY - box.top + 12}px`;
+  });
+  dlg.addEventListener("pointerleave", () => { const tip = dlg.querySelector(".u-tip"); if (tip) tip.hidden = true; });
+
+  cdlg.addEventListener("click", async (ev) => {
+    const t = ev.target.closest("button, tr[data-c-ses]");
+    if (!t) return;
+    try {
+      if (t.dataset.cSes) return openSession(t.dataset.cSes);
+      if (t.dataset.cReload !== undefined) return loadConn();
+      if (t.classList.contains("c-close")) return cdlg.close();
+    } catch (e) { toast?.(e); }
+  });
+  cdlg.addEventListener("keydown", (ev) => {
+    const tr = ev.target.closest?.("tr[data-c-ses]");
+    if (tr && ev.key === "Enter") openSession(tr.dataset.cSes).catch((e) => toast?.(e));
+  });
+  tdlg.querySelector(".d-close").onclick = () => tdlg.close();
+
+  // segarkan saat terbuka
+  setInterval(() => { if (cdlg.open) loadConn(); }, 15_000);
+
+  return {
+    openUsage,
+    openConn,
+    onEvent(e) {
+      if (dlg.open && (e.type === "llm.response" || e.type === "run.done")) { clearTimeout(this._t); this._t = setTimeout(loadUsage, 1500); }
+    },
+  };
+}
