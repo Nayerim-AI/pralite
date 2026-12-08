@@ -8,7 +8,7 @@ import { loadConfig } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { Harness } from "../src/harness.ts";
 import { cacheSavingsUsd, canonicalModel, priceFor } from "../src/pricing.ts";
-import { ClaudeCodeProvider, parseCliUsage, splitForCli } from "../src/providers/claude-code.ts";
+import { ClaudeCodeProvider, classifyCliError, parseCliUsage, splitForCli } from "../src/providers/claude-code.ts";
 import type { ChatRequest, ChatResponse, Provider } from "../src/providers/types.ts";
 import { usageReport, usageRuns, usageText } from "../src/usage.ts";
 
@@ -89,6 +89,16 @@ else echo '${out({ text: "", toolCalls: [{ name: "bead_close", args: '{"id":"hx-
     } finally {
       rmSync(bin, { recursive: true, force: true });
     }
+  });
+
+  test("klasifikasi error CLI: limit 5 jam (subtype success + is_error) bukan fatal, pesan asli ikut", () => {
+    const r = classifyCliError({ type: "result", subtype: "success", is_error: true, api_error_status: 429, api_error: "usage_limit_reached", result: "You've hit your 5-hour limit · resets 6am (UTC)" }, "", 1);
+    expect(r.kind).toBe("limit");
+    expect(r.message).toBe("kuota Claude Code habis: You've hit your 5-hour limit · resets 6am (UTC)");
+    expect(classifyCliError({ result: "You've hit your 5-hour limit" }).kind).toBe("limit");
+    expect(classifyCliError({ api_error_status: 401, result: "x" }).kind).toBe("auth");
+    expect(classifyCliError({ api_error_status: 529 }).kind).toBe("transient");
+    expect(classifyCliError({ subtype: "success", result: "aneh" }).message).toBe("Claude Code gagal (success, fatal): aneh");
   });
 
   test("usage dari modelUsage: nama model asli, semua panggilan internal, biaya CLI", () => {

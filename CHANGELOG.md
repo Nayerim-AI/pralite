@@ -6,6 +6,12 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Diperbaiki
+- **Kuota langganan Claude Code habis kini dikenali sebagai limit**, bukan error fatal. CLI melaporkan limit 5 jam
+  sebagai `subtype: success` + `is_error` dengan teks "You've hit your 5-hour limit", yang tidak cocok dengan pola
+  lama. Sekarang klasifikasi memakai `api_error_status`/`api_error` dulu, jadi failover dan cooldown provider jalan.
+  Pesan error menyertakan teks asli CLI (mis. jam reset), bukan lagi "Claude Code gagal (success, fatal)".
+
 ## [0.6.1] — 2026-12-08
 
 Perbaikan lanjutan 0.6.0: worker tidak lagi disuruh mengabaikan tool bead saat delegasi diulang.
