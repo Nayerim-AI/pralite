@@ -6,43 +6,48 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.6.0] — 2026-12-08
+
+Reminder lebih fleksibel (aturan ulang RRULE + alert sebelum jatuh tempo), asisten berhenti menanyakan status yang sudah
+beres, dan worker tidak lagi macet saat model salah jalur memanggil tool.
+
 ### Ditambahkan
 - **Aturan ulang reminder pakai RRULE (RFC 5545)**: `FREQ` (DAILY/WEEKLY/MONTHLY/YEARLY), `INTERVAL`, `BYDAY` termasuk
   urutan (`-1FR` = Jumat terakhir), `BYMONTHDAY` termasuk negatif (`-1` = hari terakhir bulan), `BYMONTH`, `BYSETPOS`,
   `COUNT`, `UNTIL`. Ditulis sendiri tanpa dependency. Waktu yang diberikan otomatis digeser ke kemunculan pertama
-  yang cocok dengan aturan, dan aturan yang tidak mungkin terjadi ditolak.
+  yang cocok dengan aturan, dan aturan yang tidak mungkin terjadi ditolak. (#22)
 - **Alert sebelum jatuh tempo** (`alerts`, mis. `-P1D`, `-PT2H`, atau `1d,2h`) menempel di reminder yang sama, jadi tidak
   perlu reminder terpisah. Hitungan hari pakai kalender lokal sehingga jamnya tetap sama. Alert dikirim dengan tombol
   "✓ Udah beres" (jatuh tempo kemunculan itu dilewati) dan "Ingetin 1 jam lagi". Kalau mesin sempat mati, alert yang
-  terlewat diringkas jadi satu, dan dilewati kalau jatuh temponya sudah lewat.
-- Tool `reminder_update` untuk asisten (ubah waktu/judul/aturan/alert tanpa membatalkan lalu membuat ulang).
+  terlewat diringkas jadi satu, dan dilewati kalau jatuh temponya sudah lewat. (#22)
+- Tool `reminder_update` untuk asisten (ubah waktu/judul/aturan/alert tanpa membatalkan lalu membuat ulang). (#22)
 - Hasil `reminder_add` / `reminder_update` berisi `next` (6 kejadian berikutnya, alert ditandai ⚠️), `repeat_label`,
   dan `warnings` untuk jebakan umum (mis. `BYMONTHDAY=31` yang dilewati di bulan pendek). `dry_run=true` menghitung
-  jadwal tanpa menyimpan.
-- Dashboard: label aturan yang mudah dibaca, input alert, dan daftar kejadian berikutnya di tiap reminder.
+  jadwal tanpa menyimpan. (#22)
+- Dashboard: label aturan yang mudah dibaca, input alert, dan daftar kejadian berikutnya di tiap reminder. (#22)
 
 ### Diperbaiki
 - **Asisten tidak lagi menanyakan status reminder berulang-ulang.** Kejadian di luar chat (reminder/alert terkirim,
   tombol Selesai/Tunda/Udah beres, konfirmasi delegasi, kabar delegasi, ubahan item dari dashboard) dicatat lalu
-  disisipkan sekali di awal pesan user berikutnya, jadi model tahu statusnya sudah final.
+  disisipkan sekali di awal pesan user berikutnya, jadi model tahu statusnya sudah final. (#23)
 - Pemadatan riwayat chat asisten memakai prompt sendiri: status item tidak dibekukan di ringkasan, dan tindak lanjut
-  basi dari ringkasan lama tidak diwariskan. Sebelumnya ringkasan menyalin "statusnya perlu dicek" terus-menerus.
-- Aturan prompt: jangan menawarkan cek status yang tidak diminta, dan "nanti gua kabari" hanya untuk delegasi.
+  basi dari ringkasan lama tidak diwariskan. Sebelumnya ringkasan menyalin "statusnya perlu dicek" terus-menerus. (#23)
+- Aturan prompt: jangan menawarkan cek status yang tidak diminta, dan "nanti gua kabari" hanya untuk delegasi. (#23)
 - **Worker tidak lagi macet karena mengira tool "tidak tersedia".** Dengan provider `claude-code`, model (terutama Haiku)
   kadang memanggil tool Pralite (`bead_close`, `bead_update`) sebagai tool native CLI, ditolak dengan
   "No such tool available", lalu menyerah. Akibatnya bead ditandai blocked dan goal berhenti di needs_review padahal
   pekerjaannya sudah beres. Sekarang instruksi provider menegaskan tidak ada tool native, provider mengulang sekali
   dengan teguran saat pola ini muncul (usage kedua percobaan dijumlah), dan agent loop menegur model lalu melanjutkan
-  run (maks. 2x, event `run.tool_misfire`), alih-alih menganggapnya jawaban akhir.
+  run (maks. 2x, event `run.tool_misfire`), alih-alih menganggapnya jawaban akhir. (#24)
 - **Kabar delegasi needs_review/failed tidak lagi bilang "laporannya kosong".** Kalau worker berhenti sebelum menulis
   `hasil/<goal>.md`, rangkuman asisten memakai progres kerja (status & catatan tiap bead + jawaban terakhir worker).
-  `delegation_status report=true` juga mengembalikan `progress` saat laporan akhir belum ada.
+  `delegation_status report=true` juga mengembalikan `progress` saat laporan akhir belum ada. (#24)
 
 ### Perlu diperhatikan saat upgrade
 - Kolom baru di tabel `items` (`alerts`, `alerts_sent`, `fire_at`, `fired`) ditambahkan otomatis. Singkatan lama
   (`daily`, `weekdays`, `weekly:mon,thu`, `monthly:15`) diubah sekali jadi RRULE. Singkatan itu masih diterima sebagai
-  input.
-- Kalau `profile.json` asisten menimpa daftar `tools`, tambahkan `reminder_update` secara manual.
+  input. (#22)
+- Kalau `profile.json` asisten menimpa daftar `tools`, tambahkan `reminder_update` secara manual. (#22)
 
 ## [0.5.0] — 2026-12-08
 
@@ -162,7 +167,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.5.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Nayerim-AI/pralite/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Nayerim-AI/pralite/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Nayerim-AI/pralite/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Nayerim-AI/pralite/compare/v0.2.0...v0.3.0
