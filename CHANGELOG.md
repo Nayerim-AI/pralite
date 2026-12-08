@@ -6,6 +6,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Tema, Layout & Mod Pixel Office** terinspirasi [`DustyPolk/herdr-office`](https://github.com/DustyPolk/herdr-office) (MIT): strip kantor pixel-art interaktif di atas ruang kerja (`Ctrl+Shift+I` untuk buka/tutup, tinggi dapat di-resize 170–520px), lengkap dengan palet **Office Cream**, karakter agen chibi per goal & asisten, intern hewan untuk bead aktif, kucing kantor, whiteboard status real-time, pizza party, jendela waktu & cuaca opsional.
+
 ## [0.10.0] — 2026-12-09
 
 ### Ditambahkan
