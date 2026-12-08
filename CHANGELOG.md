@@ -6,6 +6,12 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Diubah
+- **Kartu konfirmasi delegasi jadi satu-satunya balasan** di Telegram. Sebelumnya asisten mengirim teks tambahan yang
+  mengulang kriteria dan meminta "tolong tekan tombol, belum jalan". Teks itu sering tiba setelah tombol ditekan
+  sehingga menyesatkan. Teks model tetap tercatat di riwayat. Chat CLI/dashboard (yang tidak menerima kartu) tetap
+  mendapat teksnya.
+
 ## [0.6.2] — 2026-12-08
 
 Kuota langganan Claude Code yang habis dilaporkan dengan jelas dan memicu failover, bukan error fatal.

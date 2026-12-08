@@ -97,6 +97,8 @@ export class Assistant {
   readonly h: Harness;
   readonly items: Items;
   notifier: Notifier = { send: async () => {} };
+  /** chat yang menerima kartu konfirmasi delegasi di giliran ini → balasan teks tambahan tidak dikirim */
+  private cardSent = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private busy = false;
   private queues = new Map<string, Promise<unknown>>();
@@ -190,6 +192,7 @@ export class Assistant {
     const profile = this.profile();
     const tools = assistantTools().filter((t) => !profile.tools || profile.tools.includes(t.def.name));
     const extra = { assistant: this, chatId };
+    this.cardSent.delete(chatId);
     let r;
     if (!s) {
       const system = this.system(chatId, profile);
@@ -205,9 +208,12 @@ export class Assistant {
       });
       this.h.db.query("UPDATE chat_sessions SET last_at=? WHERE id=?").run(at, s.id);
     }
-    const reply = r.status === "done" ? r.text.trim() || "👍" : `⚠ maaf, gagal memproses (${r.error ?? r.status}). Reminder yang sudah terjadwal tetap jalan.`;
+    // kartu konfirmasi delegasi (kriteria + tombol) sudah jadi balasannya. Teks tambahan cuma mengulang isinya, dan
+    // sering tiba setelah user menekan tombol sehingga "tolong tekan tombol / belum jalan" jadi menyesatkan.
+    const carded = this.cardSent.delete(chatId) && r.status === "done";
+    const reply = carded ? "" : r.status === "done" ? r.text.trim() || "👍" : `⚠ maaf, gagal memproses (${r.error ?? r.status}). Reminder yang sudah terjadwal tetap jalan.`;
     this.log(s.id, "user", text, at);
-    this.log(s.id, "assistant", reply, Date.now());
+    this.log(s.id, "assistant", carded ? r.text : reply, Date.now());
     // riwayat panjang → ringkas pesan lama, sisakan beberapa terakhir
     const n = (this.h.db.query("SELECT COUNT(*) n FROM messages WHERE run_id=? AND compacted=0").get(s.run_id) as any).n;
     if (n > this.cfg.assistant.maxMessages)
@@ -289,7 +295,7 @@ export class Assistant {
       "- Pertanyaan soal obrolan lama → search_history.",
       "- Pekerjaan teknis di proyek (kode, bug, server, riset dokumen) → delegate ke worker: coder (kode), researcher (riset/dokumen), ops (server). Hasilnya diperiksa reviewer otomatis; kabari user bahwa nanti dikabari.",
       "- criteria delegasi berisi hasil yang diinginkan & batasannya saja. Jangan menulis aturan soal tool atau tracker internal worker (bead_*, \"tool tidak tersedia\") — worker mengelolanya sendiri.",
-      "- Kalau delegate menjawab menunggu konfirmasi, bilang ke user untuk menekan tombol — jangan bilang sudah jalan.",
+      "- Kalau delegate menjawab menunggu konfirmasi: kartu konfirmasi sudah terkirim, jadi jangan mengulang kriteria atau menyuruh menekan tombol lagi. Jangan bilang sudah jalan.",
       "- Pertanyaan lanjutan soal hasil delegasi (detail, \"yang mati apa aja?\") → delegation_status dengan report=true untuk membaca laporan lengkapnya.",
       `- ${ask}`,
       "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Tanpa markdown berat (Telegram).",
@@ -389,6 +395,7 @@ export class Assistant {
           `🔐 Konfirmasi delegasi\n${profile.name} @ ${ws.name}: ${req.title}${req.criteria ? `\nKriteria: ${req.criteria}` : ""}${req.check_cmd ? `\nCek: ${req.check_cmd}` : ""}\n(profile ini bisa menjalankan shell)`,
           [[{ text: "✅ Jalankan", data: `dlg:ok:${id}` }, { text: "❌ Batal", data: `dlg:no:${id}` }]],
         );
+      if (chat && chat === chatId && Assistant.isTelegramChat(chat)) this.cardSent.add(chat);
       return { id, status: "pending_confirm" as const, workspace: ws.name, profile: profile.name };
     }
     const g = this.createGoal(d);
@@ -615,7 +622,7 @@ export class Assistant {
       } else {
         if (tg) await this.notifier.send(r.chat_id, `💻 dari dashboard: ${r.text}`).catch(() => {});
         reply = await this.chat(r.chat_id, r.text, tg ? "telegram" : r.chat_id === "cli" ? "cli" : "dashboard");
-        if (tg) await this.notifier.send(r.chat_id, reply);
+        if (tg && reply) await this.notifier.send(r.chat_id, reply);
       }
       this.h.db.query("UPDATE outbox SET status='done', reply=?, done_at=? WHERE id=?").run(reply, Date.now(), r.id);
       this.h.bus.emit("assistant.outbox", {}, { id: r.id, mode: r.mode, chat_id: r.chat_id });

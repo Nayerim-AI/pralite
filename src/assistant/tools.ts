@@ -223,7 +223,7 @@ const delegateTools: Tool[] = [
       const r = await ctx.assistant.delegate(ctx.chatId, a);
       return JSON.stringify(
         r.status === "pending_confirm"
-          ? { ...r, note: "MENUNGGU KONFIRMASI user lewat tombol yang sudah dikirim. Belum berjalan." }
+          ? { ...r, note: "Kartu konfirmasi (judul, kriteria, tombol Jalankan/Batal) sudah dikirim ke user dan itulah balasanmu — jangan ulangi isinya atau minta user menekan tombol. Belum berjalan sampai user menekan tombol." }
           : { ...r, note: "goal dibuat dan mulai dikerjakan; user akan dikabari otomatis." },
       );
     },
