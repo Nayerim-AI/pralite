@@ -35,7 +35,9 @@ function inWorkspace(ctx: ToolCtx, p: string) {
   const full = resolve(ctx.cfg.workspace, p);
   const rel = relative(ctx.cfg.workspace, full);
   if (rel.startsWith("..") || resolve(rel) === rel) throw new Error(`path di luar workspace: ${p}`);
-  if (/^\.pralite([\\/]|$)/.test(rel)) throw new Error("folder .pralite dikelola harness, gunakan tool memory_*");
+  if (/^\.pralite([\\/]|$)/.test(rel) && !/^\.pralite[\\/](themes|layouts|mods)([\\/]|$)/.test(rel)) {
+    throw new Error("folder .pralite dikelola harness, gunakan tool memory_* (atau tulis tema/layout/mod di .pralite/themes|layouts|mods)");
+  }
   return full;
 }
 

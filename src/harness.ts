@@ -10,6 +10,7 @@ import { Goals } from "./goals.ts";
 import { AgentMemory, contextBudget } from "./memory.ts";
 import { buildProvider, parsePick, pickToString, type FailoverProvider, type ModelPick, type Provider } from "./providers/index.ts";
 import { Scheduler } from "./scheduler.ts";
+import { loadCatalog, lookSignature, resolveLook, type LookDirs, type LookSettings } from "./themes.ts";
 import { Watcher } from "./watcher.ts";
 
 type Hook = (e: { run_id?: string; goal_id?: string; bead_id?: string; tool: string; args: any; result?: string }) => void | Promise<void>;
@@ -30,6 +31,7 @@ export class Harness {
   readonly hooks: { beforeTool: Hook[]; afterTool: Hook[] } = { beforeTool: [], afterTool: [] };
   readonly owner = `${hostname()}:${process.pid}:${crypto.randomUUID().slice(0, 6)}`;
   readonly startedAt = Date.now();
+  private lastLookSig = "";
 
   constructor(readonly cfg: Config, opts: { dbFile?: string; providers?: Partial<Record<ProviderName, Provider>> } = {}) {
     this.db = openDb(cfg.dataDir, opts.dbFile);
@@ -43,12 +45,21 @@ export class Harness {
     this.watcher = new Watcher(this);
     this.scheduler = new Scheduler(this);
     try { this.provider.setPreferred(parsePick(this.settings().model)); } catch {}
+    this.lastLookSig = this.computeLookSig();
+  }
+
+  lookDirs(): LookDirs {
+    return { dataDir: this.cfg.dataDir, globalDir: this.cfg.globalLookDir };
+  }
+
+  private computeLookSig(): string {
+    return `${JSON.stringify(this.settings().look ?? null)}::${lookSignature(this.lookDirs())}`;
   }
 
   private settingsFile() {
     return join(this.cfg.dataDir, "settings.json");
   }
-  settings(): { model?: string } {
+  settings(): { model?: string; look?: LookSettings } {
     const f = this.settingsFile();
     try { return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {}; } catch { return {}; }
   }
@@ -58,7 +69,83 @@ export class Harness {
     writeFileSync(this.settingsFile(), JSON.stringify({ ...this.settings(), model: pickToString(pick) ?? undefined }, null, 2));
     this.bus.emit("model.changed", {}, { model: pickToString(pick) });
   }
-  /** ikuti perubahan settings.json dari proses lain (mis. `pralite model` saat server jalan) */
+  lookCatalog() {
+    return loadCatalog(this.lookDirs());
+  }
+  look() {
+    const catalog = this.lookCatalog();
+    const settings = this.settings().look ?? {};
+    return { catalog, settings, resolved: resolveLook(catalog, settings) };
+  }
+  /** perbarui tampilan dashboard (disimpan di .pralite/settings.json) */
+  updateLook(patch: (LookSettings & { op?: "reset" }) | Record<string, any>) {
+    const curSettings = this.settings();
+    let next: LookSettings;
+    if (patch?.op === "reset") {
+      next = {};
+    } else {
+      const prev = curSettings.look ?? {};
+      next = { ...prev };
+      const clearOrSet = <K extends keyof LookSettings>(k: K, val: unknown) => {
+        if (val === null) delete next[k];
+        else if (val !== undefined) next[k] = val as LookSettings[K];
+      };
+      if (patch.layout !== undefined) {
+        clearOrSet("layout", patch.layout);
+        // Switching layout resets per-layout theme/color overrides unless explicitly set in same update
+        if (patch.theme === undefined) delete next.theme;
+        if (patch.colors === undefined) delete next.colors;
+        if (patch.monoFont === undefined) delete next.monoFont;
+        if (patch.uiFont === undefined) delete next.uiFont;
+        if (patch.fontSize === undefined) delete next.fontSize;
+        if (patch.radius === undefined) delete next.radius;
+        if (patch.gap === undefined) delete next.gap;
+        if (patch.structure === undefined) delete next.structure;
+      }
+      clearOrSet("theme", patch.theme);
+      clearOrSet("appearance", patch.appearance);
+      if (patch.colors === null) delete next.colors;
+      else if (patch.colors && typeof patch.colors === "object") {
+        const merged = { ...(next.colors ?? {}) };
+        for (const [k, v] of Object.entries(patch.colors)) {
+          if (v === null || v === "") delete merged[k];
+          else if (typeof v === "string") merged[k] = v;
+        }
+        if (Object.keys(merged).length) next.colors = merged;
+        else delete next.colors;
+      }
+      clearOrSet("monoFont", patch.monoFont);
+      clearOrSet("uiFont", patch.uiFont);
+      clearOrSet("fontSize", typeof patch.fontSize === "number" ? patch.fontSize : patch.fontSize === null ? null : undefined);
+      clearOrSet("radius", typeof patch.radius === "number" ? patch.radius : patch.radius === null ? null : undefined);
+      clearOrSet("gap", typeof patch.gap === "number" ? patch.gap : patch.gap === null ? null : undefined);
+      if (patch.structure === null) delete next.structure;
+      else if (patch.structure && typeof patch.structure === "object") {
+        next.structure = { ...(next.structure ?? {}), ...patch.structure };
+      }
+      if (patch.layoutOptions === null) delete next.layoutOptions;
+      else if (patch.layoutOptions && typeof patch.layoutOptions === "object") {
+        const opts = { ...(next.layoutOptions ?? {}) };
+        for (const [lid, lmap] of Object.entries(patch.layoutOptions)) {
+          if (lmap && typeof lmap === "object") opts[lid] = { ...(opts[lid] ?? {}), ...(lmap as Record<string, string | boolean>) };
+        }
+        next.layoutOptions = opts;
+      }
+      if (patch.enabledMods === null) delete next.enabledMods;
+      else if (Array.isArray(patch.enabledMods)) {
+        next.enabledMods = [...new Set(patch.enabledMods.filter((x: unknown): x is string => typeof x === "string"))];
+      }
+    }
+    const updated = { ...curSettings, look: Object.keys(next).length ? next : undefined };
+    writeFileSync(this.settingsFile(), JSON.stringify(updated, null, 2));
+    this.notifyLookChanged("api");
+    return this.look();
+  }
+  notifyLookChanged(source = "external") {
+    this.lastLookSig = this.computeLookSig();
+    this.bus.emit("look.changed", {}, { source, layout: this.settings().look?.layout ?? "pralite" });
+  }
+  /** ikuti perubahan settings.json / file tema dari proses lain (mis. `pralite model` atau `pralite theme`) */
   syncSettings() {
     const want = this.settings().model ?? null;
     if (want !== pickToString(this.provider.preferred)) {
@@ -66,6 +153,10 @@ export class Harness {
         this.provider.setPreferred(parsePick(want));
         this.bus.emit("model.changed", {}, { model: want });
       } catch {}
+    }
+    const sig = this.computeLookSig();
+    if (sig !== this.lastLookSig) {
+      this.notifyLookChanged("external");
     }
   }
 

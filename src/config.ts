@@ -7,6 +7,7 @@ export type ProviderName = "chatgpt" | "opencode-go" | "claude" | "mock";
 export interface Config {
   workspace: string;
   dataDir: string; // <workspace>/.pralite
+  globalLookDir: string; // ~/.pralite (tema, layout, mod global user)
   authFile: string; // ~/.pralite/auth.json (global, di luar repo)
   port: number;
   gateway: {
@@ -54,7 +55,7 @@ export interface Config {
   beadsPrefix: string;
 }
 
-export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "authFile"> = {
+export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | "authFile"> = {
   port: 18790,
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
@@ -96,6 +97,7 @@ export function loadConfig(workspace = process.cwd(), overrides: Partial<Config>
   const merged = deepMerge(deepMerge(DEFAULTS, fromFile), overrides) as Config;
   merged.workspace = ws;
   merged.dataDir = overrides.dataDir ?? join(ws, ".pralite");
+  merged.globalLookDir = overrides.globalLookDir ?? process.env.PRALITE_LOOK_DIR ?? join(homedir(), ".pralite");
   merged.authFile = overrides.authFile ?? process.env.PRALITE_AUTH_FILE ?? join(homedir(), ".pralite", "auth.json");
   mkdirSync(merged.dataDir, { recursive: true });
   return merged;
