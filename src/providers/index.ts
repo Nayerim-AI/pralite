@@ -19,9 +19,10 @@ export interface ModelPick {
   model?: string;
 }
 export function parsePick(s?: string | null): ModelPick | undefined {
-  if (!s) return undefined;
-  const i = s.indexOf("/");
-  return i < 0 ? { provider: s } : { provider: s.slice(0, i), model: s.slice(i + 1) || undefined };
+  const trimmed = typeof s === "string" ? s.trim() : "";
+  if (!trimmed) return undefined;
+  const i = trimmed.indexOf("/");
+  return i < 0 ? { provider: trimmed } : { provider: trimmed.slice(0, i), model: trimmed.slice(i + 1) || undefined };
 }
 export const pickToString = (p?: ModelPick) => (p ? `${p.provider}${p.model ? "/" + p.model : ""}` : null);
 
@@ -44,8 +45,12 @@ export class FailoverProvider implements Provider {
   modelFor(p: Provider, prefer = this.preferred) {
     return prefer?.provider === p.name && prefer.model ? prefer.model : p.model;
   }
-  setPreferred(pick?: ModelPick) {
+  /** validasi apakah provider pada pilihan model terdaftar */
+  validatePick(pick?: ModelPick) {
     if (pick && !this.chain.some((p) => p.name === pick.provider)) throw new Error(`provider tidak dikenal: ${pick.provider}`);
+  }
+  setPreferred(pick?: ModelPick) {
+    this.validatePick(pick);
     this.preferred = pick;
   }
   /** daftar model per provider yang login (cache 10 menit) */

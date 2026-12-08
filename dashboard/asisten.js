@@ -1,11 +1,11 @@
 // Pralite — halaman Asisten: reminder, todo, catatan (tabel items DB asisten), delegasi ke proyek,
 // dan memori asisten (USER + PROFILE asisten). Semua bisa diubah dari sini.
-import { $, ago, api, esc, get, md, stamp, toLocalInput, usd, when } from "./util.js";
+import { $, ago, api, esc, get, md, modelOptions, stamp, toLocalInput, usd, when } from "./util.js";
 
 const TABS = [["reminder", "reminder"], ["todo", "todo"], ["catatan", "catatan"], ["delegasi", "delegasi"], ["memori", "memori"]];
 const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review", cancelled: "dibatalkan" };
 const DLG_ST = { pending_confirm: "menunggu konfirmasi", created: "jalan", rejected: "dibatalkan", finished: "selesai" };
-export function createAsistenPage(root, { toast, openGoal }) {
+export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
   const A = { tab: localStorage.getItem("pralite.asst.tab") || "reminder", data: null, dels: null, mem: null, profile: null, noteQ: "", showDone: false };
   let timer = null;
   const dlg = document.getElementById("itemDlg");
@@ -28,8 +28,18 @@ export function createAsistenPage(root, { toast, openGoal }) {
   function tabs() {
     const d = A.data ?? {};
     const n = { reminder: d.reminders?.length, todo: d.todos?.length, catatan: d.notes?.length };
-    return `<div class="pg-h"><h1>asisten</h1><span class="muted small">profile ${esc(A.profile ?? "—")} · ${A.alive ? `<span class="ok-t">proses jalan</span>` : `<span class="warn-t">proses tidak terdeteksi</span> (reminder tidak terkirim)`}</span></div>
+    return `<div class="pg-h"><h1>asisten</h1><span class="muted small">profile ${esc(A.profile ?? "—")} · ${A.alive ? `<span class="ok-t">proses jalan</span>` : `<span class="warn-t">proses tidak terdeteksi</span> (reminder tidak terkirim)`}</span>
+      <span class="right row asst-model-ctl"><label class="muted small" for="asstModelSel">model</label><select id="asstModelSel" title="model yang dipakai asisten (chat &amp; Telegram)"></select></span></div>
       <div class="vtabs" role="tablist">${TABS.map(([k, l]) => `<button role="tab" data-atab="${k}" aria-selected="${A.tab === k}">${l}${n[k] ? ` <span class="muted">${n[k]}</span>` : ""}</button>`).join("")}</div>`;
+  }
+
+  function renderModel() {
+    const selEl = $("#asstModelSel", root);
+    if (!selEl || !modelCtl) return;
+    const m = modelCtl.get();
+    const cur = m?.assistant?.model ?? "";
+    selEl.innerHTML = modelOptions(m, "otomatis (failover)", cur);
+    selEl.value = cur;
   }
 
   function itemActions(it) {
@@ -117,11 +127,12 @@ export function createAsistenPage(root, { toast, openGoal }) {
   }
 
   function render() {
-    if (!A.data) { root.innerHTML = tabs() + `<p class="muted">memuat…</p>`; return; }
-    if (!A.data.found) { root.innerHTML = tabs() + `<p class="muted">DB asisten belum ada — jalankan <code>pralite assistant</code> sekali.</p>`; return; }
+    if (!A.data) { root.innerHTML = tabs() + `<p class="muted">memuat…</p>`; renderModel(); return; }
+    if (!A.data.found) { root.innerHTML = tabs() + `<p class="muted">DB asisten belum ada — jalankan <code>pralite assistant</code> sekali.</p>`; renderModel(); return; }
     const focus = document.activeElement?.id === "noteQ";
     const body = { reminder: reminderTab, todo: todoTab, catatan: noteTab, delegasi: delegasiTab, memori: memoriTab }[A.tab]();
     root.innerHTML = tabs() + `<div class="asst-body">${body}</div>`;
+    renderModel();
     if (focus) { const q = $("#noteQ", root); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   }
 
@@ -192,6 +203,11 @@ export function createAsistenPage(root, { toast, openGoal }) {
     } catch (e) { toast(e); alert(e.message); }
   });
   root.addEventListener("input", (ev) => { if (ev.target.id === "noteQ") { A.noteQ = ev.target.value; render(); } });
+  root.addEventListener("change", async (ev) => {
+    if (ev.target.id === "asstModelSel") {
+      try { await modelCtl?.setAssistant(ev.target.value || null); } catch (e) { toast(e); }
+    }
+  });
 
   return {
     show(arg) {
@@ -203,5 +219,6 @@ export function createAsistenPage(root, { toast, openGoal }) {
       timer = setInterval(() => { const a = document.activeElement; if (!dlg.open && !(root.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName))) load(); }, 20_000);
     },
     hide() { clearInterval(timer); },
+    onModels: renderModel,
   };
 }

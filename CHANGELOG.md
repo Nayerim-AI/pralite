@@ -7,6 +7,11 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ## [Belum dirilis]
 
 ### Ditambahkan
+- **Ganti model dari semua halaman dashboard**: dropdown model default workspace (`#globalModel`) kini tampil di
+  header seluruh halaman (tidak lagi hanya di `#/goal`); kontrol ganti model asisten (`POST /api/assistant/model`,
+  otomatis disinkronkan ke proses `pralite assistant` yang sedang berjalan) di halaman **Chat**, **Asisten**, dan
+  **Sistem**; serta pengaturan model per profile (`POST /api/profiles/:name/model`) dan input ID model manual di
+  halaman **Sistem**.
 - **Batalkan goal** dari dashboard (tombol "batalkan" di header goal, dengan alasan opsional), `POST /api/goals/:id/cancel`,
   dan `pralite goal cancel <id> [alasan]`. Run yang jalan dihentikan, bead tersisa dan epic ditutup, follow-up pending
   dibatalkan. Goal berstatus `cancelled` keluar dari "Butuh perhatian", tidak dibangunkan lagi oleh watcher/follow-up,

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
 import { Harness } from "../src/harness.ts";
 import {
-  assistantItems, chatItems, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, itemAction, overview, redactConfig, stripStamp, systemEvents,
+  assistantItems, assistantModelInfo, chatItems, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, itemAction, overview, redactConfig, setAssistantModel, stripStamp, systemEvents, systemInfo,
 } from "../src/monitor.ts";
 import type { ChatRequest, ChatResponse, Provider } from "../src/providers/types.ts";
 
@@ -161,5 +161,65 @@ describe("beranda & sistem", () => {
     const ev = systemEvents(h, { level: "error" });
     expect(ev.events[0]).toMatchObject({ type: "telegram.error", source: "assistant", error: true });
     expect(redactConfig({ gateway: { token: "abc", host: "x" }, telegram: { allowUsers: ["1"] }, apiKey: "k" })).toEqual({ gateway: { token: "••••", host: "x" }, telegram: { allowUsers: ["1"] }, apiKey: "••••" });
+  });
+
+  test("model switcher: default workspace, asisten sinkron live, & per profile via gateway", async () => {
+    const { h, a, p } = await setup();
+    const { serve } = await import("../src/gateway.ts");
+    const s = serve(h, 0, "127.0.0.1");
+    cleanup.push(() => s.stop(true));
+    const base = `http://127.0.0.1:${s.port}`;
+    const post = (path: string, body: unknown) =>
+      fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+    // status awal
+    const init = await (await fetch(`${base}/api/models`)).json();
+    expect(init.current).toBeNull();
+    expect(init.assistant).toMatchObject({ model: null, settingsModel: null, profile: "asisten", profileModel: null, sameWorkspace: false });
+    expect(init.profiles.some((x: any) => x.name === "coder")).toBe(true);
+
+    // ganti model default workspace tidak mengubah model asisten
+    const rWs = await post("/api/model", { model: "mock/mock-ws" });
+    expect(rWs.status).toBe(200);
+    expect((await rWs.json()).model).toBe("mock/mock-ws");
+    expect(assistantModelInfo(h).model).toBeNull();
+
+    // ganti model asisten → proses asisten yang sudah berjalan langsung memakai model baru
+    const rAsst = await post("/api/assistant/model", { model: "mock/mock-asst" });
+    expect(rAsst.status).toBe(200);
+    expect(await rAsst.json()).toMatchObject({ model: "mock/mock-asst", settingsModel: "mock/mock-asst", profileModel: null });
+    expect(h.state().model).toBe("mock/mock-ws");
+    await a.chat("42", "tes model baru", "telegram");
+    expect(p.seen.at(-1)!.model).toBe("mock-asst");
+
+    // ganti model profile coder (main & summarize) lalu bersihkan
+    const rProf = await post("/api/profiles/coder/model", { main: "mock/mock-coder", summarize: "mock/mock-cheap" });
+    expect(rProf.status).toBe(200);
+    expect((await rProf.json()).models).toEqual({ main: "mock/mock-coder", summarize: "mock/mock-cheap" });
+    const afterProf = await (await fetch(`${base}/api/models`)).json();
+    expect(afterProf.profiles.find((x: any) => x.name === "coder").models).toEqual({ main: "mock/mock-coder", summarize: "mock/mock-cheap" });
+    expect(systemInfo(h).assistantModel.model).toBe("mock/mock-asst");
+
+    // override profile asisten → setAssistantModel membersihkan override profile.models.main agar langsung berlaku
+    await post("/api/profiles/asisten/model", { main: "mock/mock-prof", summarize: "mock/mock-sum" });
+    expect(assistantModelInfo(h)).toMatchObject({ model: "mock/mock-prof", profileModel: "mock/mock-prof", summarizeModel: "mock/mock-sum" });
+    setAssistantModel(h, "mock/mock-direct");
+    expect(assistantModelInfo(h)).toMatchObject({ model: "mock/mock-direct", settingsModel: "mock/mock-direct", profileModel: null, summarizeModel: "mock/mock-sum" });
+    await a.chat("42", "pakai model langsung", "telegram");
+    expect(p.seen.at(-1)!.model).toBe("mock-direct");
+
+    // reset asisten ke otomatis
+    const rReset = await post("/api/assistant/model", { model: null });
+    expect(rReset.status).toBe(200);
+    expect((await rReset.json()).model).toBeNull();
+
+    // validasi input salah
+    expect((await post("/api/model", { model: "nope/m1" })).status).toBe(400);
+    expect((await post("/api/model", { model: 123 })).status).toBe(400);
+    expect((await post("/api/assistant/model", { model: "nope/m1" })).status).toBe(400);
+    expect((await post("/api/assistant/model", { model: 456 })).status).toBe(400);
+    expect((await post("/api/profiles/coder/model", { main: "tanpa-slash" })).status).toBe(400);
+    expect((await post("/api/profiles/coder/model", { main: "nope/m1" })).status).toBe(400);
+    expect((await post("/api/profiles/tidakada/model", { main: "mock/m1" })).status).toBe(400);
   });
 });

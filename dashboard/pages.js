@@ -2,7 +2,7 @@
 // Router ada di app.js; modul ini hanya merender & mengatur polling per halaman.
 import { createAsistenPage } from "./asisten.js";
 import { createChatPage } from "./chat.js";
-import { $, ago, CH_ICON, CH_LABEL, esc, get, short, stamp, usd, when } from "./util.js";
+import { $, ago, CH_ICON, CH_LABEL, esc, get, modelOptions, short, stamp, usd, when } from "./util.js";
 
 const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review", cancelled: "dibatalkan" };
 const ST_CLASS = { online: "ok", offline: "warn", error: "err", not_configured: "", idle: "" };
@@ -11,6 +11,13 @@ const ST_LABEL = { online: "online", offline: "offline", error: "error", not_con
 const EVENT_LABEL = {
   "goal.status": (d) => `goal → ${GOAL_ST[d?.status] ?? d?.status ?? "?"}${d?.title ? `: ${d.title}` : ""}`,
   "goal.created": (d) => `goal baru: ${d?.title ?? ""}`,
+  "goal.model": (d) => `model goal → ${d?.model ?? "ikut default"}`,
+  "model.changed": (d) =>
+    d?.scope === "assistant"
+      ? `model asisten → ${d?.model ?? "otomatis"}`
+      : d?.scope === "profile"
+        ? `model profile ${d?.profile ?? "?"} diperbarui`
+        : `model default → ${d?.model ?? "otomatis"}`,
   "reminder.sent": (d) => `⏰ reminder terkirim: ${d?.title ?? ""}`,
   "reminder.failed": (d) => `⏰ reminder gagal: ${d?.error ?? ""}`,
   "assistant.delegated": (d) => `🚀 delegasi ke ${d?.profile ?? "?"} @ ${d?.workspace ?? "?"}`,
@@ -20,9 +27,9 @@ const EVENT_LABEL = {
 };
 const evText = (e) => (EVENT_LABEL[e.type]?.(e.data) ?? [e.type, e.data?.error, e.data?.status, e.data?.title, e.data?.note].filter(Boolean).join(" · "));
 
-export function createPages({ toast, usage, openGoal }) {
-  const chat = createChatPage($("#pgChat"), { toast, onSeen: (id) => markSeen(id) });
-  const asisten = createAsistenPage($("#pgAsisten"), { toast, openGoal });
+export function createPages({ toast, usage, openGoal, modelCtl }) {
+  const chat = createChatPage($("#pgChat"), { toast, onSeen: (id) => markSeen(id), modelCtl });
+  const asisten = createAsistenPage($("#pgAsisten"), { toast, openGoal, modelCtl });
   let current = "";
   let berandaT = null;
   let sysT = null;
@@ -53,7 +60,8 @@ export function createPages({ toast, usage, openGoal }) {
     renderBeranda();
   }
 
-  function pill(cls, label, title = "") {
+  function pill(cls, label, title = "", href = "") {
+    if (href) return `<a class="pill ${cls}" href="${href}" title="${esc(title)}"><i></i>${label}</a>`;
     return `<span class="pill ${cls}" title="${esc(title)}"><i></i>${label}</span>`;
   }
 
@@ -63,10 +71,13 @@ export function createPages({ toast, usage, openGoal }) {
     if (!o) { el.innerHTML = `<p class="muted pad">memuat…</p>`; return; }
     $("#sysDot").hidden = !o.counts.errors24h;
     const a = o.assistant;
+    const m = modelCtl?.get();
+    const asstModel = m?.assistant?.model ?? o.assistantModel;
+    const asstTitle = [a.lastSeen ? `heartbeat ${ago(a.lastSeen)}` : "", asstModel ? `model ${asstModel}` : ""].filter(Boolean).join(" · ");
     const health = [
-      pill(a.found ? (a.alive ? "ok" : "warn") : "", `asisten ${a.found ? (a.alive ? "jalan" : "mati") : "belum ada"}`, a.lastSeen ? `heartbeat ${ago(a.lastSeen)}` : ""),
-      ...o.channels.filter((c) => c.id !== "cli" && c.id !== "dashboard").map((c) => pill(ST_CLASS[c.status] ?? "", `${CH_LABEL[c.id] ?? c.label} ${ST_LABEL[c.status] ?? c.status}`, c.detail ?? c.hint ?? "")),
-      ...o.providers.map((p) => pill(p.available ? (p.active ? "ok" : "") : "warn", `${esc(p.name)}${p.active ? " ★" : ""}`, p.available ? (p.model ?? "") : "belum login")),
+      pill(a.found ? (a.alive ? "ok" : "warn") : "", `asisten ${a.found ? (a.alive ? "jalan" : "mati") : "belum ada"}${asstModel ? ` · ${esc(asstModel.split("/").pop())}` : ""}`, asstTitle, "#/chat"),
+      ...o.channels.filter((c) => c.id !== "cli" && c.id !== "dashboard").map((c) => pill(ST_CLASS[c.status] ?? "", `${CH_LABEL[c.id] ?? c.label} ${ST_LABEL[c.status] ?? c.status}`, c.detail ?? c.hint ?? "", "#/sistem")),
+      ...o.providers.map((p) => pill(p.available ? (p.active ? "ok" : "") : "warn", `${esc(p.name)}${p.available && p.model ? ` · ${esc(p.model)}` : ""}${p.active ? " ★" : ""}`, p.available ? `${p.model ?? ""} — klik untuk atur model` : "belum login", "#/sistem")),
     ].join("");
     const u = o.usage;
     const tiles = [
@@ -119,14 +130,56 @@ export function createPages({ toast, usage, openGoal }) {
   const Y = { level: "all", source: "all", info: null, ev: null, q: "", showCfg: false };
   async function loadSistem() {
     try {
-      [Y.ev, Y.info] = await Promise.all([get(`/api/system/events?level=${Y.level}&source=${encodeURIComponent(Y.source)}&limit=400`), Y.info ? Promise.resolve(Y.info) : get("/api/system/info")]);
+      [Y.ev, Y.info] = await Promise.all([get(`/api/system/events?level=${Y.level}&source=${encodeURIComponent(Y.source)}&limit=400`), get("/api/system/info")]);
     } catch (e) { toast(e); }
     renderSistem();
+  }
+  function modelDatalistHtml(m) {
+    const opts = [];
+    for (const p of m?.providers ?? []) {
+      if (!p.available) continue;
+      for (const mod of p.models) opts.push(`<option value="${esc(`${p.provider}/${mod}`)}"></option>`);
+    }
+    return opts.join("");
+  }
+  function syncSistemModels() {
+    const root = $("#pgSistem");
+    const m = modelCtl?.get();
+    if (!root || !m) return;
+    const curGlobal = m.current ?? "";
+    const curAsst = m.assistant?.model ?? "";
+    const tile = $("#sysModelTileVal", root);
+    if (tile) tile.textContent = curGlobal || "otomatis";
+    const gm = $("#sysGlobalModel", root);
+    if (gm) { gm.innerHTML = modelOptions(m, "otomatis (failover)", curGlobal); gm.value = curGlobal; }
+    const am = $("#sysAsstModel", root);
+    if (am) { am.innerHTML = modelOptions(m, "otomatis (failover)", curAsst); am.value = curAsst; }
+    const asstSub = $("#sysAsstSub", root);
+    if (asstSub && m?.assistant) {
+      const a = m.assistant;
+      asstSub.textContent = `${a.sameWorkspace ? "sama dengan workspace ini" : "tersimpan di ~/.pralite/assistant"}${a.profileModel ? ` · diatur di profile ${a.profile}` : ""}`;
+    }
+    const profs = m.profiles?.length ? m.profiles : (Y.info?.profiles ?? []);
+    for (const selEl of root.querySelectorAll("select[data-prof-model]")) {
+      const prof = profs.find((p) => p.name === selEl.dataset.prof);
+      const role = selEl.dataset.profModel;
+      const val = prof?.models?.[role] ?? "";
+      const fallback = role === "summarize" ? "otomatis (model murah)" : "ikut default";
+      selEl.innerHTML = modelOptions(m, fallback, val);
+      selEl.value = val;
+    }
+    const dl = $("#allModelOpts", root);
+    if (dl) dl.innerHTML = modelDatalistHtml(m);
   }
   function renderSistem() {
     const el = $("#sysBody");
     if (!Y.ev || !Y.info) { el.innerHTML = `<p class="muted">memuat…</p>`; return; }
     const i = Y.info;
+    const m = modelCtl?.get();
+    const curGlobal = m?.current ?? i.model ?? null;
+    const asstInfo = m?.assistant ?? i.assistantModel ?? {};
+    const profs = m?.profiles?.length ? m.profiles : (i.profiles ?? []);
+    const act = i.providers.find((p) => p.active);
     const q = Y.q.toLowerCase();
     const evs = Y.ev.events.filter((e) => !q || `${e.type} ${JSON.stringify(e.data ?? "")}`.toLowerCase().includes(q));
     const up = i.uptimeSec;
@@ -137,8 +190,45 @@ export function createPages({ toast, usage, openGoal }) {
         <div class="u-tile"><div class="l">versi</div><div class="v">v${esc(i.version)}</div><div class="s">bun ${esc(i.bun)} · ${esc(i.platform)}</div></div>
         <div class="u-tile"><div class="l">uptime</div><div class="v">${upTxt}</div><div class="s">pid ${i.pid}</div></div>
         <div class="u-tile"><div class="l">memori</div><div class="v">${(i.process.rss / 1e6).toFixed(0)} MB</div><div class="s">heap ${(i.process.heapUsed / 1e6).toFixed(0)} MB</div></div>
-        <div class="u-tile"><div class="l">model default</div><div class="v small-v">${esc(i.model ?? "otomatis")}</div><div class="s">${i.providers.filter((p) => p.available).length}/${i.providers.length} provider login</div></div>
+        <div class="u-tile"><div class="l">model default</div><div class="v small-v" id="sysModelTileVal">${esc(curGlobal ?? "otomatis")}</div><div class="s">${i.providers.filter((p) => p.available).length}/${i.providers.length} provider login</div></div>
       </div>
+
+      <div class="lbl">PENGATURAN MODEL</div>
+      <div class="m-cards">
+        <div class="c-card">
+          <div class="c-top"><strong>Model default workspace</strong><span class="muted small right">goal &amp; worker</span></div>
+          <div class="m-row">
+            <label class="sr" for="sysGlobalModel">model default workspace</label>
+            <select id="sysGlobalModel"></select>
+            <button type="button" class="icon" data-m-refresh aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+          </div>
+          <div class="small muted">${act ? `aktif saat ini: ${esc(act.name)}/${esc(act.model)}` : "belum ada provider aktif"}</div>
+        </div>
+        <div class="c-card">
+          <div class="c-top"><strong>Model asisten</strong><span class="muted small right">chat &amp; Telegram</span></div>
+          <div class="m-row">
+            <label class="sr" for="sysAsstModel">model asisten</label>
+            <select id="sysAsstModel"></select>
+            <button type="button" class="icon" data-m-refresh aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+          </div>
+          <div class="small muted" id="sysAsstSub">${asstInfo.sameWorkspace ? "sama dengan workspace ini" : "tersimpan di ~/.pralite/assistant"}${asstInfo.profileModel ? ` · diatur di profile ${esc(asstInfo.profile)}` : ""}</div>
+        </div>
+      </div>
+      <details class="m-custom">
+        <summary class="small muted">isi ID model manual (provider/model)</summary>
+        <form id="sysCustomModelForm" class="row m-custom-form">
+          <select name="scope" aria-label="target model"><option value="global">default workspace</option><option value="assistant">asisten</option></select>
+          <input name="model" list="allModelOpts" placeholder="mis. claude-code/opus atau opencode-go/kimi-k3" required />
+          <button type="submit" class="primary">pakai</button>
+          <datalist id="allModelOpts">${modelDatalistHtml(m)}</datalist>
+        </form>
+      </details>
+
+      ${profs.length ? `<div class="lbl">MODEL PER PROFILE</div>
+      <div class="u-scroll"><table class="u-table m-prof-table"><thead><tr><th>profile</th><th>mode</th><th>model utama</th><th>model ringkasan</th></tr></thead><tbody>${profs
+        .map((p) => `<tr><td><b>${esc(p.name)}</b><div class="muted small">${esc(p.description ?? "")}</div></td><td><span class="tag">${esc(p.mode)}</span></td><td><select aria-label="model utama ${esc(p.name)}" data-prof-model="main" data-prof="${esc(p.name)}"></select></td><td><select aria-label="model ringkasan ${esc(p.name)}" data-prof-model="summarize" data-prof="${esc(p.name)}"></select></td></tr>`)
+        .join("")}</tbody></table></div>` : ""}
+
       <div class="lbl">SUMBER DATA</div>
       <table class="u-table"><thead><tr><th>sumber</th><th>jenis</th><th>path</th></tr></thead><tbody>${i.sources.map((s) => `<tr><td>${esc(s.label)}</td><td>${esc(s.kind)}</td><td class="muted">${esc(s.path)}</td></tr>`).join("")}</tbody></table>
 
@@ -153,6 +243,7 @@ export function createPages({ toast, usage, openGoal }) {
 
       <div class="lbl"><button class="link" data-ycfg>${Y.showCfg ? "▾" : "▸"} CONFIG AKTIF</button> <span class="muted">(rahasia disamarkan)</span></div>
       ${Y.showCfg ? `<pre class="cfg">${esc(JSON.stringify(i.config, null, 2))}</pre>` : ""}`;
+    syncSistemModels();
     if (document.activeElement?.id !== "yQ" && Y._focusQ) { const q = $("#yQ"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); Y._focusQ = false; }
   }
   $("#pgSistem").addEventListener("click", (ev) => {
@@ -161,8 +252,32 @@ export function createPages({ toast, usage, openGoal }) {
     if (t.dataset.ylevel) { Y.level = t.dataset.ylevel; loadSistem(); }
     if (t.hasAttribute("data-ycfg")) { Y.showCfg = !Y.showCfg; renderSistem(); }
     if (t.hasAttribute("data-c-reload")) { Y.info = null; loadSistem(); }
+    if (t.hasAttribute("data-m-refresh")) { modelCtl?.refresh(true); }
   });
-  $("#pgSistem").addEventListener("change", (ev) => { if (ev.target.id === "ySource") { Y.source = ev.target.value; loadSistem(); } });
+  $("#pgSistem").addEventListener("change", async (ev) => {
+    const t = ev.target;
+    if (t.id === "ySource") { Y.source = t.value; loadSistem(); return; }
+    try {
+      if (t.id === "sysGlobalModel") return await modelCtl?.setGlobal(t.value || null);
+      if (t.id === "sysAsstModel") return await modelCtl?.setAssistant(t.value || null);
+      if (t.dataset.profModel && t.dataset.prof) {
+        await modelCtl?.setProfile(t.dataset.prof, { [t.dataset.profModel]: t.value || null });
+      }
+    } catch (e) { toast(e); }
+  });
+  $("#pgSistem").addEventListener("submit", async (ev) => {
+    const f = ev.target.closest("#sysCustomModelForm");
+    if (!f) return;
+    ev.preventDefault();
+    const data = Object.fromEntries(new FormData(f));
+    const model = String(data.model ?? "").trim();
+    if (!model) return;
+    try {
+      if (data.scope === "assistant") await modelCtl?.setAssistant(model);
+      else await modelCtl?.setGlobal(model);
+      f.elements.namedItem("model").value = "";
+    } catch (e) { toast(e); }
+  });
   $("#pgSistem").addEventListener("input", (ev) => { if (ev.target.id === "yQ") { Y.q = ev.target.value; Y._focusQ = true; renderSistem(); } });
 
   // ------------------------------------------------------------ API untuk app.js
@@ -181,7 +296,11 @@ export function createPages({ toast, usage, openGoal }) {
       else if (name === "sistem") {
         loadSistem();
         clearInterval(sysT);
-        sysT = setInterval(() => { if (document.activeElement?.id !== "yQ") loadSistem(); }, 20_000);
+        sysT = setInterval(() => {
+          const a = document.activeElement;
+          const editing = $("#pgSistem")?.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a?.tagName ?? "");
+          if (!editing) loadSistem();
+        }, 20_000);
       }
     },
     hide(name) {
@@ -190,6 +309,12 @@ export function createPages({ toast, usage, openGoal }) {
       if (name === "asisten") asisten.hide();
       if (name === "sistem") clearInterval(sysT);
       if (current === name) current = "";
+    },
+    onModels() {
+      chat.onModels?.();
+      asisten.onModels?.();
+      if (current === "sistem") syncSistemModels();
+      if (current === "beranda") loadBeranda();
     },
     /** tombol khusus halaman; true = sudah ditangani */
     key(name, ev) {
@@ -202,7 +327,11 @@ export function createPages({ toast, usage, openGoal }) {
       clearTimeout(evDebounce);
       evDebounce = setTimeout(() => {
         if (current === "beranda") loadBeranda();
-        if (current === "sistem") loadSistem();
+        if (current === "sistem") {
+          const a = document.activeElement;
+          const editing = $("#pgSistem")?.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a?.tagName ?? "");
+          if (!editing) loadSistem();
+        }
       }, 1200);
     },
   };
