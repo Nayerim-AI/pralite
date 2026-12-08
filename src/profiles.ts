@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
+import { writeAtomic } from "./memory.ts";
 
 export type AskBack = "always" | "when_ambiguous" | "never";
 
@@ -146,6 +147,40 @@ export function listProfiles(cfg: Config): Profile[] {
 
 export function ensureProfileDir(cfg: Config, name: string) {
   mkdirSync(profileDir(cfg, name), { recursive: true });
+}
+
+export interface ProfileModelPatch {
+  main?: string | null;
+  summarize?: string | null;
+  classify?: string | null;
+}
+
+/** Perbarui pengaturan model profile pada `~/.pralite/profiles/<nama>/profile.json` secara atomik. */
+export function updateProfileModels(cfg: Config, name: string, patch: ProfileModelPatch): Profile {
+  loadProfile(cfg, name);
+  const f = join(profileDir(cfg, name), "profile.json");
+  let raw: Record<string, any> = {};
+  if (existsSync(f)) {
+    try {
+      raw = JSON.parse(readFileSync(f, "utf8"));
+    } catch (e: any) {
+      throw new Error(`profile "${name}": ${f} bukan JSON valid — ${e?.message ?? e}`);
+    }
+  }
+  const nextModels: Record<string, string> = { ...(raw.models ?? {}) };
+  for (const key of ["main", "summarize", "classify"] as const) {
+    const val = patch[key];
+    if (val === undefined) continue;
+    const trimmed = val === null ? "" : String(val).trim();
+    if (!trimmed) delete nextModels[key];
+    else nextModels[key] = trimmed;
+  }
+  if (Object.keys(nextModels).length) raw.models = nextModels;
+  else delete raw.models;
+  validateProfile(name, raw);
+  ensureProfileDir(cfg, name);
+  writeAtomic(f, JSON.stringify(raw, null, 2));
+  return loadProfile(cfg, name);
 }
 
 /** profile ini bisa menjalankan shell? (dipakai untuk konfirmasi delegasi) */

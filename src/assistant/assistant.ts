@@ -175,6 +175,7 @@ export class Assistant {
   }
 
   private async chatNow(chatId: string, text: string, channel: string): Promise<string> {
+    this.h.syncSettings();
     let s = this.openSession(chatId);
     if (s && this.expired(s)) {
       await this.closeSession(s.id, this.expired(s)!);
@@ -533,6 +534,7 @@ export class Assistant {
     this.busy = true;
     try {
       setChannelState(this.h.db, "assistant", { status: "online", pid: process.pid, profile: this.cfg.assistant.profile }, 30_000);
+      this.h.syncSettings();
       await this.sendDueReminders(at);
       await this.recap(at);
       await this.pollDelegations();
