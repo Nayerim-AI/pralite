@@ -6,6 +6,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Diperbaiki
+- **Balasan pertama di chat dashboard langsung muncul** saat sesi baru terbentuk, tanpa perlu memuat ulang halaman.
+
 ## [0.8.0] — 2026-12-08
 
 Workspace Inspector & live code editor CodeMirror 6 di dashboard, pengaturan model dari seluruh halaman, dan pembatalan goal.
