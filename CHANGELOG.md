@@ -6,6 +6,11 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.3.0] — 2026-12-08
+
+Pemakaian model kini tercatat per panggilan dan bisa dilihat dari Telegram, CLI, dan dashboard; biaya Claude Code
+tidak lagi $0 dan cache-nya benar-benar kena antar-request.
+
 ### Ditambahkan
 - **Tracking pemakaian per panggilan** (`llm_calls`): waktu, tujuan (utama/kompaksi/ringkasan sesi), model asli, token,
   biaya, latensi; laporan lintas workspace + asisten lewat `pralite usage --days/--source/--runs`, `/usage [hari]` di
@@ -82,6 +87,7 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.2.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Nayerim-AI/pralite/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Nayerim-AI/pralite/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Nayerim-AI/pralite/releases/tag/v0.1.0
