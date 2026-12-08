@@ -21,20 +21,31 @@ const HELP = `pralite — agent harness ringan
            [--from-opencode]                ambil key dari ~/.local/share/opencode/auth.json
   pralite login claude                      OAuth Claude Console (menjalankan: ant auth login)
            [--key sk-ant-...]               atau simpan API key Anthropic
+  claude auth login --claudeai              login resmi untuk provider claude-code
   pralite login discord --key <bot-token>   bot Discord (atau env DISCORD_BOT_TOKEN)
-  pralite logout chatgpt | claude | discord
+  pralite login telegram --key <bot-token>  bot Telegram untuk asisten (atau env TELEGRAM_BOT_TOKEN)
+  pralite logout chatgpt | claude | discord | telegram
   pralite pin [set [PIN] | clear | status]  atur PIN login dashboard (4–12 digit)
   pralite model [provider/model | auto]     lihat / ganti model default (mis. opencode-go/kimi-k3)
   pralite model goal <id> <provider/model|default>
   pralite providers                       status provider & model
 
-  pralite goal add "<judul>" [--criteria ".."] [--check "<cmd>"] [--budget N] [--run]
+  pralite goal add "<judul>" [--criteria ".."] [--check "<cmd>"] [--budget N] [--budget-usd X]
+           [--profile coder|reviewer|researcher|ops|<nama>] [--run]
   pralite goal run <id>                     jalankan goal di foreground (tanpa server)
-  pralite goal list | pause <id> | resume <id> | budget <id> <token>
+  pralite goal list | pause <id> | resume <id> | budget <id> <token> [--budget-usd X]
+  pralite goal profile <id> <profile>
+
+  pralite profile list | show <nama>        profile (bawaan + ~/.pralite/profiles/<nama>/profile.json)
+  pralite usage [--days 1]                  token, cache hit rate, biaya per model & per tool
+
+  pralite assistant                         asisten pribadi (Telegram + reminder + delegasi), proses terpisah
+  pralite chat ["pesan"]                    ngobrol dengan asisten dari terminal (tanpa argumen: mode interaktif)
+  pralite workspace list | add [path] [--name N] | rm <nama>   registry proyek untuk delegasi
 
   pralite bead list [--status s] | ready | show <id>
   pralite followup add "<catatan>" --in 30m [--goal <id>] [--bead <id>]
-  pralite memory [add <memory|user> "<teks>"]
+  pralite memory [add <user|profile|project> "<teks>"] [--profile <nama>]
   pralite status
 
 Opsi global: --workspace <dir> (default: folder sekarang)`;
@@ -51,6 +62,10 @@ const { values: o, positionals: a } = parseArgs({
     criteria: { type: "string" },
     check: { type: "string" },
     budget: { type: "string" },
+    "budget-usd": { type: "string" },
+    profile: { type: "string" },
+    name: { type: "string" },
+    days: { type: "string" },
     run: { type: "boolean" },
     status: { type: "string" },
     in: { type: "string" },
@@ -91,7 +106,37 @@ async function main() {
       store.update((d) => (d.discord = { token }));
       return console.log("✓ token bot Discord disimpan. Set discord.channelId & discord.allowUsers di pralite.config.json");
     }
+    if (sub === "telegram") {
+      const token = o.key ?? prompt("Token bot Telegram (dari @BotFather):") ?? "";
+      if (!token) throw new Error("token kosong");
+      store.update((d) => (d.telegram = { token }));
+      return console.log(`✓ token bot Telegram disimpan. Isi telegram.allowUsers (ID user Telegram kamu) di ${join(cfg.homeDir, "config.json")}, lalu: pralite assistant`);
+    }
   }
+  if (cmd === "logout" && sub === "telegram") return (store.update((d) => delete d.telegram), console.log("✓ logout telegram"));
+
+  if (cmd === "workspace") {
+    const { addWorkspace, listWorkspaces, removeWorkspace } = await import("./assistant/workspaces.ts");
+    if (sub === "add") {
+      const w = addWorkspace(cfg, rest[0] ?? cfg.workspace, o.name);
+      return console.log(`✓ workspace ${w.name} → ${w.path}`);
+    }
+    if (sub === "rm") return (removeWorkspace(cfg, rest[0]), console.log("✓ dihapus"));
+    const all = listWorkspaces(cfg);
+    return console.table(Object.entries(all).map(([name, path]) => ({ name, path })));
+  }
+
+  if (cmd === "profile") {
+    const { listProfiles, loadProfile, profileDir } = await import("./profiles.ts");
+    if (sub === "show") {
+      const p = loadProfile(cfg, rest[0] ?? cfg.goal.defaultProfile);
+      console.log(JSON.stringify(p, null, 2));
+      return console.log(`(timpa/ubah: ${join(profileDir(cfg, p.name), "profile.json")})`);
+    }
+    return console.table(listProfiles(cfg).map((p) => ({ name: p.name, mode: p.mode, tools: p.tools ? p.tools.length : "semua", model: p.models?.main ?? "default", description: p.description })));
+  }
+
+  if (cmd === "assistant" || cmd === "chat") return runAssistant(cmd);
   if (cmd === "logout" && sub === "chatgpt") return (await logoutChatgpt(store), console.log("✓ logout"));
   if (cmd === "logout" && sub === "discord") return (store.update((d) => delete d.discord), console.log("✓ logout discord"));
   if (cmd === "logout" && sub === "claude") {
@@ -143,6 +188,10 @@ async function main() {
 
   if (cmd === "serve") {
     h.start();
+    try {
+      const { addWorkspace } = await import("./assistant/workspaces.ts");
+      addWorkspace(cfg, cfg.workspace);
+    } catch {}
     const s = serve(h, o.port ? Number(o.port) : cfg.port, o.host ?? cfg.gateway.host);
     const shown = s.hostname === "0.0.0.0" || s.hostname === "::" ? "<ip-mesin>" : s.hostname;
     console.log(`pralite jalan → http://${shown}:${s.port}/${s.token ? `?token=${s.token}` : ""}  (workspace ${cfg.workspace})`);
@@ -166,8 +215,11 @@ async function main() {
     if (sub === "add") {
       const title = rest.join(" ");
       if (!title) throw new Error('judul wajib: pralite goal add "..."');
-      const g = h.goals.create({ title, criteria: o.criteria, check_cmd: o.check, budget_tokens: o.budget ? Number(o.budget) : undefined });
-      console.log(`✓ goal ${g.id} (epic ${g.epic_id}) dibuat.`);
+      const g = h.goals.create({
+        title, criteria: o.criteria, check_cmd: o.check, profile: o.profile,
+        budget_tokens: o.budget ? Number(o.budget) : undefined, budget_usd: o["budget-usd"] ? Number(o["budget-usd"]) : undefined,
+      });
+      console.log(`✓ goal ${g.id} (epic ${g.epic_id}, profile ${g.profile}) dibuat.`);
       if (o.run) return runForeground(h, g.id);
       return console.log("Server (pralite serve) akan mengambilnya otomatis, atau: pralite goal run", g.id);
     }
@@ -177,8 +229,9 @@ async function main() {
       h.db.query("UPDATE goals SET status='active' WHERE id=?").run(rest[0]);
       return runForeground(h, rest[0]);
     }
-    if (sub === "budget") return (h.goals.setBudget(rest[0], Number(rest[1])), console.log("ok"));
-    return console.table(h.goals.list().map((g) => ({ id: g.id, status: g.status, title: g.title.slice(0, 40), progress: `${h.beads.progress(g.epic_id).closed}/${h.beads.progress(g.epic_id).total}`, tokens: `${g.used_tokens}/${g.budget_tokens}` })));
+    if (sub === "budget") return (h.goals.setBudget(rest[0], Number(rest[1]), o["budget-usd"] ? Number(o["budget-usd"]) : undefined), console.log("ok"));
+    if (sub === "profile") return (h.goals.setProfile(rest[0], rest[1]), console.log(`✓ profile ${rest[0]}: ${rest[1]}`));
+    return console.table(h.goals.list().map((g) => ({ id: g.id, status: g.status, profile: g.profile ?? "-", title: g.title.slice(0, 40), progress: `${h.beads.progress(g.epic_id).closed}/${h.beads.progress(g.epic_id).total}`, tokens: `${g.used_tokens}/${g.budget_tokens}`, usd: g.used_cost_usd ? g.used_cost_usd.toFixed(3) : "-" })));
   }
 
   if (cmd === "bead") {
@@ -189,13 +242,22 @@ async function main() {
 
   if (cmd === "followup" && sub === "add") {
     const { parseWhen } = await import("./followups.ts");
-    const f = h.followups.schedule({ dueAt: parseWhen(o.in ?? "15m"), note: rest.join(" "), goalId: o.goal, beadId: o.bead, by: "user" });
+    const f = h.followups.schedule({ dueAt: parseWhen(o.in ?? "15m", cfg.timezone), note: rest.join(" "), goalId: o.goal, beadId: o.bead, by: "user" });
     return console.log(`✓ follow-up ${f.id} pada ${new Date(f.due_at).toLocaleString()}`);
   }
 
   if (cmd === "memory") {
-    if (sub === "add") console.log(h.memory.add(rest[0] === "user" ? "user" : "memory", rest.slice(1).join(" ")));
-    return console.log(h.memory.render());
+    const m = h.memory.forProfile(o.profile ?? cfg.goal.defaultProfile);
+    if (sub === "add") console.log(m.add(rest[0], rest.slice(1).join(" ")));
+    return console.log(m.render());
+  }
+
+  if (cmd === "usage") {
+    const u = h.usageSince(Date.now() - Number(o.days ?? 1) * 864e5);
+    console.log(`${o.days ?? 1} hari: ${u.runs} run · input ${u.tin} · cache read ${u.tcr} · cache write ${u.tcw} · output ${u.tout} · cache hit ${(u.hitRate * 100).toFixed(1)}% · $${u.cost.toFixed(4)}`);
+    if (u.byModel.length) console.table(u.byModel.map((m: any) => ({ model: `${m.provider}/${m.model}`, input: m.tin, cacheRead: m.tcr, cacheWrite: m.tcw, output: m.tout, hit: `${(m.hitRate * 100).toFixed(0)}%`, usd: Number(m.cost).toFixed(4) })));
+    if (u.byTool.length) console.table(u.byTool);
+    return;
   }
 
   if (cmd === "status") {
@@ -206,6 +268,53 @@ async function main() {
     return;
   }
   console.log(HELP);
+}
+
+/** Asisten pribadi: `pralite assistant` (Telegram) atau `pralite chat` (terminal). */
+async function runAssistant(mode: "assistant" | "chat") {
+  const { Assistant } = await import("./assistant/assistant.ts");
+  const a = Assistant.load();
+  const consoleNotifier = { send: async (_chat: string, text: string, buttons?: { text: string; data: string }[][]) => console.log(`\n${text}${buttons?.length ? `\n  [tombol] ${buttons.flat().map((b) => `${b.text} → /act ${b.data}`).join("  ")}` : ""}`) };
+  a.notifier = consoleNotifier;
+  if (mode === "chat") {
+    const chatId = "cli";
+    const one = [sub, ...rest].filter(Boolean).join(" ");
+    const handle = async (line: string) => {
+      if (line.startsWith("/act ")) return console.log(await a.action(chatId, line.slice(5).trim()));
+      if (line === "/new") return (await a.newSession(chatId), console.log("🧹 obrolan baru"));
+      console.log(`\n${await a.chat(chatId, line)}`);
+    };
+    a.start();
+    if (one) {
+      await handle(one);
+    } else {
+      console.log("asisten (ketik pesan; /new obrolan baru; /act <data> tekan tombol; Ctrl+D keluar)");
+      process.stdout.write("> ");
+      for await (const line of console) {
+        if (line.trim()) await handle(line.trim());
+        process.stdout.write("> ");
+      }
+    }
+    a.close();
+    process.exit(0);
+  }
+  const token = process.env.TELEGRAM_BOT_TOKEN ?? store.read().telegram?.token;
+  a.start();
+  let tg: import("./integrations/telegram.ts").Telegram | undefined;
+  if (token) {
+    const { Telegram } = await import("./integrations/telegram.ts");
+    tg = new Telegram(a, token);
+    tg.start();
+    console.log(`telegram: aktif${a.cfg.telegram.allowUsers.length ? "" : " — PERINGATAN: telegram.allowUsers kosong, semua pesan ditolak"}`);
+  } else console.log("telegram: belum ada token (pralite login telegram) — reminder hanya dicetak ke konsol");
+  console.log(`asisten jalan (data: ${a.cfg.workspace}, zona waktu ${a.cfg.timezone}, profile ${a.cfg.assistant.profile})`);
+  a.h.bus.on((e) => {
+    if (e.type.startsWith("reminder.") || e.type.startsWith("assistant.") || e.type.startsWith("telegram.")) console.log(`• ${e.type} ${JSON.stringify(e.data ?? {})}`);
+  });
+  const bye = () => { tg?.stop(); a.close(); process.exit(0); };
+  process.on("SIGINT", bye);
+  process.on("SIGTERM", bye);
+  return new Promise(() => {});
 }
 
 /** OAuth Claude Console via CLI resmi `ant` (token disimpan oleh ant, dibaca SDK). */

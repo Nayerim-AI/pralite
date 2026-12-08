@@ -9,9 +9,8 @@ goals, watcher, follow-up, `.beads` bawaan + kanban, memori agen berbatas, dan d
 bun install
 bun run demo                      # demo tanpa API key → http://127.0.0.1:18799
 
-# provider (urutan default: chatgpt → opencode-go → claude, failover otomatis)
-bun src/cli.ts login chatgpt      # Sign in with ChatGPT (pakai ChatGPT plan)
-bun src/cli.ts login opencode-go  # API key OpenCode Go (atau --from-opencode / env OPENCODE_API_KEY)
+# provider (urutan default: claude-code → claude, failover otomatis)
+claude auth login --claudeai     # provider utama, pakai langganan Claude
 bun src/cli.ts login claude       # OAuth Claude Console via `ant auth login` (atau --key / env ANTHROPIC_API_KEY)
 bun src/cli.ts providers
 
@@ -28,15 +27,75 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Watcher** | Tiap langkah run disimpan (pesan, checkpoint, heartbeat). Run macet di-abort & dilanjutkan; run dari proses yang mati ditandai `interrupted` dan dilanjutkan; goal tanpa pemilik (lease habis) diambil alih; perubahan `.beads/` dari luar membangunkan goal. |
 | **Follow-up** | Agen: `followup_schedule(when, note, block_bead)`. User: dashboard / CLI. Saat jatuh tempo bead dibuka lagi dan goal dibangunkan. Heartbeat opsional dari `HEARTBEAT.md`. |
 | **.beads + Kanban** | `.beads/issues.jsonl` format ekspor `bd` (id `hx-abc`, anak `hx-abc.1`, dependency `blocks/parent-child/discovered-from/related`). Kanban drag-and-drop di dashboard. |
-| **Memori agen** | `MEMORY.md` (catatan agen) & `USER.md` (profil user) di `.pralite/memory`, berbatas karakter; agen harus merangkum kalau penuh. Context window dialokasikan: system 10% · memori 5% · brief 15% · history 70%; history diringkas otomatis dengan lineage. |
-| **Dashboard** | KPI, goals (progres & budget), aktivitas live (SSE), kanban, runs + transkrip, follow-up, memori & alokasi context. |
+| **Profile** | Persona + allowlist tool + model per keperluan + aturan nanya-balik. Bawaan: `coder`, `reviewer` (tanpa shell, tidak mengedit), `researcher` (tanpa shell), `ops`, `asisten` (chat). Timpa/tambah di `~/.pralite/profiles/<nama>/profile.json`. Evaluasi goal dikerjakan `reviewer` (coder → reviewer). |
+| **Memori 3 lapis** | `~/.pralite/USER.md` (preferensi user, semua profile) · `~/.pralite/profiles/<nama>/MEMORY.md` (pelajaran profile, lintas proyek) · `<workspace>/.pralite/memory/PROJECT.md` (fakta proyek). Berbatas karakter, ditulis atomik. Memori 2 file lama dimigrasi otomatis. |
+| **Hemat token** | Prompt caching (bagian stabil system di depan + breakpoint; Claude `cache_control`, ChatGPT `prompt_cache_key`). Output tool lama dipangkas jadi stub **per batch** (`recall("#m<id>")` mengambil isi lengkap). Compaction di batas absolut (default 40k token) memakai model murah. Catatan serah-terima antar-bead. |
+| **Biaya** | Usage dinormalisasi `input / cacheRead / cacheWrite / output` untuk semua provider. Tabel harga di `pricing` → biaya per run/goal/hari & cache hit rate (`pralite usage`, dashboard). Budget goal dihitung dalam token berbobot (+ `budget_usd` opsional). |
+| **Asisten** | Proses terpisah `pralite assistant` (Telegram): reminder (dikirim tanpa LLM, tidak dobel, berulang, snooze, tanda "terlambat"), todo someday + rekap mingguan, catatan, `search_history`, sesi auto-reset harian/diam lama/`/new`, delegasi ke worker di proyek lain. |
+| **Keamanan shell** | Kredensial (token provider/bot) tidak diwariskan ke shell agen. Opsional `tools.sandbox: "bwrap" \| "docker"`: hanya workspace yang bisa ditulis, `~/.pralite`, `~/.ssh`, kredensial Anthropic/OpenCode disembunyikan, jaringan bisa diputus. |
+| **Dashboard** | KPI, goals (progres, budget, biaya, profile), aktivitas live (SSE), kanban, runs + transkrip (+ cache hit & biaya), follow-up, memori 3 lapis, alokasi context & pemakaian 24 jam. |
 
-**Catatan Claude:** login memakai OAuth Claude Console (CLI resmi `ant`), ditagih ke organisasi Console per token — bukan ke langganan claude.ai Pro/Max. Default model `claude-opus-5-5`, effort `high`, thinking adaptif, server-side fallback saat ditolak classifier. Atur di `provider.claude` pada config.
+**Catatan fallback Claude Console:** login memakai OAuth Claude Console (CLI resmi `ant`), ditagih ke organisasi Console per token — bukan ke langganan claude.ai Pro/Max. Default model `claude-opus-5-5`, effort `high`, thinking adaptif, server-side fallback saat ditolak classifier. Atur di `provider.claude` pada config.
 
-Konfigurasi: `pralite.config.json` di workspace (lihat `DEFAULTS` di `src/config.ts`).
-Kredensial: `~/.pralite/auth.json` (di luar repo). Data run: `<workspace>/.pralite/pralite.db`.
+### Claude Code dengan langganan pribadi
 
-`bun test` — 12 test (beads, memori, goals, watcher resume/stall, follow-up, parser SSE, failover, compaction).
+Pasang Claude Code resmi dan jalankan `claude auth login --claudeai` di akun OS yang menjalankan Pralite. Cek login dengan `claude auth status`. Kalau sudah punya override `provider.order`, samakan urutannya dengan default berikut di `pralite.config.json` di workspace atau `~/.pralite/config.json` untuk asisten pribadi:
+
+```json
+{
+  "provider": {
+    "order": ["claude-code", "claude"],
+    "claudeCode": { "model": "sonnet", "cheapModel": "haiku" }
+  }
+}
+```
+
+Coba dengan `bun src/cli.ts chat "Balas OK"`. Jika CLI tidak tersedia, login atau kuota bermasalah, atau terjadi gangguan sementara yang dikenali, Pralite beralih ke Claude Console jika kredensial Console tersedia. Pemakaian fallback ditagih ke Console. Provider `chatgpt` dan `opencode-go` bisa ditambahkan lewat `provider.order`. Claude Code menangani OAuth sendiri dan provider mengecek jenis login sebelum mengirim prompt. Status `available` di daftar provider menandakan biner CLI ditemukan.
+
+Pralite membuka proses baru per request dan mengirim riwayatnya sendiri. Tool bawaan Claude Code dan MCP dinonaktifkan. Jika model meminta tool Pralite, harness Pralite tetap memvalidasi dan menjalankannya. Jawaban tampil setelah CLI selesai. Penggunaan headless mengikuti aturan kuota dan usage credits akun Claude.
+
+
+Konfigurasi: `~/.pralite/config.json` (global) lalu `pralite.config.json` di workspace (lihat `DEFAULTS` di `src/config.ts`). Zona waktu user: `timezone` (default `Asia/Jakarta`) — waktu ISO tanpa offset ditafsirkan di zona ini, bukan zona server.
+Kredensial: `~/.pralite/auth.json` (di luar repo). Data run: `<workspace>/.pralite/pralite.db`. Folder global bisa dipindah dengan env `PRALITE_HOME`.
+
+`bun test` — 43 test (beads, memori 3 lapis & migrasi, goals, profile & reviewer, watcher, follow-up, parser SSE, failover, caching & biaya, stub/recall, compaction model murah, sandbox, asisten, delegasi, Telegram).
+
+## Profile
+
+```bash
+bun src/cli.ts profile list
+bun src/cli.ts goal add "Riset library PDF" --profile researcher --budget-usd 2
+```
+
+`~/.pralite/profiles/coder/profile.json` (field yang tidak diisi mengikuti bawaan):
+
+```json
+{
+  "models": { "main": "claude/claude-opus-5-5", "summarize": "claude/claude-haiku-5-5" },
+  "askBack": "when_ambiguous",
+  "budgetTokens": 3000000
+}
+```
+
+Field: `mode` (`worker`/`chat`), `persona`, `description`, `tools` (allowlist nama tool), `models.{main,summarize,classify}`, `askBack` (`always`/`when_ambiguous`/`never`), `budgetTokens`. Salah ketik nama field/tool langsung error.
+
+## Asisten pribadi (Telegram)
+
+```bash
+bun src/cli.ts login telegram --key <token dari @BotFather>
+# ~/.pralite/config.json
+#   { "telegram": { "allowUsers": ["<id user Telegram kamu>"] }, "timezone": "Asia/Jakarta" }
+bun src/cli.ts workspace add ~/proyek/x            # proyek yang boleh diberi pekerjaan (serve mendaftar otomatis)
+bun src/cli.ts assistant                           # jalan terus (taruh di VPS / systemd)
+bun src/cli.ts chat "jam 10 ingetin standup"       # coba dari terminal tanpa Telegram
+```
+
+- **Reminder**: LLM hanya menerjemahkan waktu (wajib ISO dengan offset); scheduler biasa yang mengirim, jadi tetap jalan walau provider error. Tombol: selesai / +10 mnt / +1 jam.
+- **Delegasi**: "tolong benerin bug login di proyek x" → goal ditulis ke DB proyek itu (`profile` coder/researcher/ops, `origin=assistant`), dikerjakan worker lalu diperiksa reviewer; kabar balik masuk Telegram. Profile yang punya shell minta konfirmasi tombol dulu. Secara default asisten menjalankan worker proyek itu di prosesnya sendiri (`assistant.hostWorkers`); kalau `pralite serve` proyek itu sedang jalan, lease mencegah dobel.
+- **Sesi**: reset jam 04:00 (zona waktu user), setelah diam 3 jam, atau `/new`. Ringkasan sesi (model murah) dibawa ke sesi berikutnya dan bisa dicari (`search_history`).
+- Perintah: `/today`, `/todo`, `/new`, `/help`.
+
+**Sebelum jalan di VPS:** set `tools.sandbox` ke `bwrap` (atau `docker`) di config worker, jalankan sebagai user Unix tanpa sudo, dan biarkan dashboard di `127.0.0.1` (akses lewat SSH tunnel / Tailscale).
 
 ## Akses dari jaringan (token)
 

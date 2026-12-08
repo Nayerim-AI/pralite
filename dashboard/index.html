@@ -66,7 +66,7 @@
         <div id="memBars"></div>
         <form id="memForm" class="row">
           <label class="sr" for="memTarget">target</label>
-          <select id="memTarget" name="target"><option value="memory">MEMORY</option><option value="user">USER</option></select>
+          <select id="memTarget" name="target"><option value="project">PROJECT</option><option value="profile">PROFILE</option><option value="user">USER</option></select>
           <label class="sr" for="memText">entri</label>
           <input id="memText" name="text" placeholder="tambah entri memori" required />
           <button type="submit">simpan</button>
@@ -99,7 +99,10 @@
         <label>perintah cek <input name="check_cmd" placeholder="mis. bun test" /></label>
         <label>budget token <input name="budget_tokens" type="number" placeholder="2000000" /></label>
       </div>
-      <label>model <select name="model" id="newModel"></select></label>
+      <div class="row">
+        <label>profile <select name="profile" id="newProfile"></select></label>
+        <label>model <select name="model" id="newModel"></select></label>
+      </div>
       <div class="row end">
         <button type="button" id="newCancel">batal</button>
         <button type="submit" class="primary" value="ok">mulai</button>

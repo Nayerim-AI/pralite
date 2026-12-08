@@ -136,7 +136,9 @@ function render() {
   const act = S.providers.find((p) => p.active);
   $("#slModel").textContent = act ? `${act.name}/${act.model}` : "tanpa provider";
   $("#slRuns").textContent = `${S.runs.filter((r) => r.status === "running").length} run`;
-  $("#slTok").textContent = `${short(S.tokens.tin + S.tokens.tout)} token 24 jam`;
+  const T = S.tokens;
+  $("#slTok").textContent = `${short(T.tin + T.tcr + T.tcw + T.tout)} token 24 jam · cache ${Math.round(T.hitRate * 100)}%${T.cost ? ` · $${T.cost.toFixed(2)}` : ""}`;
+  $("#slTok").title = `input ${fmt.format(T.tin)} · cache read ${fmt.format(T.tcr)} · cache write ${fmt.format(T.tcw)} · output ${fmt.format(T.tout)}`;
   $("#slProc").textContent = `${(S.process.rss / 1e6).toFixed(0)} MB · ${S.owner.split(":")[0]}`;
 }
 
@@ -268,7 +270,7 @@ function prosesHtml(gl, cs) {
   const cells = cs
     .map((b, i) => {
       const rs = runsOf(b.id);
-      const tok = rs.reduce((s, r) => s + r.tokens_in + r.tokens_out, 0);
+      const tok = rs.reduce((s, r) => s + r.tokens_in + r.tokens_out + (r.tokens_cache_read ?? 0) + (r.tokens_cache_write ?? 0), 0);
       const stepN = rs.reduce((s, r) => s + r.step, 0);
       const open = openCells.has(b.id);
       const waitFor = (b.dependencies ?? []).filter((d) => d.type === "blocks").map((d) => cs.findIndex((c) => c.id === d.depends_on_id) + 1).filter((n) => n > 0 && cs[n - 1].status !== "closed");
@@ -322,7 +324,7 @@ function renderNotebook() {
       <h1>${esc(gl.title)}</h1>
       <span class="actions">${canPause ? `<button data-act="pause">jeda</button>` : gl.status !== "done" ? `<button data-act="resume">lanjutkan</button>` : ""}</span>
     </div>
-    <p class="gmeta">${done}/${cs.length} langkah · ${short(gl.used_tokens)} dari ${short(gl.budget_tokens)} token · ${esc(gl.model ?? "model default")}<span class="crit" title="${esc(gl.criteria)}"> · target: ${esc(gl.criteria.slice(0, 120))}</span></p>
+    <p class="gmeta">${done}/${cs.length} langkah · ${short(gl.used_tokens)} dari ${short(gl.budget_tokens)} token${gl.used_cost_usd ? ` · $${gl.used_cost_usd.toFixed(3)}${gl.budget_usd != null ? ` / $${gl.budget_usd}` : ""}` : ""} · ${esc(gl.profile ?? "coder")}${gl.origin === "assistant" ? " (dari asisten)" : ""} · ${esc(gl.model ?? "model default")}<span class="crit" title="${esc(gl.criteria)}"> · target: ${esc(gl.criteria.slice(0, 120))}</span></p>
     <div class="now ${now.cls}">
       <span class="dot" aria-hidden="true"></span>
       <div class="txt">${esc(now.text)}${now.why ? `<div class="why">${esc(now.why.slice(0, 240))}</div>` : ""}${now.err ? `<div class="why">${esc(now.err)}</div>` : ""}</div>
@@ -359,7 +361,13 @@ function renderModelSelects() {
   const lm = $("#goalModel");
   lm.innerHTML = modelOptions(`ikut default${models.current ? ` (${models.current.split("/").pop()})` : ""}`, gl?.model);
   lm.value = gl?.model ?? "";
-  $("#newModel").innerHTML = modelOptions("ikut default");
+  $("#newModel").innerHTML = modelOptions("ikut default (atau model profile)");
+  const np = $("#newProfile");
+  if (np && S?.profiles) {
+    const cur = np.value || "coder";
+    np.innerHTML = S.profiles.filter((p) => p.mode === "worker").map((p) => `<option value="${esc(p.name)}" title="${esc(p.description)}">${esc(p.name)} — ${esc(p.description)}</option>`).join("");
+    np.value = cur;
+  }
 }
 
 // ---------- inspektur ----------
@@ -403,22 +411,34 @@ async function showDiff(path) {
 const meter = (v, max) => `<div class="meter ${v / max > 0.8 ? "hi" : ""}"><i style="width:${max ? Math.min(100, (v / max) * 100) : 0}%"></i></div>`;
 function renderMemory() {
   const m = S.memory;
-  const one = (k, label) => `<div class="membar"><div class="h"><span>${label}</span><span class="muted">${fmt.format(m[k].used)} / ${fmt.format(m[k].cap)}</span></div>${meter(m[k].used, m[k].cap)}</div>`;
-  $("#memBars").innerHTML = one("memory", "MEMORY.md") + one("user", "USER.md");
+  const L = { user: "USER (global)", profile: `PROFILE ${m.profile}`, project: "PROJECT (workspace)" };
+  const keys = Object.keys(m.usage);
+  const one = (k) => `<div class="membar"><div class="h"><span>${esc(L[k] ?? k)}</span><span class="muted">${fmt.format(m.usage[k].used)} / ${fmt.format(m.usage[k].cap)}</span></div>${meter(m.usage[k].used, m.usage[k].cap)}</div>`;
+  $("#memBars").innerHTML = keys.map(one).join("");
   const list = (t, arr) => (arr.length ? `<ul class="entries">${arr.map((e) => `<li><span>${esc(e)}</span><button class="link" data-mem-rm="${t}" data-text="${esc(e)}" title="hapus" aria-label="hapus entri">✗</button></li>`).join("")}</ul>` : `<p class="muted small">(kosong)</p>`);
-  $("#memEntries").innerHTML = `<div class="lbl">MEMORY</div>${list("memory", m.entries.memory)}<div class="lbl">USER</div>${list("user", m.entries.user)}`;
+  $("#memEntries").innerHTML = keys.map((k) => `<div class="lbl">${esc(L[k] ?? k)}</div>${list(k, m.entries[k] ?? [])}`).join("");
   const c = m.context;
+  const T = S.tokens;
   $("#ctxBars").innerHTML =
     [["system", "system + AGENTS.md"], ["memory", "memori"], ["brief", "brief goal"], ["history", "riwayat"]]
       .map(([k, l]) => `<div class="membar"><div class="h"><span>${l}</span><span class="muted">${Math.round(c.alloc[k] * 100)}% · ${fmt.format(c[k])}</span></div>${meter(c.alloc[k], 1)}</div>`)
-      .join("") + `<p class="muted small">window ${fmt.format(c.total)} token · riwayat diringkas di ${Math.round(c.compactAt * 100)}%</p>`;
+      .join("") +
+    `<p class="muted small">window ${fmt.format(c.total)} token · riwayat diringkas di ${fmt.format(Math.min(c.history * c.compactAt, c.compactTokens))} token · output tool lama dipangkas per ${fmt.format(c.stubBatchTokens)} token</p>` +
+    `<div class="lbl">PEMAKAIAN 24 JAM</div>` +
+    `<p class="small">cache hit ${Math.round(T.hitRate * 100)}% · $${(T.cost ?? 0).toFixed(4)} · ${T.runs} run</p>` +
+    (T.byModel.length ? `<table class="small"><tbody>${T.byModel.map((x) => `<tr><td>${esc(x.provider + "/" + x.model)}</td><td class="r">${short(x.tin + x.tcr + x.tcw)} in</td><td class="r">${Math.round(x.hitRate * 100)}%</td><td class="r">$${Number(x.cost).toFixed(3)}</td></tr>`).join("")}</tbody></table>` : "") +
+    (T.byTool.length ? `<p class="muted small">output tool terbesar: ${T.byTool.slice(0, 5).map((x) => `${esc(x.name)} ${short(x.tokens)}`).join(" · ")}</p>` : "");
 }
 
 function renderRuns() {
   const rs = S.runs.filter((r) => !sel || r.goal_id === sel);
   $("#runs").innerHTML =
-    `<thead><tr><th>run</th><th>jenis</th><th>bead</th><th>model</th><th class="r">lgkh</th><th class="r">token</th></tr></thead><tbody>` +
-    rs.map((r) => `<tr data-run="${r.id}" title="${esc(r.status)}${r.error ? " · " + esc(r.error) : ""}"><td>${g(r.status === "done" ? "done" : r.status === "running" ? "running" : r.status === "failed" ? "failed" : "paused")} ${r.id.slice(4, 10)}</td><td>${r.kind}</td><td>${r.bead_id ?? "—"}</td><td class="muted">${esc(r.model ?? "")}</td><td class="r">${r.step}</td><td class="r">${short(r.tokens_in + r.tokens_out)}</td></tr>`).join("") +
+    `<thead><tr><th>run</th><th>jenis</th><th>bead</th><th>model</th><th class="r">lgkh</th><th class="r">token</th><th class="r">cache</th><th class="r">$</th></tr></thead><tbody>` +
+    rs.map((r) => {
+      const inp = r.tokens_in + (r.tokens_cache_read ?? 0) + (r.tokens_cache_write ?? 0);
+      const hit = inp ? Math.round(((r.tokens_cache_read ?? 0) / inp) * 100) : 0;
+      return `<tr data-run="${r.id}" title="${esc(r.status)}${r.profile ? " · " + esc(r.profile) : ""}${r.error ? " · " + esc(r.error) : ""}"><td>${g(r.status === "done" ? "done" : r.status === "running" ? "running" : r.status === "failed" ? "failed" : "paused")} ${r.id.slice(4, 10)}</td><td>${r.kind}${r.profile && r.profile !== "coder" ? `<span class="muted">·${esc(r.profile)}</span>` : ""}</td><td>${r.bead_id ?? "—"}</td><td class="muted">${esc(r.model ?? "")}</td><td class="r">${r.step}</td><td class="r">${short(inp + r.tokens_out)}</td><td class="r">${hit}%</td><td class="r">${r.cost_usd ? r.cost_usd.toFixed(3) : "—"}</td></tr>`;
+    }).join("") +
     `</tbody>`;
 }
 
