@@ -28,6 +28,14 @@ import { Items, type Item } from "./items.ts";
 import { assistantTools } from "./tools.ts";
 import { resolveWorkspace } from "./workspaces.ts";
 
+/** prompt pemadatan riwayat chat asisten — beda dari riwayat kerja agen: status item jangan dibekukan di ringkasan */
+const CHAT_COMPACT_SYSTEM =
+  "Kamu meringkas percakapan asisten pribadi (bahasa Indonesia, maksimal 250 kata). Tulis: permintaan user, keputusan & preferensi, " +
+  "item yang dibuat/diubah (judul + id saja), dan pertanyaan user yang BELUM dijawab. " +
+  "JANGAN tulis status reminder/todo/delegasi (pending, terkirim, selesai, \"perlu dicek\") — status berubah di luar chat dan selalu diambil dari tool. " +
+  "Kalau transkrip memuat ringkasan lama, buang hal yang sudah beres atau sudah dijawab; jangan mewariskan tindak lanjut basi. " +
+  "Jangan menambahkan langkah berikutnya yang tidak diminta user.";
+
 export interface Button {
   text: string;
   data: string;
@@ -173,7 +181,11 @@ export class Assistant {
       s = undefined;
     }
     const at = Date.now();
-    const prompt = `[${fmtLocal(at, this.tz)} ${tzLabel(this.tz)}] ${text}`;
+    const notes = this.items.drainNotes(chatId, at);
+    const noteBlock = notes.length
+      ? `[Kejadian di luar chat sejak pesan terakhir — sudah terjadi, tidak perlu dicek/ditanyakan lagi:\n${notes.map((n) => `• ${fmtLocal(n.at, this.tz, false)} ${n.text}`).join("\n")}]\n`
+      : "";
+    const prompt = `[${fmtLocal(at, this.tz)} ${tzLabel(this.tz)}] ${noteBlock}${text}`;
     const profile = this.profile();
     const tools = assistantTools().filter((t) => !profile.tools || profile.tools.includes(t.def.name));
     const extra = { assistant: this, chatId };
@@ -198,7 +210,7 @@ export class Assistant {
     // riwayat panjang → ringkas pesan lama, sisakan beberapa terakhir
     const n = (this.h.db.query("SELECT COUNT(*) n FROM messages WHERE run_id=? AND compacted=0").get(s.run_id) as any).n;
     if (n > this.cfg.assistant.maxMessages)
-      await maybeCompact(this.h, s.run_id, undefined, { summarize: parsePick(profile.models?.summarize) }, undefined, { keep: this.cfg.memory.keepRecent }).catch((e) =>
+      await maybeCompact(this.h, s.run_id, undefined, { summarize: parsePick(profile.models?.summarize) }, undefined, { keep: this.cfg.memory.keepRecent, system: CHAT_COMPACT_SYSTEM }).catch((e) =>
         this.h.bus.emit("assistant.error", {}, { error: `compaction: ${e?.message ?? e}` }),
       );
     return reply;
@@ -271,6 +283,8 @@ export class Assistant {
       "- Peringatan sebelum jatuh tempo (\"ingetin sehari sebelumnya\") → `alerts` di reminder yang SAMA (mis. -P1D), bukan reminder terpisah. Kalau user minta hal yang sama untuk reminder lain, ubah reminder itu dengan reminder_update.",
       "- Sebelum bilang \"udah kepasang\", cek `next` di hasil tool. Kalau jadwalnya tidak sesuai maksud user atau ada `warnings`, perbaiki dulu. Kalau ragu, coba dulu pakai dry_run=true.",
       "- Hal tanpa waktu (\"mau baca X, nggak tau kapan\") → todo_add, bukan reminder. Catatan/info → note_add.",
+      "- Status reminder/todo/delegasi berubah di luar chat (terkirim, tombol ditekan, diubah dari dashboard). Kejadiannya disisipkan di awal pesan user sebagai [Kejadian di luar chat …] — itu sudah final. Jangan menanyakan atau menawarkan cek status yang tidak diminta user, dan jangan mengulang tawaran yang sama di balasan berikutnya. Kalau benar-benar perlu status terbaru, pakai reminder_list / delegation_status.",
+      "- Reminder dikirim otomatis oleh sistem pada waktunya; setelah reminder_add cukup konfirmasi waktunya, jangan bilang \"nanti gua kabari hasilnya\" (itu hanya untuk delegate).",
       "- Pertanyaan soal obrolan lama → search_history.",
       "- Pekerjaan teknis di proyek (kode, bug, server, riset dokumen) → delegate ke worker: coder (kode), researcher (riset/dokumen), ops (server). Hasilnya diperiksa reviewer otomatis; kabari user bahwa nanti dikabari.",
       "- Kalau delegate menjawab menunggu konfirmasi, bilang ke user untuk menekan tombol — jangan bilang sudah jalan.",
@@ -313,15 +327,18 @@ export class Assistant {
       const it = this.items.must(a);
       if (it.kind === "reminder" && it.repeat) return `🔁 "${it.title}" berulang (${describeRepeat(it.repeat)}) — tetap dijadwalkan berikutnya ${this.fmt(it.due_at!)}`;
       this.items.update(a, { status: "done" });
+      this.items.note(chatId, `✓ user menandai "${it.title}" selesai (tombol) (${it.id})`);
       return `✓ "${it.title}" ditandai selesai`;
     }
     if (kind === "snz" || kind === "snc") {
       const it = this.items.snooze(a, Number(b) || 10, Date.now(), { copy: kind === "snc" });
+      this.items.note(chatId, `⏰ user menunda "${it.title}" → ${this.fmt(it.due_at!)} (tombol) (${it.id})`);
       return `⏰ ditunda → ${this.fmt(it.due_at!)}: ${it.title}`;
     }
     if (kind === "skip") {
       const it = this.items.skip(a, Number(b));
       if (!it) return "kemunculan itu sudah lewat/berubah — tidak ada yang dilewati";
+      this.items.note(chatId, `✓ user bilang "${it.title}" sudah beres; jatuh tempo ${this.fmt(Number(b))} dilewati (tombol) (${it.id})`);
       return it.status === "pending" && it.repeat ? `✓ dilewati — berikutnya ${this.fmt(it.due_at!)}: ${it.title}` : `✓ "${it.title}" beres, reminder-nya tidak dikirim`;
     }
     if (kind === "dlg") {
@@ -330,9 +347,11 @@ export class Assistant {
       if (d.status !== "pending_confirm") return `delegasi ini sudah ${d.status}`;
       if (a === "no") {
         this.h.db.query("UPDATE delegations SET status='rejected', updated_at=? WHERE id=?").run(now(), d.id);
+        this.items.note(chatId, `❌ user membatalkan delegasi "${d.title}" (tombol) (${d.id})`);
         return `❌ dibatalkan: ${d.title}`;
       }
       const g = this.createGoal(d);
+      this.items.note(chatId, `🚀 user mengonfirmasi delegasi "${d.title}" — sudah berjalan, goal ${g.id} (${d.id})`);
       return `🚀 dikirim ke ${d.profile} di ${d.workspace} (goal ${g.id}). Nanti gua kabarin hasilnya.`;
     }
     return "aksi tidak dikenal";
@@ -477,6 +496,7 @@ export class Assistant {
       );
       const s = this.openSession(chat);
       if (s) this.log(s.id, "assistant", msg, Date.now());
+      this.items.note(chat, `📨 kabar delegasi "${d.title}" terkirim ke user: ${data.status}${report ? " (laporan terlampir; detail via delegation_status report=true)" : ""} (${d.id})`);
     }
     return msg;
   }
@@ -606,6 +626,7 @@ export class Assistant {
             { text: "Ingetin 1 jam lagi", data: `snc:${it.id}:60` },
           ]]);
           this.items.markAlertSent(it, act.index);
+          this.items.note(chat, `⚠️ alert "${it.title}" terkirim (jatuh tempo ${this.fmt(it.due_at!)}) (${it.id})`, at);
           this.h.bus.emit("reminder.alert", {}, { id: it.id, title: it.title, due_at: it.due_at });
           continue;
         }
@@ -616,6 +637,7 @@ export class Assistant {
         ]];
         await this.notifier.send(chat, this.reminderText(it, at), buttons);
         const next = this.items.markSent(it, at);
+        this.items.note(chat, `⏰ reminder "${it.title}" terkirim ke user${next ? `; berikutnya ${this.fmt(next)}` : ""} (${it.id})`, at);
         this.h.bus.emit("reminder.sent", {}, { id: it.id, title: it.title, next });
       } catch (e: any) {
         const retry = this.items.markFailed(it, at);

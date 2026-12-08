@@ -141,7 +141,7 @@ export async function maybeCompact(
   goalId: string | undefined,
   models: ModelChoice,
   signal?: AbortSignal,
-  force?: { keep: number },
+  force?: { keep: number; system?: string },
 ) {
   const rows = h.db.query("SELECT id, body FROM messages WHERE run_id=? AND compacted=0 ORDER BY (summary_of IS NULL), id").all(runId) as { id: number; body: string }[];
   const limit = Math.min(contextBudget(h.cfg).history * h.cfg.memory.compactAt, h.cfg.memory.compactTokens);
@@ -163,8 +163,9 @@ export async function maybeCompact(
   const res = await h.provider.chat(
     {
       system:
+        force?.system ??
         "Kamu meringkas riwayat kerja agen. Pertahankan: keputusan, file yang diubah, hasil perintah penting, error, apa yang sudah selesai dan langkah berikutnya. " +
-        "Sebutkan rujukan #m<id> untuk output penting supaya bisa diambil lagi dengan recall. Maksimal 400 kata.",
+          "Sebutkan rujukan #m<id> untuk output penting supaya bisa diambil lagi dengan recall. Maksimal 400 kata.",
       messages: [{ role: "user", content: transcript.slice(-Math.min(limit, contextBudget(h.cfg).history) * 4) }],
       tools: [],
       sessionId: `${runId}-compact`,

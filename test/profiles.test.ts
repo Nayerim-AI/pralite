@@ -398,6 +398,28 @@ describe("asisten", () => {
     expect(await a.action("42", `skip:${id}:${it.due_at}`)).toMatch(/sudah lewat/);
   });
 
+  test("kejadian di luar chat (reminder terkirim, tombol) disisipkan sekali ke pesan berikutnya; ringkasan chat tanpa status", async () => {
+    const { a, p } = await assistant(() => ({ text: "oke" }), { assistant: { hostWorkers: false, maxMessages: 4 } as any, memory: { keepRecent: 2 } as any });
+    await a.chat("42", "halo");
+    const r = a.items.addReminder({ title: "Ke gudang puzle", dueAt: Date.now() - 1000, tz: "Asia/Jakarta", chatId: "42" });
+    await a.tick();
+    await a.action("42", `done:${r.id}`);
+    await a.chat("42", "lanjut");
+    const userMsg = (req: any) => String(req.messages.filter((m: any) => m.role === "user").at(-1).content);
+    const chats = () => p.reqs.filter((q: any) => !/Kamu meringkas/.test(q.system ?? ""));
+    const withNotes = p.reqs.map(userMsg).find((c) => c.includes("Kejadian di luar chat"))!;
+    expect(withNotes).toContain(`⏰ reminder "Ke gudang puzle" terkirim`);
+    expect(withNotes).toMatch(/lanjut$/);
+    // sekali saja
+    await a.chat("42", "terus");
+    expect(userMsg(chats().at(-1))).not.toContain("Kejadian di luar chat");
+    const { stripStamp } = await import("../src/monitor.ts");
+    expect(stripStamp(withNotes)).toBe("lanjut");
+    // pemadatan riwayat chat memakai prompt khusus (tanpa status item)
+    const compact = p.reqs.find((q: any) => /percakapan asisten pribadi/.test(q.system ?? "") && /JANGAN tulis status/.test(q.system ?? ""));
+    expect(compact).toBeDefined();
+  });
+
   test("reminder: gagal kirim → retry dengan backoff; klaim basi dilepas; terlambat ditandai; tombol snooze/selesai", async () => {
     const { a, sent } = await assistant(() => ({ text: "ok" }));
     const t0 = Date.now();
