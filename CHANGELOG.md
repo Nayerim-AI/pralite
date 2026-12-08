@@ -20,6 +20,11 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
   dan `warnings` untuk jebakan umum (mis. `BYMONTHDAY=31` yang dilewati di bulan pendek). `dry_run=true` menghitung
   jadwal tanpa menyimpan.
 - Dashboard: label aturan yang mudah dibaca, input alert, dan daftar kejadian berikutnya di tiap reminder.
+- **Ganti model dari semua halaman dashboard**: dropdown model default workspace (`#globalModel`) kini tampil di
+  header seluruh halaman (tidak lagi hanya di `#/goal`); kontrol ganti model asisten (`POST /api/assistant/model`,
+  otomatis disinkronkan ke proses `pralite assistant` yang sedang berjalan) di halaman **Chat**, **Asisten**, dan
+  **Sistem**; serta pengaturan model per profile (`POST /api/profiles/:name/model`) dan input ID model manual di
+  halaman **Sistem**.
 
 ### Diperbaiki
 - **Asisten tidak lagi menanyakan status reminder berulang-ulang.** Kejadian di luar chat (reminder/alert terkirim,
