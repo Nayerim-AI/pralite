@@ -6,6 +6,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Knowledge base riwayat kerja**: `pralite kb import|status|search|read|clear` mengimpor catatan kurasi (`Proyek/<Topik>.md`, `Perjalanan.md`, `Pelajaran.md`) ke `~/.pralite/kb/` dengan sensor kredensial. Agen worker dan asisten mendapat katalog topik di prompt serta tool baca-saja `kb_search` dan `kb_read`; topik dicocokkan ke workspace lewat `aliases`.
+
 ## [0.8.2] — 2026-12-09
 
 ### Diubah

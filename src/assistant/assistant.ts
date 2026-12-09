@@ -24,6 +24,7 @@ import { hasShell, loadProfile, type Profile } from "../profiles.ts";
 import { parsePick, type Provider } from "../providers/index.ts";
 import { fmtLocal, isoLocal, lastBoundary, zonedParts } from "../time.ts";
 import { describeRepeat } from "../recur.ts";
+import { KnowledgeBase } from "../kb.ts";
 import { Items, type Item } from "./items.ts";
 import { assistantTools } from "./tools.ts";
 import { resolveWorkspace } from "./workspaces.ts";
@@ -326,6 +327,7 @@ export class Assistant {
       "",
       "# MEMORI",
       fitTokens(this.h.memory.forProfile(profile.name, false).renderPrompt(), 1500),
+      ...kbBlock(this.h.cfg),
       "",
       `# AGENDA (saat sesi mulai, ${fmtLocal(t, this.tz, false)} ${p.d}/${p.mo}; untuk data terbaru pakai reminder_list / todo_list)`,
       today.length ? today.map((r) => `- ${fmtLocal(r.due_at!, this.tz, false)} ${r.title}${r.repeat ? ` (${describeRepeat(r.repeat)})` : ""} [${r.id}]`).join("\n") : "- (tidak ada reminder hari ini)",
@@ -731,4 +733,10 @@ export class Assistant {
       .send(chat, `📋 Rekap mingguan — masih ada ${todos.length} hal yang belum:\n${todos.slice(0, 15).map((t) => `• ${t.title}${t.progress ? ` (${t.progress})` : ""}`).join("\n")}\nLagi senggang? Ambil satu 😉`)
       .catch(() => {});
   }
+}
+
+/** katalog knowledge base untuk prompt asisten (kosong kalau belum diimpor) */
+function kbBlock(cfg: Config): string[] {
+  const kb = new KnowledgeBase(cfg).renderPrompt();
+  return kb ? ["", fitTokens(kb, 600)] : [];
 }

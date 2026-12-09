@@ -15,6 +15,7 @@ import { now, shortId } from "./db.ts";
 import type { Harness } from "./harness.ts";
 import { contextBudget, fitTokens } from "./memory.ts";
 import { HANDOFF } from "./agent/tools.ts";
+import { KnowledgeBase } from "./kb.ts";
 import { loadProfile, type AskBack, type Profile } from "./profiles.ts";
 import { isoLocal } from "./time.ts";
 
@@ -424,7 +425,8 @@ export class Goals {
     }
     if (bead) brief += `\n\n## BEAD AKTIF ${bead.id}\n${bead.title}\n${scrubToolMisfire(bead.description ?? "")}${bead.notes ? `\nCatatan:\n${scrubToolMisfire(bead.notes.slice(-2000))}` : ""}`;
     brief += `\n\nWaktu sekarang: ${isoLocal(Date.now(), h.cfg.timezone)}`;
-    const stable = `${fitTokens(base, b.system)}\n\n# MEMORI\n${fitTokens(h.memory.forProfile(profile.name).renderPrompt(), b.memory)}\n\n`;
+    const kb = new KnowledgeBase(h.cfg).renderPrompt();
+    const stable = `${fitTokens(base, b.system)}\n\n# MEMORI\n${fitTokens(h.memory.forProfile(profile.name).renderPrompt(), b.memory)}\n\n${kb ? `${fitTokens(kb, 600)}\n\n` : ""}`;
     return { system: stable + fitTokens(brief, b.brief), systemStableChars: stable.length, profile: profile.name };
   }
 

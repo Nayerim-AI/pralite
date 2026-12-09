@@ -4,7 +4,7 @@
  * tidak ada tebakan zona waktu.
  */
 import { readFileSync } from "node:fs";
-import { memoryToolsFor, type Tool, type ToolCtx } from "../agent/tools.ts";
+import { kbTools, memoryToolsFor, type Tool, type ToolCtx } from "../agent/tools.ts";
 import { fitTokens } from "../memory.ts";
 import { parseWhen } from "../followups.ts";
 import { hasOffset, lastBoundary } from "../time.ts";
@@ -313,5 +313,5 @@ export function assistantTools(): Tool[] {
   const allMemory = memoryToolsFor(["user", "profile"]);
   const search = allMemory.filter((tool) => tool.def.name === "memory_search");
   const profileMemory = memoryToolsFor(["profile"]).filter((tool) => tool.def.name !== "memory_search");
-  return [...reminderTools, ...todoTools, ...noteTools, ...search, ...profileMemory, memoryLearnTool, ...delegateTools];
+  return [...reminderTools, ...todoTools, ...noteTools, ...search, ...profileMemory, memoryLearnTool, ...kbTools, ...delegateTools];
 }

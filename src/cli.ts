@@ -52,6 +52,7 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite bead list [--status s] | ready | show <id>
   pralite followup add "<catatan>" --in 30m [--goal <id>] [--bead <id>]
   pralite memory [add <target> <teks> | search <query> [--target user|profile|project] [--limit N] | pin <aturan> | pins | unpin <n>] [--profile <nama>]
+  pralite kb import <folder> | status | search <query> | read <topik> [bagian] | clear   knowledge base riwayat kerja (folder kurasi berisi Proyek/<Topik>.md)
   pralite status
 
 Opsi global: --workspace <dir> (default: folder sekarang)`;
@@ -148,6 +149,29 @@ async function main() {
     return console.table(listProfiles(cfg).map((p) => ({ name: p.name, mode: p.mode, tools: p.tools ? p.tools.length : "semua", model: p.models?.main ?? "default", description: p.description })));
   }
 
+  if (cmd === "kb") {
+    const { KnowledgeBase } = await import("./kb.ts");
+    const kb = new KnowledgeBase(cfg);
+    if (sub === "import") {
+      if (!rest[0]) throw new Error("pakai: pralite kb import <folder>");
+      const r = kb.import(rest[0]);
+      console.log(`✓ ${r.topics} topik diimpor ke ${kb.dir}${r.extras.length ? ` (+ ${r.extras.join(", ")})` : ""}`);
+      if (r.redacted) console.log(`⚠ ${r.redacted} baris disensor karena tampak berisi kredensial — periksa catatan sumbernya.`);
+      if (r.skipped.length) console.log(`dilewati (kosong/duplikat): ${r.skipped.join(", ")}`);
+      return;
+    }
+    if (sub === "clear") return (kb.clear(), console.log("✓ knowledge base dihapus"));
+    if (sub === "search") {
+      const hits = kb.search(rest.join(" "), Number(o.limit ?? 6));
+      return console.log(hits.length ? hits.map((x) => `[${x.topik} › ${x.bagian}] ${x.cuplikan}`).join("\n\n") : "(tidak ditemukan)");
+    }
+    if (sub === "read") return console.log(kb.read(rest[0] ?? "", rest.slice(1).join(" ") || undefined));
+    const idx = kb.index();
+    if (!idx) return console.log("Knowledge base belum diimpor. Pakai: pralite kb import <folder>");
+    const ws = kb.workspaceTopic();
+    console.log(`${idx.topics.length} topik · diimpor ${idx.importedAt} dari ${idx.source}${ws ? `\nworkspace ini → ${ws.topik}` : ""}`);
+    return console.table(idx.topics.map((t) => ({ topik: t.topik, periode: t.periode ?? "", sumber: t.sumber ?? "" })));
+  }
   if (cmd === "assistant" || cmd === "chat") return runAssistant(cmd);
   if (cmd === "logout" && sub === "chatgpt") return (await logoutChatgpt(store), console.log("✓ logout"));
   if (cmd === "logout" && sub === "discord") return (store.update((d) => delete d.discord), console.log("✓ logout discord"));

@@ -27,6 +27,7 @@ export interface Profile {
 }
 
 const MEM = ["memory_add", "memory_replace", "memory_remove", "memory_search"];
+const KB = ["kb_search", "kb_read"];
 export const ASSISTANT_TOOLS = [
   "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",
   "todo_add", "todo_list", "todo_update",
@@ -51,7 +52,7 @@ export const BUILTIN: Record<string, Profile> = {
     persona:
       "Kamu Reviewer: periksa hasil kerja dengan skeptis. Baca file dan diff, cari bug, kasus tepi, dan kriteria yang belum terpenuhi. " +
       "Kamu TIDAK mengedit kode — kekurangan dicatat sebagai bead baru untuk Coder. Satu-satunya file yang boleh kamu tulis adalah laporan hasil (write_report).",
-    tools: ["read_file", "list_dir", "git_diff", "recall", ...BEAD_READ, ...MEM, "goal_complete", "write_report"],
+    tools: ["read_file", "list_dir", "git_diff", "recall", ...BEAD_READ, ...MEM, ...KB, "goal_complete", "write_report"],
     askBack: "never",
   },
   researcher: {
@@ -59,7 +60,7 @@ export const BUILTIN: Record<string, Profile> = {
     mode: "worker",
     description: "Riset & menulis dokumen di hasil/, tanpa shell",
     persona: "Kamu Researcher: kumpulkan informasi dari file yang ada, susun temuan yang jelas dengan sumbernya, tulis dokumen di folder hasil/.",
-    tools: ["read_file", "write_file", "list_dir", "recall", ...BEAD_READ, "bead_update", "bead_close", "bead_dep_add", ...MEM, "followup_schedule", "followup_list", "followup_cancel", "goal_complete", "write_report", "git_diff"],
+    tools: ["read_file", "write_file", "list_dir", "recall", ...BEAD_READ, "bead_update", "bead_close", "bead_dep_add", ...MEM, ...KB, "followup_schedule", "followup_list", "followup_cancel", "goal_complete", "write_report", "git_diff"],
     askBack: "when_ambiguous",
   },
   ops: {
@@ -76,7 +77,7 @@ export const BUILTIN: Record<string, Profile> = {
     persona:
       "Kamu asisten pribadi user, ngobrol santai dalam bahasa Indonesia sehari-hari, singkat dan jelas. " +
       "Kamu mengurus reminder, todo, catatan, dan meneruskan pekerjaan teknis ke worker (delegate).",
-    tools: [...ASSISTANT_TOOLS, ...MEM],
+    tools: [...ASSISTANT_TOOLS, ...MEM, ...KB],
     askBack: "when_ambiguous",
   },
 };
