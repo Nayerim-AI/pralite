@@ -3,7 +3,7 @@
 Agent harness ringan (TypeScript + Bun) terinspirasi Hermes Agent & OpenClaw:
 goals, watcher, follow-up, `.beads` bawaan + kanban, memori agen berbatas, dan dashboard monitoring.
 
-Versi sekarang: **0.9.0** — lihat [CHANGELOG.md](CHANGELOG.md). Cek versi terpasang: `bun src/cli.ts version`.
+Versi sekarang: **0.10.0** — lihat [CHANGELOG.md](CHANGELOG.md). Cek versi terpasang: `bun src/cli.ts version`.
 
 ## Mulai
 
