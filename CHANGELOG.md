@@ -6,6 +6,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Notifikasi lifecycle gateway ala Hermes**: `pralite serve` dan `pralite assistant` kini mengirim notif Telegram/Discord saat nyala, mau berhenti (SIGINT/SIGTERM), dan saat terdeteksi mati mendadak pada startup berikutnya — isi informatif (waktu lokal, versi, host/PID, workspace/profile, lama berjalan sesi sebelumnya, durasi mati; berhenti bersih vs mati mendadak dibedakan dari state `lifecycle:*` di kv). Penerima mengikuti setting existing: Telegram ke semua `telegram.allowUsers`, Discord ke `discord.channelId` mengikuti `discord.notify`; Telegram bisa dimatikan dengan `telegram.notifyLifecycle: false` (default aktif bila channel terkonfigurasi). Pengiriman best-effort berbatas 3 detik saat shutdown supaya tidak menahan `systemctl stop`/restart.
+
+
 ## [0.10.0] — 2026-12-09
 
 ### Ditambahkan

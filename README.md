@@ -37,6 +37,7 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Koneksi** | Halaman **sistem** di dashboard: status Telegram/Discord/terminal (ditulis tiap proses ke DB-nya, jadi proses `pralite assistant` yang terpisah ikut terlihat), heartbeat asisten, daftar sesi chat + transkrip & biayanya, delegasi ke proyek. Tautan langsung: `/#/pemakaian`, `/#/sistem`, `/#/chat/<sesi>`. |
 | **Asisten** | Proses terpisah `pralite assistant` (Telegram): reminder (dikirim tanpa LLM, tidak dobel, berulang, snooze, tanda "terlambat"), todo someday + rekap mingguan, catatan, `search_history`, sesi auto-reset harian/diam lama/`/new`, delegasi ke worker di proyek lain. |
 | **Keamanan shell** | Kredensial (token provider/bot) tidak diwariskan ke shell agen. Opsional `tools.sandbox: "bwrap" \| "docker"`: hanya workspace yang bisa ditulis, `~/.pralite`, `~/.ssh`, kredensial Anthropic/OpenCode disembunyikan, jaringan bisa diputus. |
+| **Notifikasi lifecycle** | Ala gateway Hermes: `serve` & `assistant` mengirim notif saat nyala, mau berhenti (SIGINT/SIGTERM), dan terdeteksi mati mendadak saat nyala lagi — lengkap dengan waktu, versi, host/PID, lama berjalan, dan durasi mati; berhenti bersih vs mati mendadak dibedakan dari state `lifecycle:*` di kv DB proses. Telegram ke semua `telegram.allowUsers` (flag `telegram.notifyLifecycle`, default aktif), Discord ke `discord.channelId` (mengikuti `discord.notify`). |
 | **Dashboard** | KPI, goals (progres, budget, biaya, profile), aktivitas live (SSE), kanban, runs + transkrip (+ cache hit & biaya), follow-up, memori 3 lapis, alokasi context & pemakaian 24 jam. |
 
 Catatan asisten terpisah dari memori preferensi. Di chat, kamu bisa bilang “cari catatan Wi-Fi kantor”, “ubah isi catatan Wi-Fi kantor”, atau “hapus catatan Wi-Fi kantor”. Pencarian mencocokkan kata kunci di judul, isi, dan tag; catatan yang dihapus tidak muncul lagi.
@@ -166,7 +167,7 @@ API juga menerima `Authorization: Bearer <token>`. Request yang mengubah data wa
    { "discord": { "channelId": "123…", "allowUsers": ["<ID user Discord Anda>"] } }
    ```
    (Developer Mode → klik kanan nama → Copy User ID. Kalau belum diisi, bot membalas dengan ID Anda.)
-5. Jalankan `serve`. Notifikasi masuk ke channel: goal selesai/gagal/perlu review/budget habis/menunggu follow-up (beserta jamnya), follow-up jatuh tempo, run macet.
+5. Jalankan `serve`. Notifikasi masuk ke channel: goal selesai/gagal/perlu review/budget habis/menunggu follow-up (beserta jamnya), follow-up jatuh tempo, run macet, dan lifecycle gateway (nyala/mau berhenti).
 
 Perintah (di channel itu atau DM ke bot, awali `!` atau mention bot):
 `!goal <judul> | <kriteria>` · `!status` · `!pause <id>` · `!resume <id>` · `!fu` · `!fu now <fu_id>` · `!help`
