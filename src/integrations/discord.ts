@@ -5,14 +5,14 @@
  *   menunggu follow-up (beserta jam follow-up), follow-up jatuh tempo, run macet.
  * - **Thread per goal**: tiap goal baru mendapat thread sendiri di channel itu. Progres goal (langkah selesai,
  *   follow-up, macet, status) masuk ke thread; status akhir juga diringkas di channel. Teks biasa di thread
- *   goal = instruksi ke goal itu (sama seperti `!i`); `!pause` / `!resume` tanpa ID berlaku untuk goal thread.
- * - **Thread chat = sesi asisten**: `!chat [judul]` membuat thread yang tersambung ke sesi asisten pribadi
+ *   goal = instruksi ke goal itu (sama seperti `/instruksi`); `/pause` / `/resume` tanpa ID berlaku untuk goal thread.
+ * - **Thread chat = sesi asisten**: `/chat [judul]` membuat thread yang tersambung ke sesi asisten pribadi
  *   (proses `pralite assistant`, sama seperti Telegram). Tiap thread = satu chat (`dc:<thread>`), riwayat &
  *   memorinya utuh dan terlihat di halaman Chat dashboard. DM ke bot juga langsung jadi sesi asisten.
  *   Pesan diteruskan lewat outbox DB asisten; balasannya dikirim balik ke thread oleh proses ini.
- * - Perintah (di channel itu, thread milik bot, atau DM), awali `!` atau mention bot:
- *     !goal <judul> [| kriteria selesai]    !status    !pause <id>    !resume <id>
- *     !chat [judul]    !new    !fu    !fu now <fu_id>    !help
+ * - Perintah = slash command Discord (didaftarkan otomatis saat bot online), di channel itu, thread milik bot, atau DM:
+ *     /goal judul:<…> [kriteria:<…>] [profile:<…>]    /status    /pause [id]    /resume [id]    /instruksi teks:<…> [id]
+ *     /chat [judul]    /new    /followup [sekarang:<fu_id>]    /model [pilihan] [goal]    /whatsnew    /help
  * - Hanya user di `discord.allowUsers` yang boleh memberi perintah/ngobrol: perintah = akses agen
  *   (yang bisa menjalankan shell di mesin ini).
  *
@@ -51,6 +51,23 @@ const TYPING_EVERY_MS = 8000;
 /** balasan outbox yang lebih tua dari ini tidak dikirim lagi (mis. setelah bot lama mati) */
 const STALE_REPLY_MS = 6 * 3600_000;
 
+const STR = 3;
+const opt = (name: string, description: string, required = false) => ({ type: STR, name, description, required });
+/** slash command yang didaftarkan ke Discord (global: berlaku di server dan DM) */
+export const SLASH_COMMANDS = [
+  { name: "goal", description: "Buat & jalankan goal baru (progresnya di thread goal)", options: [opt("judul", "apa yang harus dikerjakan", true), opt("kriteria", "kriteria selesai"), opt("profile", "worker: coder, researcher, ops, …")] },
+  { name: "chat", description: "Thread baru yang tersambung ke asisten pribadi", options: [opt("judul", "judul thread")] },
+  { name: "new", description: "Mulai obrolan baru dengan asisten (di thread chat/DM)" },
+  { name: "status", description: "Status goal (di thread goal: goal itu saja)" },
+  { name: "pause", description: "Jeda goal", options: [opt("id", "ID goal (kosongkan di thread goal)")] },
+  { name: "resume", description: "Lanjutkan goal", options: [opt("id", "ID goal (kosongkan di thread goal)")] },
+  { name: "instruksi", description: "Beri arahan ke goal", options: [opt("teks", "instruksinya", true), opt("id", "ID goal (kosongkan di thread goal)")] },
+  { name: "followup", description: "Follow-up pending, atau jalankan satu sekarang", options: [opt("sekarang", "ID follow-up yang dijalankan sekarang")] },
+  { name: "model", description: "Daftar / ganti model default atau model satu goal", options: [opt("pilihan", "provider/model, auto, atau default"), opt("goal", "ID goal (kalau khusus satu goal)")] },
+  { name: "whatsnew", description: "Yang baru di versi Pralite ini" },
+  { name: "help", description: "Daftar perintah Pralite" },
+].map((c) => ({ type: 1, ...c }));
+
 const when = (ms: number) => `<t:${Math.floor(ms / 1000)}:f> (<t:${Math.floor(ms / 1000)}:R>)`;
 
 export type ThreadLink = { kind: "goal"; goal: string } | { kind: "chat" };
@@ -68,6 +85,8 @@ export class Discord {
   private seq: number | null = null;
   private stopped = false;
   private botId?: string;
+  private appId?: string;
+  private registered = false;
   private off?: () => void;
   /** thread goal yang sedang dibuat → event goal berikutnya menunggu thread-nya siap */
   private goalThreads = new Map<string, Promise<string | undefined>>();
@@ -111,8 +130,11 @@ export class Discord {
         ws.send(JSON.stringify({ op: 2, d: { token: this.token, intents: INTENTS, properties: { os: process.platform, browser: "pralite", device: "pralite" } } }));
       } else if (p.op === 1) this.beat();
       else if (p.op === 7 || p.op === 9) ws.close(4000);
+      else if (p.op === 0 && p.t === "INTERACTION_CREATE") void this.onInteraction(p.d);
       else if (p.op === 0 && p.t === "READY") {
         this.botId = p.d.user.id;
+        this.appId = p.d.application?.id ?? p.d.user.id;
+        void this.registerCommands();
         this.h.bus.emit("discord.ready", {}, { user: p.d.user.username });
         setChannelState(this.h.db, "discord", { status: "online", bot: p.d.user.username, detail: this.h.cfg.discord.channelId ? `channel ${this.h.cfg.discord.channelId}` : "hanya DM" });
       } else if (p.op === 0 && p.t === "MESSAGE_CREATE") void this.onMessage(p.d);
@@ -219,7 +241,7 @@ export class Discord {
         [
           `**Kriteria selesai**\n${g.criteria.slice(0, 1200)}`,
           "",
-          "Progres goal ini dikabarkan di thread ini. Tulis biasa di sini untuk memberi instruksi ke agen; `!pause` / `!resume` / `!status` juga berlaku untuk goal ini.",
+          "Progres goal ini dikabarkan di thread ini. Tulis biasa di sini untuk memberi instruksi ke agen; `/pause` / `/resume` / `/status` juga berlaku untuk goal ini.",
         ].join("\n"),
       );
       return thread;
@@ -284,17 +306,61 @@ export class Discord {
   private async onMessage(d: any) {
     if (d.author?.bot) return;
     const dm = !d.guild_id;
+    const link = this.threadLink(d.channel_id);
+    // perintah lewat slash command; pesan biasa hanya dibaca di thread milik bot dan DM
+    if (!link && !dm) return;
+    const text: string = (d.content ?? "").trim();
+    if (!text || text.startsWith("/")) return;
+    const ctx: MsgCtx = { channelId: d.channel_id, messageId: d.id, dm, link };
+    const reply = await this.plain(text, d.author, ctx).catch((e) => `⚠ ${e?.message ?? e}`);
+    if (reply) await this.send(d.channel_id, reply, d.id);
+  }
+
+  // ---------- slash command ----------
+  /** daftarkan slash command global (sekali per proses, setelah READY) */
+  async registerCommands(appId = this.appId) {
+    if (!appId || this.registered) return;
+    this.registered = true;
+    await this.api("PUT", `/applications/${appId}/commands`, SLASH_COMMANDS).catch(() => { this.registered = false; });
+  }
+
+  /** slash command → baris perintah untuk handle() */
+  static commandLine(name: string, opts: Record<string, string>): string {
+    switch (name) {
+      case "goal": return `goal ${opts.profile ? `@${opts.profile} ` : ""}${opts.judul ?? ""}${opts.kriteria ? ` | ${opts.kriteria}` : ""}`;
+      case "chat": return `chat ${opts.judul ?? ""}`;
+      case "pause": case "resume": return `${name} ${opts.id ?? ""}`;
+      case "instruksi": return `i ${opts.id ? `${opts.id} ` : ""}${opts.teks ?? ""}`;
+      case "followup": return opts.sekarang ? `fu now ${opts.sekarang}` : "fu";
+      case "model": return opts.goal ? `model goal ${opts.goal} ${opts.pilihan ?? "default"}` : `model ${opts.pilihan ?? ""}`;
+      default: return name;
+    }
+  }
+
+  /** INTERACTION_CREATE: jawab dulu "sedang diproses" (batas 3 detik Discord), lalu isi jawabannya */
+  async onInteraction(d: any) {
+    if (d.type !== 2 || !d.data?.name) return;
+    const userId = String(d.member?.user?.id ?? d.user?.id ?? "");
+    const dm = !d.guild_id;
     const ch = this.h.cfg.discord.channelId;
     const link = this.threadLink(d.channel_id);
-    if (!dm && ch && d.channel_id !== ch && !link) return;
-    let text: string = (d.content ?? "").trim();
-    const mention = this.botId && new RegExp(`^<@!?${this.botId}>\\s*`);
-    if (mention && mention.test(text)) text = text.replace(mention, "!");
-    const ctx: MsgCtx = { channelId: d.channel_id, messageId: d.id, dm, link };
-    let reply: string | undefined;
-    if (text.startsWith("!")) reply = await this.handle(text.slice(1).trim(), d.author.id, ctx).catch((e) => `⚠ ${e?.message ?? e}`);
-    else if (text && (link || dm)) reply = await this.plain(text, d.author, ctx).catch((e) => `⚠ ${e?.message ?? e}`);
-    if (reply) await this.send(d.channel_id, reply, d.id);
+    const callback = `/interactions/${d.id}/${d.token}/callback`;
+    const quick = (content: string) => this.api("POST", callback, { type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] } } }).catch(() => {});
+    if (!this.h.cfg.discord.allowUsers.includes(userId))
+      return void (await quick(`⛔ Belum diizinkan. Tambahkan ID Anda (\`${userId}\`) ke \`discord.allowUsers\` di pralite.config.json lalu restart.`));
+    if (!dm && ch && d.channel_id !== ch && !link) return void (await quick(`Pakai perintah Pralite di <#${ch}>, thread milik bot, atau DM.`));
+    const opts: Record<string, string> = {};
+    for (const o of d.data.options ?? []) if (o?.value != null) opts[o.name] = String(o.value).trim();
+    await this.api("POST", callback, { type: 5 }).catch(() => {});
+    const appId = d.application_id ?? this.appId;
+    let text: string | undefined;
+    try {
+      text = await this.handle(Discord.commandLine(d.data.name, opts), userId, { channelId: d.channel_id, dm, link });
+    } catch (e: any) {
+      text = `⚠ ${e?.message ?? e}`;
+    }
+    const content = (text || "✓").slice(0, 1990);
+    await this.api("PATCH", `/webhooks/${appId}/${d.token}/messages/@original`, { content, allowed_mentions: { parse: [] } }).catch(() => {});
   }
 
   /** teks biasa di thread milik bot / DM: instruksi goal, atau pesan ke asisten */
@@ -313,7 +379,7 @@ export class Discord {
     return this.threadNames.get(id) ?? `thread ${id}`;
   }
 
-  /** Jalankan satu perintah (tanpa awalan `!`). Dipisah supaya bisa dites. */
+  /** Jalankan satu perintah (baris perintah hasil terjemahan slash command). Dipisah supaya bisa dites. */
   async handle(cmdline: string, userId: string, ctx?: MsgCtx): Promise<string | undefined> {
     const h = this.h;
     if (!h.cfg.discord.allowUsers.includes(userId))
@@ -326,7 +392,7 @@ export class Discord {
 
     switch (cmd.toLowerCase()) {
       case "goal": {
-        if (!rest) return "Pakai: `!goal [@profile] <judul> | <kriteria selesai>`";
+        if (!rest) return "Pakai: `/goal judul:<judul> kriteria:<kriteria selesai>`";
         const pm = /^@([\w-]+)\s+/.exec(rest);
         const [title, criteria] = rest.slice(pm ? pm[0].length : 0).split("|").map((s) => s.trim());
         const g = h.goals.create({ title, criteria: criteria || undefined, profile: pm?.[1] });
@@ -335,10 +401,10 @@ export class Discord {
         return `🚀 Goal \`${g.id}\` (${g.profile}) dibuat dan mulai dikerjakan: **${title}**${threaded ? " — progresnya di thread goal ini" : ""}`;
       }
       case "chat": {
-        if (ctx?.dm) return "Di DM cukup tulis langsung — percakapan di sini sudah tersambung ke asisten. `!new` untuk mulai obrolan baru.";
+        if (ctx?.dm) return "Di DM cukup tulis langsung — percakapan di sini sudah tersambung ke asisten. `/new` untuk mulai obrolan baru.";
         if (ctx?.link?.kind === "chat") return "Thread ini sudah tersambung ke asisten — tulis saja di sini.";
-        if (ctx?.link?.kind === "goal") return "Ini thread goal. Buat thread chat dari channel utama dengan `!chat [judul]`.";
-        if (!ctx?.channelId) return "Pakai `!chat [judul]` di channel Pralite.";
+        if (ctx?.link?.kind === "goal") return "Ini thread goal. Buat thread chat dari channel utama dengan `/chat`.";
+        if (!ctx?.channelId) return "Pakai `/chat` di channel Pralite.";
         const name = `💬 ${rest || `chat ${new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "short" })}`}`;
         const thread = await this.createThread(ctx.channelId, name, ctx.messageId);
         this.linkThread(thread, { kind: "chat" });
@@ -348,14 +414,14 @@ export class Discord {
         await this.send(
           thread,
           db
-            ? "💬 Thread ini tersambung ke asisten pribadi — sesi & memorinya sama seperti di Telegram, dan terlihat di halaman Chat dashboard. Tulis saja di sini. `!new` = mulai obrolan baru."
+            ? "💬 Thread ini tersambung ke asisten pribadi — sesi & memorinya sama seperti di Telegram, dan terlihat di halaman Chat dashboard. Tulis saja di sini. `/new` = mulai obrolan baru."
             : "💬 Thread dibuat, tapi asisten belum pernah dijalankan di mesin ini — jalankan `pralite assistant` dulu.",
         );
-        return undefined;
+        return `💬 Thread chat dibuat: <#${thread}> — lanjut ngobrol di sana.`;
       }
       case "new": {
-        if (!ctx || !(ctx.dm || ctx.link?.kind === "chat")) return "`!new` berlaku di thread chat atau DM.";
-        return this.toAssistant(ctx.channelId, "", ctx.dm ? "DM" : `# ${this.threadName(ctx.channelId)}`, "new");
+        if (!ctx || !(ctx.dm || ctx.link?.kind === "chat")) return "`/new` berlaku di thread chat atau DM.";
+        return this.toAssistant(ctx.channelId, "", ctx.dm ? "DM" : `# ${this.threadName(ctx.channelId)}`, "new") ?? "🧹 Oke, obrolan baru dimulai.";
       }
       case "status": {
         const goals = threadGoal ? [h.goals.get(threadGoal)!].filter(Boolean) : h.goals.list().slice(0, 10);
@@ -399,7 +465,7 @@ export class Discord {
       case "i": {
         let [id, ...t] = args;
         if (threadGoal && !h.goals.get(id ?? "")) { t = args; id = threadGoal; }
-        if (!id || !t.length) return "Pakai: `!i <goal_id> <instruksi>` (di thread goal cukup tulis biasa)";
+        if (!id || !t.length) return "Pakai: `/instruksi teks:<instruksi> id:<goal_id>` (di thread goal cukup tulis biasa)";
         const r = h.goals.instruct(id, t.join(" "));
         return r.mode === "inject" ? "📨 instruksi dikirim ke run yang sedang jalan" : `📨 instruksi jadi bead \`${r.bead}\`, goal dilanjutkan`;
       }
@@ -423,15 +489,15 @@ export class Discord {
       default:
         return [
           "**Perintah Pralite**",
-          "`!goal [@profile] <judul> | <kriteria>` — buat & jalankan goal (profile: coder, researcher, ops, …); progresnya di thread goal",
-          "`!chat [judul]` — thread baru yang tersambung ke asisten pribadi (DM ke bot juga bisa langsung)",
-          "`!new` — di thread chat/DM: mulai obrolan baru",
-          "`!status` — status semua goal (di thread goal: goal itu saja)",
-          "`!pause [id]` / `!resume [id]` — ID boleh dikosongkan di thread goal",
-          "`!fu` — follow-up pending · `!fu now <fu_id>` — jalankan sekarang",
-          "`!i <goal_id> <instruksi>` — beri arahan ke goal (di thread goal cukup tulis biasa)",
-          "`!model` — daftar · `!model <provider/model>` · `!model goal <id> <provider/model|default>`",
-          "`!whatsnew` — yang baru di versi Pralite ini",
+          "`/goal judul kriteria profile` — buat & jalankan goal (profile: coder, researcher, ops, …); progresnya di thread goal",
+          "`/chat [judul]` — thread baru yang tersambung ke asisten pribadi (DM ke bot juga bisa langsung)",
+          "`/new` — di thread chat/DM: mulai obrolan baru",
+          "`/status` — status semua goal (di thread goal: goal itu saja)",
+          "`/pause [id]` / `/resume [id]` — ID boleh dikosongkan di thread goal",
+          "`/followup` — follow-up pending · `/followup sekarang:<fu_id>` — jalankan sekarang",
+          "`/instruksi teks [id]` — beri arahan ke goal (di thread goal cukup tulis biasa)",
+          "`/model` — daftar · `/model pilihan:<provider/model>` · `/model pilihan:<provider/model|default> goal:<id>`",
+          "`/whatsnew` — yang baru di versi Pralite ini",
         ].join("\n");
     }
   }
@@ -450,9 +516,9 @@ export class Discord {
       if (d.status === "waiting" && g) {
         const fu = h.followups.pending(g.id)[0];
         msg += fu
-          ? `\nDilanjutkan ${when(fu.due_at)} · \`!fu now ${fu.id}\` untuk sekarang`
+          ? `\nDilanjutkan ${when(fu.due_at)} · \`/followup sekarang:${fu.id}\` untuk sekarang`
           : g.wake_at
-            ? `\nDicoba lagi otomatis ${when(g.wake_at)} · \`!resume\` untuk sekarang`
+            ? `\nDicoba lagi otomatis ${when(g.wake_at)} · \`/resume\` untuk sekarang`
             : "\nTidak ada bead yang bisa dikerjakan (cek kanban: ada yang blocked?)";
       }
       return msg;

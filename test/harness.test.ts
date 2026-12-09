@@ -633,7 +633,7 @@ describe("discord", () => {
     const st = await d.handle("status", "42");
     expect(st).toContain(g.id);
     expect(st).toContain(f.id);
-    expect(d.format({ ts: "", type: "goal.status", goal_id: g.id, data: { status: "waiting" } })).toContain(`!fu now ${f.id}`);
+    expect(d.format({ ts: "", type: "goal.status", goal_id: g.id, data: { status: "waiting" } })).toContain(`/followup sekarang:${f.id}`);
     expect(d.format({ ts: "", type: "llm.response", data: {} })).toBeUndefined();
     expect(await d.handle(`fu now ${f.id}`, "42")).toContain("dijalankan");
     expect(h.followups.get(f.id)!.status).toBe("fired");

@@ -8,8 +8,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ### Ditambahkan
 - **Chat dashboard interaktif**: pesan yang dikirim langsung tampil, disusul indikator "asisten sedang mengetik…" atau "menjalankan <tool>…" selama asisten bekerja. Transkrip diperbarui tiap detik selama menunggu (tool dan langkah asisten muncul satu per satu), sesi baru langsung terlihat begitu asisten mulai, dan proses asisten mengambil pesan dashboard tiap detik (sebelumnya menunggu tick 5 detik di belakang reminder/delegasi). Gagal kirim tampil di bawah kolom pesan tanpa pop-up dan teksnya tidak hilang.
-- **Thread Discord tersambung ke sesi**: tiap goal baru mendapat thread berisi progresnya; teks biasa di thread itu jadi instruksi ke goal. `!chat [judul]` membuat thread yang tersambung ke sesi asisten pribadi (satu thread = satu chat, sama seperti Telegram) dan DM ke bot langsung jadi sesi asisten. Sesi Discord muncul di halaman Chat dashboard dan bisa dibalas dari sana.
-- **Yang baru**: tombol **baru** di dashboard menampilkan catatan rilis dari CHANGELOG; setelah update, catatan versi baru muncul otomatis sekali. Juga `pralite whatsnew [versi]`, `/whatsnew` di Telegram, dan `!whatsnew` di Discord.
+- **Discord memakai slash command**: `/goal`, `/chat`, `/new`, `/status`, `/pause`, `/resume`, `/instruksi`, `/followup`, `/model`, `/whatsnew`, `/help` didaftarkan otomatis saat bot online (dengan pilihan argumen dan deskripsi), menggantikan perintah berawalan `!`. Penolakan izin hanya terlihat oleh pengirimnya.
+- **Thread Discord tersambung ke sesi**: tiap goal baru mendapat thread berisi progresnya; teks biasa di thread itu jadi instruksi ke goal. `/chat [judul]` membuat thread yang tersambung ke sesi asisten pribadi (satu thread = satu chat, sama seperti Telegram) dan DM ke bot langsung jadi sesi asisten. Sesi Discord muncul di halaman Chat dashboard dan bisa dibalas dari sana.
+- **Yang baru**: tombol **baru** di dashboard menampilkan catatan rilis dari CHANGELOG; setelah update, catatan versi baru muncul otomatis sekali. Juga `pralite whatsnew [versi]`, serta `/whatsnew` di Telegram dan Discord.
 - Baris status goal menampilkan aktivitas agen secara live (menjalankan tool apa, menunggu model, berapa lama).
 - **Notifikasi lifecycle gateway ala Hermes**: `pralite serve` dan `pralite assistant` kini mengirim notif Telegram/Discord saat nyala, mau berhenti (SIGINT/SIGTERM), dan saat terdeteksi mati mendadak pada startup berikutnya — isi informatif (waktu lokal, versi, host/PID, workspace/profile, lama berjalan sesi sebelumnya, durasi mati; berhenti bersih vs mati mendadak dibedakan dari state `lifecycle:*` di kv). Penerima mengikuti setting existing: Telegram ke semua `telegram.allowUsers`, Discord ke `discord.channelId` mengikuti `discord.notify`; Telegram bisa dimatikan dengan `telegram.notifyLifecycle: false` (default aktif bila channel terkonfigurasi). Pengiriman best-effort berbatas 3 detik saat shutdown supaya tidak menahan `systemctl stop`/restart.
 
@@ -20,6 +21,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Dashboard menjelaskan goal aktif yang tidak sedang dikerjakan proses mana pun, dan goal yang menunggu provider (dengan tombol *coba sekarang*).
 - **Tipografi Telegram** setara dashboard: markdown balasan (tebal, miring, `kode`, blok kode, daftar, judul, kutipan, tautan, tabel) dirender sebagai HTML Telegram; kalau Telegram menolak, pesan dikirim ulang sebagai teks polos. Pesan panjang dipecah di batas baris tanpa merusak blok kode.
 - Dashboard di Windows: DB asisten kini terbaca (sebelumnya chat, pemakaian, dan item asisten kosong karena flag buka SQLite ditolak di Windows).
+
+### Perlu diperhatikan saat upgrade
+- Perintah Discord berawalan `!` tidak berlaku lagi — pakai slash command (`/goal`, `/status`, …). Undang ulang bot dengan scope `bot` **dan** `applications.commands` plus izin *Create Public Threads* dan *Send Messages in Threads*, supaya slash command dan thread muncul.
 
 ## [0.11.0] — 2026-12-09
 

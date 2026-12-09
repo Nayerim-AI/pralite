@@ -173,7 +173,7 @@ API juga menerima `Authorization: Bearer <token>`. Request yang mengubah data wa
 ## Discord
 
 1. Discord Developer Portal → New Application → **Bot** → Reset Token; aktifkan **Message Content Intent**.
-2. Undang bot (OAuth2 → URL Generator: scope `bot`, izin *Send Messages*, *Read Message History*, *Create Public Threads*, *Send Messages in Threads*).
+2. Undang bot (OAuth2 → URL Generator: scope `bot` + `applications.commands`, izin *Send Messages*, *Read Message History*, *Create Public Threads*, *Send Messages in Threads*).
 3. `bun src/cli.ts login discord --key <token-bot>` (atau env `DISCORD_BOT_TOKEN`).
 4. `pralite.config.json`:
    ```json
@@ -182,12 +182,12 @@ API juga menerima `Authorization: Bearer <token>`. Request yang mengubah data wa
    (Developer Mode → klik kanan nama → Copy User ID. Kalau belum diisi, bot membalas dengan ID Anda.)
 5. Jalankan `serve`. Notifikasi masuk ke channel: goal selesai/gagal/perlu review/budget habis/menunggu follow-up (beserta jamnya), follow-up jatuh tempo, run macet, dan lifecycle gateway (nyala/mau berhenti).
 
-Perintah (di channel itu, thread milik bot, atau DM ke bot, awali `!` atau mention bot):
-`!goal <judul> | <kriteria>` · `!chat [judul]` · `!new` · `!status` · `!pause [id]` · `!resume [id]` · `!fu` · `!fu now <fu_id>` · `!whatsnew` · `!help`
+Perintah memakai **slash command** Discord (didaftarkan otomatis saat bot online; ketik `/` di channel itu, thread milik bot, atau DM ke bot):
+`/goal judul [kriteria] [profile]` · `/chat [judul]` · `/new` · `/status` · `/pause [id]` · `/resume [id]` · `/instruksi teks [id]` · `/followup [sekarang]` · `/model [pilihan] [goal]` · `/whatsnew` · `/help`. Jawaban perintah yang ditolak (bukan `allowUsers`, channel lain) hanya terlihat oleh Anda.
 
 **Thread tersambung ke sesi:**
-- **Thread goal** — tiap goal baru dapat thread sendiri. Progresnya (langkah selesai, follow-up, macet, status) masuk ke thread itu; status akhir juga diringkas di channel dengan tautan ke thread. Tulis biasa di thread = instruksi ke goal itu; `!pause`/`!resume`/`!status` tanpa ID berlaku untuk goal thread.
-- **Thread chat** — `!chat [judul]` membuat thread yang tersambung ke asisten pribadi (proses `pralite assistant`, sama seperti Telegram). Satu thread = satu chat dengan riwayat & memorinya sendiri, terlihat di halaman Chat dashboard (filter *Discord*) dan bisa dibalas dari sana. DM ke bot juga langsung jadi sesi asisten. `!new` memulai obrolan baru. Reminder dari chat Discord dikirim balik ke thread-nya; konfirmasi delegasi bertombol tetap lewat Telegram.
+- **Thread goal** — tiap goal baru dapat thread sendiri. Progresnya (langkah selesai, follow-up, macet, status) masuk ke thread itu; status akhir juga diringkas di channel dengan tautan ke thread. Tulis biasa di thread = instruksi ke goal itu; `/pause`/`/resume`/`/status` tanpa ID berlaku untuk goal thread.
+- **Thread chat** — `/chat [judul]` membuat thread yang tersambung ke asisten pribadi (proses `pralite assistant`, sama seperti Telegram). Satu thread = satu chat dengan riwayat & memorinya sendiri, terlihat di halaman Chat dashboard (filter *Discord*) dan bisa dibalas dari sana. DM ke bot juga langsung jadi sesi asisten. `/new` memulai obrolan baru. Reminder dari chat Discord dikirim balik ke thread-nya; konfirmasi delegasi bertombol tetap lewat Telegram.
 
 ## Dashboard (ADE notebook)
 
@@ -195,7 +195,7 @@ Satu goal = satu **sesi**. Tampilan tengah seperti notebook: tiap langkah (bead)
 
 - **Kolom instruksi** di bawah: arahan dikirim ke run yang sedang jalan; kalau agen sedang menunggu, arahan jadi langkah baru dan goal dilanjutkan.
 - **+ sisipkan langkah** di antara sel: bead baru, langkah sesudahnya otomatis menunggu langkah baru itu.
-- **Ganti model**: dropdown kanan atas (default semua goal) dan di kolom instruksi (khusus goal ini). Juga `pralite model opencode-go/kimi-k3`, `pralite model goal <id> chatgpt/gpt-6.2-sol`, atau `!model ...` di Discord.
+- **Ganti model**: dropdown kanan atas (default semua goal) dan di kolom instruksi (khusus goal ini). Juga `pralite model opencode-go/kimi-k3`, `pralite model goal <id> chatgpt/gpt-6.2-sol`, atau `/model` di Discord.
 - Panel kanan: file yang berubah + diff (`git status`), memori, runs/transkrip, log live.
 - Keyboard: `j`/`k` pindah sesi, `/` instruksi, `n` sesi baru, `1`–`4` tab kanan, `ctrl+k` cari sesi; halaman: `b` beranda, `c` chat, `a` asisten, `o` goal, `u` pemakaian, `s` sistem.
 

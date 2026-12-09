@@ -226,14 +226,52 @@ describe("thread Discord ↔ sesi", () => {
     return { calls, fetcher };
   }
 
-  test("!chat membuat thread yang tersambung ke sesi asisten; balasan dikirim balik ke thread", async () => {
+  test("slash command: didaftarkan, dijawab tunda-lalu-isi, izin & channel dicek, opsi jadi argumen", async () => {
+    const { h } = await setupAssistant({ discord: { allowUsers: ["7"], notify: true, channelId: "c1" } });
+    const { Discord, SLASH_COMMANDS } = await import("../src/integrations/discord.ts");
+    const f = fakeDiscord();
+    const d = new Discord(h, "x", f.fetcher);
+    await d.registerCommands("app1");
+    await d.registerCommands("app1"); // sekali saja
+    const reg = f.calls.filter((c) => c.method === "PUT" && c.path === "/applications/app1/commands");
+    expect(reg).toHaveLength(1);
+    expect(reg[0].body.map((c: any) => c.name)).toEqual(SLASH_COMMANDS.map((c) => c.name));
+    expect(reg[0].body.every((c: any) => /^[a-z]+$/.test(c.name) && c.description.length <= 100)).toBe(true);
+
+    const ix = (name: string, options: any[] = [], user = "7", channel = "c1") => ({
+      type: 2, id: "i1", token: "tok", application_id: "app1", guild_id: "g1", channel_id: channel,
+      member: { user: { id: user } }, data: { name, options },
+    });
+    await d.onInteraction(ix("goal", [{ name: "judul", value: "Riset NVR" }, { name: "kriteria", value: "ada tabel" }]));
+    expect(f.calls.find((c) => c.path === "/interactions/i1/tok/callback")!.body).toEqual({ type: 5 });
+    const edited = f.calls.find((c) => c.method === "PATCH" && c.path === "/webhooks/app1/tok/messages/@original")!;
+    expect(edited.body.content).toMatch(/Goal `goal_\w+` .*Riset NVR/);
+    const g = h.goals.list().find((x) => x.title === "Riset NVR")!;
+    expect(g.criteria).toBe("ada tabel");
+    h.goals.pause(g.id);
+
+    f.calls.length = 0;
+    await d.onInteraction(ix("status", [], "99"));
+    expect(f.calls[0].body).toMatchObject({ type: 4, data: { flags: 64 } });
+    expect(f.calls[0].body.data.content).toContain("Belum diizinkan");
+    f.calls.length = 0;
+    await d.onInteraction(ix("status", [], "7", "lain"));
+    expect(f.calls[0].body.data.content).toContain("<#c1>");
+
+    expect(Discord.commandLine("instruksi", { teks: "fokus lokal", id: "goal_x" })).toBe("i goal_x fokus lokal");
+    expect(Discord.commandLine("followup", { sekarang: "fu_1" })).toBe("fu now fu_1");
+    expect(Discord.commandLine("model", { pilihan: "chatgpt/x", goal: "goal_y" })).toBe("model goal goal_y chatgpt/x");
+    expect(Discord.commandLine("goal", { judul: "A", profile: "ops" })).toBe("goal @ops A");
+  });
+
+  test("/chat membuat thread yang tersambung ke sesi asisten; balasan dikirim balik ke thread", async () => {
     const { h, a } = await setupAssistant({ discord: { allowUsers: ["7"], notify: true, channelId: "c1" } }, () => res("**siap**, dicatat"));
     const { Discord } = await import("../src/integrations/discord.ts");
     const f = fakeDiscord();
     const d = new Discord(h, "x", f.fetcher);
-    expect(await d.handle("chat ide proyek", "7", { channelId: "c1", messageId: "m1" })).toBeUndefined();
-    const mk = f.calls.find((c) => c.path === "/channels/c1/messages/m1/threads")!;
-    expect(mk.body.name).toBe("💬 ide proyek");
+    expect(await d.handle("chat ide proyek", "7", { channelId: "c1" })).toBe("💬 Thread chat dibuat: <#101> — lanjut ngobrol di sana.");
+    const mk = f.calls.find((c) => c.path === "/channels/c1/threads")!;
+    expect(mk.body).toMatchObject({ name: "💬 ide proyek", type: 11 });
     const thread = "101";
     expect(d.threadLink(thread)).toEqual({ kind: "chat" });
 
