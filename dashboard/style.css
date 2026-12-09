@@ -481,8 +481,8 @@ html[data-surface="sheet"] .page {
 html[data-surface="sheet"] .nb,
 html[data-surface="sheet"] .insp { overflow: hidden; }
 
-/* Islands: detached rounded cards floating over --canvas */
-html[data-surface="islands"] body { background: var(--canvas); padding: var(--gap); gap: var(--gap); }
+/* Islands: detached rounded cards floating over --canvas (or aurora backdrop) */
+html[data-surface="islands"] body { background: var(--backdrop, var(--canvas)); padding: var(--gap); gap: var(--gap); }
 html[data-surface="islands"] .top,
 html[data-surface="islands"] .side,
 html[data-surface="islands"] .nb,
@@ -494,11 +494,144 @@ html[data-surface="islands"] .status {
   border-radius: var(--radius);
   box-shadow: 0 10px 28px -18px rgba(0, 0, 0, 0.55);
 }
+html[data-surface="islands"] .side { background: var(--chrome); padding: 10px; }
+html[data-surface="islands"] .side #sessionFilter { background: var(--bg); border-radius: min(var(--radius), 9px); }
+html[data-surface="islands"] .sessions button { border-radius: min(var(--radius), 8px); }
+html[data-surface="islands"] .sessions button[aria-current="true"] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--s2));
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+html[data-surface="islands"] .side .keys {
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--bg) 50%, var(--chrome));
+  border: 1px solid var(--line);
+  border-radius: min(var(--radius), 10px);
+}
 html[data-surface="islands"] .nb,
 html[data-surface="islands"] .page { background: var(--bg); }
 html[data-surface="islands"] .nb,
 html[data-surface="islands"] .insp { overflow: hidden; }
-html[data-surface="islands"] .status { padding: 6px 14px; }
+html[data-surface="islands"] .insp-head { background: var(--chrome); }
+html[data-surface="islands"] .status {
+  background: var(--chrome);
+  padding: 6px 14px;
+}
+html[data-surface="islands"] .status #slModel { color: var(--accent); font-weight: 500; }
+html[data-surface="islands"] .status #slRuns { display: inline-flex; align-items: center; gap: 6px; }
+html[data-surface="islands"] .status #slRuns::before { content: "●"; color: var(--green); font-size: 9px; }
+
+/* CodeyPacker Islands Pill Chrome: transparent header bar + individual / joined pill tabs */
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top,
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 2px 0;
+  min-height: 36px;
+  gap: 8px;
+}
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top .brand,
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top .brand {
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  border-radius: min(var(--radius), 10px);
+  padding: 4px 12px;
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  font-weight: 700;
+}
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top .pages { gap: 6px; padding: 1px 0; }
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top .pages a {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: min(var(--radius), 8px);
+  padding: 4px 12px;
+  min-height: 30px;
+}
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top .pages a:hover {
+  background: var(--raised);
+  border-color: var(--line-2);
+}
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top .pages a[aria-current="page"] {
+  background: var(--surface);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top .pages {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: min(var(--radius), 9px);
+  padding: 2px;
+  gap: 0;
+}
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top .pages a {
+  background: transparent;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: min(var(--radius), 7px);
+  padding: 3px 11px;
+  min-height: 26px;
+}
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top .pages a:last-child { border-right: 0; }
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top .pages a[aria-current="page"] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top > button,
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top > button,
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top #modelCtl select,
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top #modelCtl select,
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top #modelCtl button,
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top #modelCtl button,
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top .conn,
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top .conn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: min(var(--radius), 8px);
+  min-height: 30px;
+}
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top .conn,
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top .conn {
+  padding: 4px 10px;
+  background: var(--chrome);
+  display: inline-flex;
+  align-items: center;
+}
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top #panelToggle[aria-pressed="true"],
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top #panelToggle[aria-pressed="true"],
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top #officeToggle[aria-pressed="true"],
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top #officeToggle[aria-pressed="true"],
+html:not([data-surface="retro"])[data-tabpills="pills"] body > .top #galleryBtn.active,
+html:not([data-surface="retro"])[data-tabpills="joined"] body > .top #galleryBtn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Optional translucent cards (CodeyPacker preview aesthetic) */
+html[data-surface="islands"][data-cardopacity="translucent"] .side,
+html[data-surface="islands"][data-cardopacity="translucent"] .status,
+html[data-surface="islands"][data-cardopacity="translucent"] .insp-head,
+html[data-surface="islands"][data-cardopacity="translucent"] body > .top .brand,
+html[data-surface="islands"][data-cardopacity="translucent"] body > .top .pages a,
+html[data-surface="islands"][data-cardopacity="translucent"] body > .top > button,
+html[data-surface="islands"][data-cardopacity="translucent"] body > .top .conn {
+  background: color-mix(in srgb, var(--chrome) 84%, transparent);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+}
+html[data-surface="islands"][data-cardopacity="translucent"] .nb,
+html[data-surface="islands"][data-cardopacity="translucent"] .insp,
+html[data-surface="islands"][data-cardopacity="translucent"] .page {
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+}
 
 /* Glass: translucent cards over gradient backdrop */
 html[data-surface="glass"] body {

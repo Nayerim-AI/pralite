@@ -79,12 +79,22 @@ function renderLayoutPreview(layout, catalog, preferredApp) {
         </div>`
       : "";
 
+  const isPillBar = st.tabPills === "pills" || st.tabPills === "joined" || layout.id === "islands";
+  const topBar = isPillBar
+    ? `<div class="mini-top" style="background:transparent;border:0;padding:0;gap:4px;">
+        <span style="padding:1px 6px;border-radius:4px;background:${p.chrome};border:1px solid ${p.line};font-weight:700;color:${p.text};">pralite</span>
+        <span style="padding:1px 6px;border-radius:4px;background:${p.s1};border:1px solid ${p.accent};color:${p.accent};font-weight:600;">goal</span>
+        <span style="padding:1px 6px;border-radius:4px;background:${p.s1};border:1px solid ${p.line};color:${p.muted};">chat</span>
+        <span style="margin-left:auto;padding:1px 5px;border-radius:4px;background:${p.s1};border:1px solid ${p.line};color:${p.muted};">panel</span>
+      </div>`
+    : `<div class="mini-top" style="background:${topBg};color:${topFg};border:1px solid ${p.line};border-radius:${Math.min(r, 6)}px;">
+        <span class="mini-dots"><i style="background:${p.red}"></i><i style="background:${p.amber}"></i><i style="background:${p.done}"></i></span>
+        <span style="opacity:.9;font-weight:700;">pralite</span>
+        <span style="margin-left:auto;width:28px;height:4px;border-radius:99px;background:${surface === "retro" ? "#fff" : p.accent};"></span>
+      </div>`;
+
   return `<div class="mini-win" style="background:${desk};color:${p.text};gap:${Math.max(3, gap)}px;${stageKind ? "grid-template-rows:16px 32px 1fr 10px;" : ""}">
-    <div class="mini-top" style="background:${topBg};color:${topFg};border:1px solid ${p.line};border-radius:${Math.min(r, 6)}px;">
-      <span class="mini-dots"><i style="background:${p.red}"></i><i style="background:${p.amber}"></i><i style="background:${p.done}"></i></span>
-      <span style="opacity:.9;font-weight:700;">pralite</span>
-      <span style="margin-left:auto;width:28px;height:4px;border-radius:99px;background:${surface === "retro" ? "#fff" : p.accent};"></span>
-    </div>
+    ${topBar}
     ${officeStrip}
     <div class="mini-body" style="grid-template-columns:${cols};gap:${Math.max(3, gap)}px;">
       ${sideBlock}${nbBlock}${inspBlock}
@@ -123,7 +133,13 @@ function renderModPreview(mod, enabled) {
           <span style="width:12px;height:10px;background:#f2b866;border-radius:2px;"></span>
           <span style="width:12px;height:10px;background:#9b8fd6;border-radius:2px;"></span>
         </div>`
-      : "";
+      : mod.id === "islands-pills"
+        ? `<div style="height:26px;margin-bottom:6px;border-radius:6px;background:var(--canvas);border:1px solid var(--line);display:flex;align-items:center;gap:4px;padding:0 6px;">
+            <span style="height:14px;padding:0 5px;border-radius:4px;background:var(--chrome);border:1px solid var(--line);font-size:8px;line-height:12px;color:var(--text);">pralite</span>
+            <span style="height:14px;padding:0 5px;border-radius:4px;background:var(--s1);border:1px solid var(--accent);font-size:8px;line-height:12px;color:var(--accent);">goal</span>
+            <span style="height:14px;padding:0 5px;border-radius:4px;background:var(--s1);border:1px solid var(--line);font-size:8px;line-height:12px;color:var(--muted);">chat</span>
+          </div>`
+        : "";
   return `<div class="mini-mod">
     ${miniStrip}
     <div class="mini-mod-slot">slot: ${esc(mod.slot)} ${enabled ? "· terpasang" : ""}</div>

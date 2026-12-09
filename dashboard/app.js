@@ -129,6 +129,8 @@ function applyResolvedLook(payload) {
   const inspEffective = panelUserOverride === "1" ? preferredDock
     : panelUserOverride === "0" ? "hidden"
     : (r.structure.inspector === "hidden" ? "hidden" : preferredDock);
+  const hasIslandsPillsMod = (r.enabledMods ?? []).some((m) => m.id === "islands-pills");
+  const rawTabPills = r.structure.tabPills || "default";
   const attrs = {
     layout: r.layoutId,
     surface: r.surface,
@@ -138,6 +140,8 @@ function applyResolvedLook(payload) {
     density: r.structure.density,
     rail: r.structure.rail ? "1" : "0",
     statusbar: r.structure.statusBar ? "1" : "0",
+    tabpills: hasIslandsPillsMod && rawTabPills === "default" ? "pills" : rawTabPills,
+    cardopacity: r.structure.cardOpacity || "solid",
   };
   for (const [k, v] of Object.entries(attrs)) root.dataset[k] = v;
   document.body.classList.toggle("noinsp", inspEffective === "hidden");
