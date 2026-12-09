@@ -6,8 +6,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.9.0] — 2026-12-09
+
 ### Ditambahkan
-- **Knowledge base riwayat kerja**: `pralite kb import|status|search|read|clear` mengimpor catatan kurasi (`Proyek/<Topik>.md`, `Perjalanan.md`, `Pelajaran.md`) ke `~/.pralite/kb/` dengan sensor kredensial. Agen worker dan asisten mendapat katalog topik di prompt serta tool baca-saja `kb_search` dan `kb_read`; topik dicocokkan ke workspace lewat `aliases`.
+- **Knowledge base riwayat kerja**: `pralite kb import|status|search|read|clear` mengimpor catatan kurasi (`Proyek/<Topik>.md`, `Perjalanan.md`, `Pelajaran.md`) ke `~/.pralite/kb/` dengan sensor kredensial. Agen worker dan asisten mendapat katalog topik di prompt serta tool baca-saja `kb_search` dan `kb_read`; topik dicocokkan ke workspace lewat `aliases`. (#42)
 
 ## [0.8.2] — 2026-12-09
 
@@ -252,7 +254,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.8.2...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/Nayerim-AI/pralite/compare/v0.8.2...v0.9.0
 [0.8.2]: https://github.com/Nayerim-AI/pralite/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/Nayerim-AI/pralite/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Nayerim-AI/pralite/compare/v0.7.0...v0.8.0
