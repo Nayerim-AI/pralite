@@ -1,6 +1,10 @@
 // Pralite ADE — notebook. Vanilla JS: /api/state + SSE /api/events.
 import { createGalleryController } from "./gallery.js";
 import { createInspectorController } from "./inspector.js";
+import { createOfficeController } from "./office/office.js";
+import { createPixelHqController } from "./pixel-hq/pixel-hq.js";
+import { createEvaController } from "./eva/eva.js";
+import { createPokedexController } from "./pokedex/pokedex.js";
 import { createUsageController } from "./usage.js";
 import { createPages } from "./pages.js";
 import { $, esc, fmt, md, modelOptions, short } from "./util.js";
@@ -80,6 +84,7 @@ function route() {
   else if (p === "sistem") { usage.openConn(); pages.show("sistem", arg); }
   else pages.show(p, arg);
   if (p === "goal" || p === "chat") inspector?.syncLayout();
+  office?.update({ selectedGoalId: sel, currentPage: p });
 }
 
 let toastT;
@@ -127,6 +132,10 @@ function applyResolvedLook(payload) {
   const inspEffective = panelUserOverride === "1" ? preferredDock
     : panelUserOverride === "0" ? "hidden"
     : (r.structure.inspector === "hidden" ? "hidden" : preferredDock);
+  const hasIslandsPillsMod = (r.enabledMods ?? []).some((m) => m.id === "islands-pills");
+  const hasEvaHudMod = (r.enabledMods ?? []).some((m) => m.id === "eva-hud");
+  const hasPokedexBezelMod = (r.enabledMods ?? []).some((m) => m.id === "pokedex-bezel");
+  const rawTabPills = r.structure.tabPills || "default";
   const attrs = {
     layout: r.layoutId,
     surface: r.surface,
@@ -136,6 +145,12 @@ function applyResolvedLook(payload) {
     density: r.structure.density,
     rail: r.structure.rail ? "1" : "0",
     statusbar: r.structure.statusBar ? "1" : "0",
+    tabpills: hasIslandsPillsMod && rawTabPills === "default" ? "pills" : rawTabPills,
+    cardopacity: r.structure.cardOpacity || "solid",
+    evahud: r.structure.evaHud || hasEvaHudMod ? "1" : "0",
+    evatopo: r.structure.evaTopo ? "1" : "0",
+    evamotion: (evaMotionOverride ?? r.structure.evaMotion ?? true) ? "1" : "0",
+    pokedexhud: r.structure.pokedexHud || hasPokedexBezelMod ? "1" : "0",
   };
   for (const [k, v] of Object.entries(attrs)) root.dataset[k] = v;
   document.body.classList.toggle("noinsp", inspEffective === "hidden");
@@ -159,9 +174,162 @@ function applyResolvedLook(payload) {
   try {
     localStorage.setItem("pralite.look.cache", JSON.stringify({ vars: allVars, colorScheme: root.style.colorScheme, attrs }));
   } catch {}
+  syncOfficeState(r);
   inspector?.syncLayout();
   if (S) renderModWidgets();
 }
+
+let officeCollapsed = localStorage.getItem("pralite.office.collapsed") === "1";
+let lastStageKind = "";
+let evaMotionOverride = null;
+let officeExtra = { channels: null, delegations: null, fsInfo: null };
+let officeExtraAt = 0;
+
+function resolveStageKind(resolved) {
+  const stageMods = (resolved?.enabledMods ?? []).filter((m) =>
+    m.slot === "stage" || m.widget === "office" || m.widget === "pixel-hq" || m.widget === "eva" || m.widget === "pokedex");
+  if (stageMods.length) {
+    const pick = stageMods[stageMods.length - 1];
+    return pick.widget || pick.id;
+  }
+  if (resolved?.structure?.stage === "pokedex") return "pokedex";
+  if (resolved?.structure?.stage === "eva") return "eva";
+  if (resolved?.structure?.stage === "pixel-hq") return "pixel-hq";
+  if (resolved?.structure?.stage === "office" || resolved?.structure?.office) return "office";
+  return "";
+}
+
+async function refreshOfficeExtra(force = false) {
+  if (!office?.isShown()) return;
+  if (!force && Date.now() - officeExtraAt < 8000) return;
+  officeExtraAt = Date.now();
+  try {
+    const [ch, dl, fi] = await Promise.all([
+      get("/api/channels").catch(() => null),
+      get("/api/assistant/delegations").catch(() => null),
+      officeExtra.fsInfo ? Promise.resolve(officeExtra.fsInfo) : get("/api/fs/info").catch(() => null),
+    ]);
+    if (ch) officeExtra.channels = ch;
+    if (dl) officeExtra.delegations = dl;
+    if (fi) officeExtra.fsInfo = fi;
+    office?.update({ ...officeExtra, state: S, selectedGoalId: sel, currentPage: page });
+  } catch {}
+}
+
+function syncOfficeState(resolved) {
+  if (!resolved) return;
+  const stageKind = resolveStageKind(resolved);
+  const enabled = Boolean(stageKind);
+  if (stageKind && stageKind !== lastStageKind) {
+    officeCollapsed = false;
+    localStorage.setItem("pralite.office.collapsed", "0");
+  }
+  lastStageKind = stageKind;
+  const shown = enabled && !officeCollapsed;
+  const stageBox = $("#officeStage");
+  if (stageBox) {
+    stageBox.classList.toggle("hidden", !shown);
+    stageBox.dataset.stage = stageKind || "none";
+  }
+  officeCtrl.setConfig({
+    enabled: stageKind === "office",
+    isCollapsed: officeCollapsed,
+    weather: Boolean(resolved.structure?.officeWeather),
+  });
+  pixelHqCtrl.setConfig({
+    enabled: stageKind === "pixel-hq",
+    isCollapsed: officeCollapsed,
+    music: resolved.structure?.pixelHqMusic ?? true,
+  });
+  evaCtrl.setConfig({
+    enabled: stageKind === "eva",
+    isCollapsed: officeCollapsed,
+    motion: evaMotionOverride ?? resolved.structure?.evaMotion ?? true,
+  });
+  pokedexCtrl.setConfig({
+    enabled: stageKind === "pokedex",
+    isCollapsed: officeCollapsed,
+    hardMode: Boolean(resolved.structure?.pokedexHardMode),
+  });
+  const btn = $("#officeToggle");
+  if (btn) {
+    btn.classList.toggle("hidden", !enabled);
+    btn.textContent = stageKind === "pokedex" ? "pokédex" : stageKind === "eva" ? "eva deck" : stageKind === "pixel-hq" ? "pixel hq" : "kantor";
+    btn.title = stageKind === "pokedex"
+      ? "buka/tutup Pokédex MK-I  (ctrl+shift+i)"
+      : stageKind === "eva"
+        ? "buka/tutup EVA Command Deck  (ctrl+shift+i)"
+        : stageKind === "pixel-hq"
+          ? "buka/tutup Pixel HQ  (ctrl+shift+i)"
+          : "buka/tutup Pixel Office  (ctrl+shift+i)";
+    btn.setAttribute("aria-pressed", String(shown));
+  }
+  if (shown) refreshOfficeExtra(true);
+}
+
+function toggleOffice(force) {
+  if (!office.isEnabled()) {
+    showLookToast("Aktifkan Layout/Mod 'Pokédex', 'EVA HUD', 'Pixel HQ', atau 'Pixel Office' di Galeri");
+    return;
+  }
+  officeCollapsed = force === undefined ? !officeCollapsed : !force;
+  localStorage.setItem("pralite.office.collapsed", officeCollapsed ? "1" : "0");
+  syncOfficeState(lookPayload?.resolved);
+}
+
+const stageCallbacks = {
+  onFocusGoal: (id) => go(`goal/${id}`),
+  onFocusBead: (goalId, beadId) => {
+    if (goalId) {
+      view.set(goalId, "proses");
+      openCells.add(beadId);
+      loadSteps(beadId);
+      if (page !== "goal" || sel !== goalId) go(`goal/${goalId}`);
+      else renderNotebook();
+    }
+  },
+  onFocusChat: () => go("chat"),
+  onFocusDelegations: () => go("asisten/delegasi"),
+  onOpenMemory: (goalId) => {
+    if (goalId) selectGoal(goalId);
+    if (page !== "goal" && page !== "chat") go(`goal/${goalId || sel || ""}`);
+    togglePanel(true);
+    setTab("memori");
+  },
+  onToggleVisible: (next) => toggleOffice(next),
+  onToggleMotion: (next) => { evaMotionOverride = next; },
+};
+
+const officeCtrl = createOfficeController({
+  container: $("#officeHost"),
+  ...stageCallbacks,
+});
+
+const pixelHqCtrl = createPixelHqController({
+  container: $("#pixelHqHost"),
+  ...stageCallbacks,
+});
+
+const evaCtrl = createEvaController({
+  container: $("#evaHost"),
+  ...stageCallbacks,
+});
+
+const pokedexCtrl = createPokedexController({
+  container: $("#pokedexHost"),
+  ...stageCallbacks,
+});
+
+const office = {
+  update: (data) => {
+    if (pixelHqCtrl.isShown()) pixelHqCtrl.update(data);
+    if (officeCtrl.isShown()) officeCtrl.update(data);
+    if (evaCtrl.isShown()) evaCtrl.update(data);
+    if (pokedexCtrl.isShown()) pokedexCtrl.update(data);
+  },
+  isShown: () => officeCtrl.isShown() || pixelHqCtrl.isShown() || evaCtrl.isShown() || pokedexCtrl.isShown(),
+  isEnabled: () => officeCtrl.isEnabled() || pixelHqCtrl.isEnabled() || evaCtrl.isEnabled() || pokedexCtrl.isEnabled(),
+};
 
 const gallery = createGalleryController({
   api,
@@ -353,6 +521,7 @@ function render() {
   checkNews(S.version);
   $("#slProc").textContent = `${(S.process.rss / 1e6).toFixed(0)} MB · ${S.owner.split(":")[0]}`;
   renderModWidgets();
+  office?.update({ ...officeExtra, state: S, selectedGoalId: sel, currentPage: page });
 }
 
 function renderModWidgets() {
@@ -727,6 +896,7 @@ function connect() {
     if (e.type === "model.changed") loadModels();
     if (e.type === "look.changed") loadLook();
     if (e.type !== "tool.start" && e.type !== "llm.request") soon();
+    if (/^(assistant\.outbox|assistant\.delegated|goal\.status|run\.done)$/.test(e.type)) refreshOfficeExtra(true);
     if (e.goal_id === sel && /^(tool\.end|llm\.response|goal\.status|run\.done|beads\.changed)$/.test(e.type)) loadHasil(800);
   };
 }
@@ -743,6 +913,7 @@ function selectGoal(id) {
   render();
   renderModelSelects();
   loadHasil();
+  office?.update({ ...officeExtra, state: S, selectedGoalId: sel, currentPage: page });
 }
 
 function togglePanel(force) {
@@ -834,6 +1005,7 @@ document.addEventListener("click", async (ev) => {
     if (t.id === "prevClose") return $("#prevDlg").close();
     if (t.id === "prevDownload") return download($("#prevDlg").dataset.path);
     if (t.id === "galleryBtn") return gallery.toggle();
+    if (t.id === "officeToggle") return toggleOffice();
     if (t.id === "panelToggle") return togglePanel();
     if (t.id === "modelRefresh") return loadModels(true);
     if (d.cmdAct) {
@@ -965,6 +1137,11 @@ document.addEventListener("keydown", async (ev) => {
     try { await gallery.cycleLayout(); } catch {}
     return;
   }
+  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "i") {
+    ev.preventDefault();
+    toggleOffice();
+    return;
+  }
   const ae = document.activeElement;
   const typing = /INPUT|TEXTAREA|SELECT/.test(ae?.tagName ?? "") || Boolean(ae?.isContentEditable) || Boolean(ae?.closest?.(".cm-editor")) || document.querySelector("dialog[open]");
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k" && !ae?.closest?.(".cm-editor")) { ev.preventDefault(); $("#sessionFilter").focus(); return; }
@@ -1085,3 +1262,4 @@ connect();
 window.addEventListener("hashchange", route);
 route();
 setInterval(() => soon(), 15_000);
+setInterval(() => refreshOfficeExtra(false), 10_000);

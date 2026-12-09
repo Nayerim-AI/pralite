@@ -547,7 +547,12 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       const rel = normalize(url.pathname === "/" ? "index.html" : url.pathname.slice(1));
       if (rel.startsWith("..")) return new Response("forbidden", { status: 403 });
       const f = join(DASH, rel);
-      return existsSync(f) ? new Response(Bun.file(f)) : new Response("not found", { status: 404 });
+      if (!existsSync(f)) return new Response("not found", { status: 404 });
+      // Ensure HTML/JS/CSS dashboard updates take effect immediately across restarts without stale browser cache
+      const cacheControl = /\.(?:ttf|woff2?|png|jpg|svg)$/i.test(rel)
+        ? "public, max-age=86400"
+        : "no-store, must-revalidate";
+      return new Response(Bun.file(f), { headers: { "cache-control": cacheControl } });
     },
   });
   return Object.assign(server, { token, pinEnabled: () => pinState().enabled });

@@ -421,6 +421,17 @@ function validateLayoutPatch(raw: unknown, label: string): ValidationResult<Layo
     if (typeof s.statusBar === "boolean") patch.structure.statusBar = s.statusBar;
     if (typeof s.density === "string" && DENSITIES.has(s.density as DensityMode)) patch.structure.density = s.density as DensityMode;
     if (s.defaultView === "hasil" || s.defaultView === "proses") patch.structure.defaultView = s.defaultView;
+    if (typeof s.office === "boolean") patch.structure.office = s.office;
+    if (typeof s.officeWeather === "boolean") patch.structure.officeWeather = s.officeWeather;
+    if (s.stage === "none" || s.stage === "office" || s.stage === "pixel-hq" || s.stage === "eva" || s.stage === "pokedex") patch.structure.stage = s.stage;
+    if (typeof s.pixelHqMusic === "boolean") patch.structure.pixelHqMusic = s.pixelHqMusic;
+    if (typeof s.evaMotion === "boolean") patch.structure.evaMotion = s.evaMotion;
+    if (typeof s.evaTopo === "boolean") patch.structure.evaTopo = s.evaTopo;
+    if (typeof s.evaHud === "boolean") patch.structure.evaHud = s.evaHud;
+    if (typeof s.pokedexHud === "boolean") patch.structure.pokedexHud = s.pokedexHud;
+    if (typeof s.pokedexHardMode === "boolean") patch.structure.pokedexHardMode = s.pokedexHardMode;
+    if (s.tabPills === "default" || s.tabPills === "pills" || s.tabPills === "joined") patch.structure.tabPills = s.tabPills;
+    if (s.cardOpacity === "solid" || s.cardOpacity === "translucent") patch.structure.cardOpacity = s.cardOpacity;
   }
   return { ok: true, value: patch };
 }
@@ -548,7 +559,7 @@ export function validateLayoutSpec(
   };
 }
 
-const SLOTS = new Set<ModSpec["slot"]>(["header", "sidebar", "footer", "style", "overlay"]);
+const SLOTS = new Set<ModSpec["slot"]>(["header", "sidebar", "footer", "style", "overlay", "stage"]);
 
 export function validateModSpec(
   raw: unknown,
@@ -739,8 +750,19 @@ function applyPatch(
     if (patch.structure.inspector !== undefined) state.structure.inspector = patch.structure.inspector;
     if (patch.structure.rail !== undefined) state.structure.rail = patch.structure.rail;
     if (patch.structure.statusBar !== undefined) state.structure.statusBar = patch.structure.statusBar;
-    if (patch.structure.density !== undefined) state.structure.density = patch.structure.density;
+    if (typeof patch.structure.density === "string") state.structure.density = patch.structure.density;
     if (patch.structure.defaultView !== undefined) state.structure.defaultView = patch.structure.defaultView;
+    if (typeof patch.structure.office === "boolean") state.structure.office = patch.structure.office;
+    if (typeof patch.structure.officeWeather === "boolean") state.structure.officeWeather = patch.structure.officeWeather;
+    if (patch.structure.stage !== undefined) state.structure.stage = patch.structure.stage;
+    if (typeof patch.structure.pixelHqMusic === "boolean") state.structure.pixelHqMusic = patch.structure.pixelHqMusic;
+    if (typeof patch.structure.evaMotion === "boolean") state.structure.evaMotion = patch.structure.evaMotion;
+    if (typeof patch.structure.evaTopo === "boolean") state.structure.evaTopo = patch.structure.evaTopo;
+    if (typeof patch.structure.evaHud === "boolean") state.structure.evaHud = patch.structure.evaHud;
+    if (typeof patch.structure.pokedexHud === "boolean") state.structure.pokedexHud = patch.structure.pokedexHud;
+    if (typeof patch.structure.pokedexHardMode === "boolean") state.structure.pokedexHardMode = patch.structure.pokedexHardMode;
+    if (patch.structure.tabPills !== undefined) state.structure.tabPills = patch.structure.tabPills;
+    if (patch.structure.cardOpacity !== undefined) state.structure.cardOpacity = patch.structure.cardOpacity;
   }
 }
 
@@ -793,6 +815,17 @@ export function resolveLook(catalog: GalleryCatalog, settings: LookSettings = {}
       statusBar: layout.structure?.statusBar ?? true,
       density: layout.structure?.density ?? "comfortable",
       defaultView: layout.structure?.defaultView ?? "hasil",
+      office: layout.structure?.office ?? false,
+      officeWeather: layout.structure?.officeWeather ?? false,
+      stage: layout.structure?.stage ?? (layout.structure?.office ? "office" : "none"),
+      pixelHqMusic: layout.structure?.pixelHqMusic ?? false,
+      evaMotion: layout.structure?.evaMotion ?? true,
+      evaTopo: layout.structure?.evaTopo ?? false,
+      evaHud: layout.structure?.evaHud ?? false,
+      pokedexHud: layout.structure?.pokedexHud ?? false,
+      pokedexHardMode: layout.structure?.pokedexHardMode ?? false,
+      tabPills: layout.structure?.tabPills ?? "default",
+      cardOpacity: layout.structure?.cardOpacity ?? "solid",
     },
   };
 

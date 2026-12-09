@@ -93,6 +93,92 @@ describe("theme & layout engine", () => {
     expect(r.variants.light.vars["--accent"]).toBe("#ff5500");
     expect(r.enabledMods.map((m) => m.id)).toEqual(["token-meter", "crt-scanlines"]);
     expect(r.modCss).toContain("mod:crt-scanlines");
+
+    const office = resolveLook(cat, {
+      layout: "office",
+      appearance: "light",
+      layoutOptions: { office: { palette_mode: "cream", office_weather: true } },
+    });
+    expect(office.warnings).toEqual([]);
+    expect(office.structure.office).toBe(true);
+    expect(office.structure.stage).toBe("office");
+    expect(office.structure.officeWeather).toBe(true);
+    expect(office.variants.light.themeId).toBe("office-cream");
+
+    const phq = resolveLook(cat, {
+      layout: "pixel-hq",
+      appearance: "dark",
+      layoutOptions: { "pixel-hq": { palette_mode: "night", music_corner: true } },
+    });
+    expect(phq.warnings).toEqual([]);
+    expect(phq.structure.stage).toBe("pixel-hq");
+    expect(phq.structure.pixelHqMusic).toBe(true);
+    expect(phq.variants.dark.themeId).toBe("pixel-hq");
+    expect(phq.variants.dark.vars["--accent"]).toBe("#89b4fa");
+    expect(phq.radius).toBe(0);
+    expect(phq.gap).toBe(0);
+
+    const phqMod = resolveLook(cat, {
+      layout: "pralite",
+      enabledMods: ["pixel-hq"],
+    });
+    expect(phqMod.warnings).toEqual([]);
+    expect(phqMod.enabledMods.map((m) => m.id)).toEqual(["pixel-hq"]);
+    expect(phqMod.enabledMods[0]?.widget).toBe("pixel-hq");
+
+    const isl = resolveLook(cat, {
+      layout: "islands",
+      appearance: "dark",
+      layoutOptions: { islands: { palette_mode: "aurora", tab_bar: "joined", card_opacity: "translucent", island_gap: "16" } },
+      enabledMods: ["islands-pills"],
+    });
+    expect(isl.warnings).toEqual([]);
+    expect(isl.variants.dark.themeId).toBe("aurora-islands");
+    expect(isl.gap).toBe(16);
+    expect(isl.structure.tabPills).toBe("joined");
+    expect(isl.structure.cardOpacity).toBe("translucent");
+    expect(isl.enabledMods.map((m) => m.id)).toEqual(["islands-pills"]);
+
+    const eva = resolveLook(cat, {
+      layout: "eva",
+      appearance: "dark",
+      layoutOptions: { eva: { hud_motion: false, topo_backdrop: true, show_deck: true } },
+    });
+    expect(eva.warnings).toEqual([]);
+    expect(eva.structure.stage).toBe("eva");
+    expect(eva.structure.evaHud).toBe(true);
+    expect(eva.structure.evaMotion).toBe(false);
+    expect(eva.structure.evaTopo).toBe(true);
+    expect(eva.variants.dark.themeId).toBe("eva");
+    expect(eva.variants.dark.vars["--accent"]).toBe("#ff6a00");
+
+    const evaDeckMod = resolveLook(cat, {
+      layout: "pralite",
+      enabledMods: ["eva-deck", "eva-hud"],
+    });
+    expect(evaDeckMod.warnings).toEqual([]);
+    expect(evaDeckMod.enabledMods.map((m) => m.id)).toEqual(["eva-deck", "eva-hud"]);
+    expect(evaDeckMod.enabledMods[0]?.widget).toBe("eva");
+
+    const dex = resolveLook(cat, {
+      layout: "pokedex",
+      appearance: "dark",
+      layoutOptions: { pokedex: { hard_mode: true, device_bezel: true, show_deck: true } },
+    });
+    expect(dex.warnings).toEqual([]);
+    expect(dex.structure.stage).toBe("pokedex");
+    expect(dex.structure.pokedexHud).toBe(true);
+    expect(dex.structure.pokedexHardMode).toBe(true);
+    expect(dex.variants.dark.themeId).toBe("pokedex");
+    expect(dex.variants.dark.vars["--accent"]).toBe("#2cc8ff");
+
+    const dexMod = resolveLook(cat, {
+      layout: "pralite",
+      enabledMods: ["pokedex-deck", "pokedex-bezel"],
+    });
+    expect(dexMod.warnings).toEqual([]);
+    expect(dexMod.enabledMods.map((m) => m.id)).toEqual(["pokedex-deck", "pokedex-bezel"]);
+    expect(dexMod.enabledMods[0]?.widget).toBe("pokedex");
   });
 
   test("file JSON rusak atau warna berbahaya tidak menjatuhkan catalog, fallback tetap aman", () => {
@@ -228,6 +314,11 @@ describe("gateway look API, watcher sync, dan izin tool agen", () => {
       );
       h.syncSettings();
       expect(h.bus.recent(20).some((e) => e.type === "look.changed")).toBe(true);
+
+      // Static HTML/JS/CSS dashboard disajikan no-store agar reload setelah update selalu segar
+      const pdxCss = await fetch(`${base}/pokedex/pokedex.css`);
+      expect(pdxCss.status).toBe(200);
+      expect(pdxCss.headers.get("cache-control")).toContain("no-store");
 
       // Reset escape hatch
       const rst = await (await fetch(`${base}/api/look`, {

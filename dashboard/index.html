@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Cache-Control" content="no-store" />
   <title>Pralite</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230e0f0f'/%3E%3Cpath d='M9 10l6 6-6 6M17 22h6' stroke='%237ee2a8' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
   <script>
@@ -22,6 +23,10 @@
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="gallery.css" />
   <link rel="stylesheet" href="inspector.css" />
+  <link rel="stylesheet" href="office/office.css" />
+  <link rel="stylesheet" href="pixel-hq/pixel-hq.css" />
+  <link rel="stylesheet" href="eva/eva.css" />
+  <link rel="stylesheet" href="pokedex/pokedex.css" />
 </head>
 <body>
   <header class="top">
@@ -52,12 +57,20 @@
       <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
     </span>
     <button id="panelToggle" class="insp-only" aria-pressed="false" title="inspektur workspace: files, changes, commits, memori, runs, log  (\)">panel</button>
+    <button id="officeToggle" class="hidden" aria-pressed="false" title="buka/tutup Pixel Office  (ctrl+shift+i)">kantor</button>
     <button id="newsBtn" title="yang baru di versi ini (catatan rilis)">baru<i class="nav-dot" id="newsDot" hidden></i></button>
     <button id="galleryBtn" title="Galeri Tema, Layout & Mod  (g · ctrl+shift+l)">galeri</button>
     <button id="pinBtn" title="atur PIN login dashboard">pin</button>
     <button id="logoutBtn" class="hidden" title="keluar sesi">keluar</button>
     <span id="conn" class="conn" title="koneksi live">● live</span>
   </header>
+
+  <section id="officeStage" class="office-stage hidden" aria-label="kantor pixel agen">
+    <div id="officeHost" class="stage-host hidden"></div>
+    <div id="pixelHqHost" class="stage-host hidden"></div>
+    <div id="evaHost" class="stage-host hidden"></div>
+    <div id="pokedexHost" class="stage-host hidden"></div>
+  </section>
 
   <div class="app-body">
     <div class="app-main">
