@@ -1,0 +1,424 @@
+/* Pralite Pixel HQ Stage — adapted with MIT License from bnhan2710/pixel-hq & SimonBystromTableCheck/herdr-mods */
+
+.phq-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #242843;
+  color: #cdd6f4;
+  font-family: "JetBrains Mono", "Cascadia Code", ui-monospace, Menlo, monospace;
+}
+
+.phq-host.hidden {
+  display: none !important;
+}
+
+.office-stage[data-stage="pixel-hq"] {
+  background: #242843;
+}
+
+.phq-scene {
+  position: relative;
+  height: 100%;
+  min-width: 100%;
+  overflow: hidden;
+  background: #242843;
+  user-select: none;
+}
+
+.phq-wall-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.phq-board {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px;
+  background: #0d1020;
+  border: 1px solid #363c5f;
+  color: #a6adc8;
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.03em;
+  overflow: hidden;
+  white-space: nowrap;
+  z-index: 6;
+  pointer-events: auto;
+}
+
+.phq-board-tag {
+  color: #89b4fa;
+  font-weight: 700;
+  text-transform: uppercase;
+  flex: none;
+}
+
+.phq-board-sep {
+  color: #45475a;
+}
+
+.phq-board-ev {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.phq-board-ev.is-done { color: #a6e3a1; }
+.phq-board-ev.is-blocked { color: #f38ba8; }
+.phq-board-ev.is-working { color: #f9e2af; }
+.phq-board-ev.is-info { color: #94e2d5; }
+
+.phq-hotspot {
+  position: absolute;
+  cursor: pointer;
+  z-index: 7;
+  background: transparent;
+}
+
+.phq-desks {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.phq-desk-wrap {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.phq-seat {
+  position: relative;
+  flex: none;
+}
+
+.phq-pet-slot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transition: left 0.75s ease-in-out, top 0.75s ease-in-out;
+}
+
+.phq-pet-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.phq-pile {
+  position: absolute;
+  cursor: pointer;
+  z-index: 25;
+}
+
+.phq-pile.is-full {
+  animation: phq-pile-bob 0.65s ease-in-out infinite alternate;
+}
+
+.phq-settle {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #a6e3a1;
+  color: #11111b;
+  font-weight: 700;
+  line-height: 1;
+  border: 1px solid #1e1e2e;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  z-index: 30;
+}
+
+.phq-desk-wrap:hover .phq-settle {
+  opacity: 1;
+}
+
+.phq-plate {
+  margin-top: 4px;
+  padding: 1px 6px;
+  height: 16px;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 14px;
+  background: rgba(15, 17, 26, 0.86);
+  color: #cdd6f4;
+  border: 1px solid #313244;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phq-plate.is-focused {
+  background: #f9e2af;
+  color: #2a1a14;
+  border-color: #f9e2af;
+}
+
+.phq-plate.is-blocked {
+  background: #f38ba8;
+  color: #2a0f16;
+  border-color: #f38ba8;
+}
+
+.phq-plate.is-hot {
+  background: #f38ba8;
+  color: #2a0f16;
+  border-color: #f38ba8;
+}
+
+.phq-plate.is-urge {
+  background: #fab387;
+  color: #1e1e2e;
+  border-color: #fab387;
+}
+
+.phq-plate.is-snooze {
+  background: #45475a;
+  color: #cdd6f4;
+  border-color: #585b70;
+}
+
+.phq-plate.is-done {
+  border-color: #a6e3a1;
+}
+
+.phq-meta {
+  margin-top: 2px;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  line-height: 11px;
+  color: #a6adc8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.phq-branch {
+  color: #89b4fa;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.phq-vitals {
+  margin-top: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.phq-bar-track {
+  width: 100%;
+  height: 3px;
+  background: #11111b;
+  overflow: hidden;
+}
+
+.phq-bar-fill {
+  height: 100%;
+  transition: width 0.35s ease;
+}
+
+.phq-interns {
+  position: absolute;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  z-index: 26;
+}
+
+.phq-intern {
+  cursor: pointer;
+  transition: transform 0.14s ease;
+}
+
+.phq-intern:hover {
+  transform: translateY(-2px);
+}
+
+.phq-confetti {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  z-index: 28;
+  pointer-events: none;
+  animation: phq-confetti-fall var(--dur, 1.1s) linear infinite;
+}
+
+.phq-tooltip {
+  position: absolute;
+  z-index: 160;
+  pointer-events: none;
+  padding: 5px 8px;
+  background: #11111b;
+  border: 1px solid #89b4fa;
+  color: #cdd6f4;
+  font-size: 10.5px;
+  line-height: 1.35;
+  max-width: 280px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.phq-tooltip.is-open {
+  opacity: 1;
+}
+
+/* Native CSS animations matching pixel-hq native .loop() primitives */
+.phq-blink {
+  animation: phq-blink var(--per, 0.9s) linear infinite alternate;
+}
+
+.phq-twinkle {
+  animation: phq-twinkle var(--per, 1.8s) ease-in-out infinite alternate;
+}
+
+.phq-bubble {
+  animation: phq-bubble 2.6s ease-in infinite;
+}
+
+.phq-bob-type {
+  animation: phq-bob-sm 0.24s ease-in-out infinite alternate;
+}
+
+.phq-bob-rest {
+  animation: phq-bob-md 0.65s ease-in-out infinite alternate;
+}
+
+.phq-bob-hop {
+  animation: phq-hop 0.28s ease-in-out infinite alternate;
+}
+
+.phq-bob-snooze {
+  animation: phq-bob-md 0.95s ease-in-out infinite alternate;
+}
+
+.phq-bob-urge {
+  animation: phq-shake 0.12s linear infinite alternate;
+}
+
+.phq-claw-l {
+  animation: phq-claw-a var(--per, 0.16s) ease-in-out infinite alternate;
+}
+
+.phq-claw-r {
+  animation: phq-claw-b var(--per, 0.16s) ease-in-out infinite alternate;
+}
+
+.phq-wave {
+  animation: phq-wave var(--per, 0.35s) ease-in-out infinite alternate;
+}
+
+.phq-cheer-l {
+  animation: phq-cheer-a 0.24s ease-in-out infinite alternate;
+}
+
+.phq-cheer-r {
+  animation: phq-cheer-b 0.24s ease-in-out infinite alternate;
+}
+
+.phq-zzz {
+  animation: phq-float-up 1.6s ease-out infinite alternate;
+}
+
+.phq-steam {
+  animation: phq-twinkle 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes phq-blink {
+  from { opacity: 0.22; }
+  to { opacity: 1; }
+}
+
+@keyframes phq-twinkle {
+  from { opacity: 0.28; }
+  to { opacity: 1; }
+}
+
+@keyframes phq-bubble {
+  0% { transform: translateY(0); opacity: 0.85; }
+  90% { opacity: 0.95; }
+  100% { transform: translateY(-16px); opacity: 0; }
+}
+
+@keyframes phq-bob-sm {
+  from { transform: translateY(0); }
+  to { transform: translateY(3px); }
+}
+
+@keyframes phq-bob-md {
+  from { transform: translateY(0); }
+  to { transform: translateY(6px); }
+}
+
+@keyframes phq-hop {
+  from { transform: translateY(0); }
+  to { transform: translateY(-16px); }
+}
+
+@keyframes phq-shake {
+  from { transform: translateX(-3px); }
+  to { transform: translateX(3px); }
+}
+
+@keyframes phq-claw-a {
+  from { transform: translateY(0); }
+  to { transform: translateY(-12px); }
+}
+
+@keyframes phq-claw-b {
+  from { transform: translateY(-12px); }
+  to { transform: translateY(0); }
+}
+
+@keyframes phq-wave {
+  from { transform: translateY(-10px); }
+  to { transform: translateY(8px); }
+}
+
+@keyframes phq-cheer-a {
+  from { transform: translateY(-10px); }
+  to { transform: translateY(10px); }
+}
+
+@keyframes phq-cheer-b {
+  from { transform: translateY(10px); }
+  to { transform: translateY(-10px); }
+}
+
+@keyframes phq-float-up {
+  from { transform: translateY(0); opacity: 0.45; }
+  to { transform: translateY(-14px); opacity: 1; }
+}
+
+@keyframes phq-pile-bob {
+  from { transform: translateY(2px); }
+  to { transform: translateY(0); }
+}
+
+@keyframes phq-confetti-fall {
+  from { transform: translateY(-14px); opacity: 1; }
+  to { transform: translateY(var(--drop, 44px)); opacity: 0.25; }
+}

@@ -2,6 +2,7 @@
 import { createGalleryController } from "./gallery.js";
 import { createInspectorController } from "./inspector.js";
 import { createOfficeController } from "./office/office.js";
+import { createPixelHqController } from "./pixel-hq/pixel-hq.js";
 import { createUsageController } from "./usage.js";
 import { createPages } from "./pages.js";
 import { $, esc, fmt, md, modelOptions, short } from "./util.js";
@@ -166,9 +167,20 @@ function applyResolvedLook(payload) {
 }
 
 let officeCollapsed = localStorage.getItem("pralite.office.collapsed") === "1";
-let lastOfficeEnabled = false;
+let lastStageKind = "";
 let officeExtra = { channels: null, delegations: null, fsInfo: null };
 let officeExtraAt = 0;
+
+function resolveStageKind(resolved) {
+  const stageMods = (resolved?.enabledMods ?? []).filter((m) => m.slot === "stage" || m.widget === "office" || m.widget === "pixel-hq");
+  if (stageMods.length) {
+    const pick = stageMods[stageMods.length - 1];
+    return pick.widget || pick.id;
+  }
+  if (resolved?.structure?.stage === "pixel-hq") return "pixel-hq";
+  if (resolved?.structure?.stage === "office" || resolved?.structure?.office) return "office";
+  return "";
+}
 
 async function refreshOfficeExtra(force = false) {
   if (!office?.isShown()) return;
@@ -189,29 +201,44 @@ async function refreshOfficeExtra(force = false) {
 
 function syncOfficeState(resolved) {
   if (!resolved) return;
-  const modIds = new Set((resolved.enabledMods ?? []).map((m) => m.widget ?? m.id));
-  const enabled = Boolean(resolved.structure?.office) || modIds.has("office");
-  if (enabled && !lastOfficeEnabled) {
+  const stageKind = resolveStageKind(resolved);
+  const enabled = Boolean(stageKind);
+  if (stageKind && stageKind !== lastStageKind) {
     officeCollapsed = false;
     localStorage.setItem("pralite.office.collapsed", "0");
   }
-  lastOfficeEnabled = enabled;
-  office.setConfig({
-    enabled,
+  lastStageKind = stageKind;
+  const shown = enabled && !officeCollapsed;
+  const stageBox = $("#officeStage");
+  if (stageBox) {
+    stageBox.classList.toggle("hidden", !shown);
+    stageBox.dataset.stage = stageKind || "none";
+  }
+  officeCtrl.setConfig({
+    enabled: stageKind === "office",
     isCollapsed: officeCollapsed,
     weather: Boolean(resolved.structure?.officeWeather),
+  });
+  pixelHqCtrl.setConfig({
+    enabled: stageKind === "pixel-hq",
+    isCollapsed: officeCollapsed,
+    music: resolved.structure?.pixelHqMusic ?? true,
   });
   const btn = $("#officeToggle");
   if (btn) {
     btn.classList.toggle("hidden", !enabled);
-    btn.setAttribute("aria-pressed", String(enabled && !officeCollapsed));
+    btn.textContent = stageKind === "pixel-hq" ? "pixel hq" : "kantor";
+    btn.title = stageKind === "pixel-hq"
+      ? "buka/tutup Pixel HQ  (ctrl+shift+i)"
+      : "buka/tutup Pixel Office  (ctrl+shift+i)";
+    btn.setAttribute("aria-pressed", String(shown));
   }
-  if (enabled && !officeCollapsed) refreshOfficeExtra(true);
+  if (shown) refreshOfficeExtra(true);
 }
 
 function toggleOffice(force) {
   if (!office.isEnabled()) {
-    showLookToast("Aktifkan Layout 'Pixel Office' atau Mod 'Pixel Office Strip' di Galeri");
+    showLookToast("Aktifkan Layout/Mod 'Pixel HQ' atau 'Pixel Office' di Galeri");
     return;
   }
   officeCollapsed = force === undefined ? !officeCollapsed : !force;
@@ -219,8 +246,7 @@ function toggleOffice(force) {
   syncOfficeState(lookPayload?.resolved);
 }
 
-const office = createOfficeController({
-  container: $("#officeStage"),
+const stageCallbacks = {
   onFocusGoal: (id) => go(`goal/${id}`),
   onFocusBead: (goalId, beadId) => {
     if (goalId) {
@@ -233,8 +259,33 @@ const office = createOfficeController({
   },
   onFocusChat: () => go("chat"),
   onFocusDelegations: () => go("asisten/delegasi"),
+  onOpenMemory: (goalId) => {
+    if (goalId) selectGoal(goalId);
+    if (page !== "goal" && page !== "chat") go(`goal/${goalId || sel || ""}`);
+    togglePanel(true);
+    setTab("memori");
+  },
   onToggleVisible: (next) => toggleOffice(next),
+};
+
+const officeCtrl = createOfficeController({
+  container: $("#officeHost"),
+  ...stageCallbacks,
 });
+
+const pixelHqCtrl = createPixelHqController({
+  container: $("#pixelHqHost"),
+  ...stageCallbacks,
+});
+
+const office = {
+  update: (data) => {
+    if (pixelHqCtrl.isShown()) pixelHqCtrl.update(data);
+    if (officeCtrl.isShown()) officeCtrl.update(data);
+  },
+  isShown: () => officeCtrl.isShown() || pixelHqCtrl.isShown(),
+  isEnabled: () => officeCtrl.isEnabled() || pixelHqCtrl.isEnabled(),
+};
 
 const gallery = createGalleryController({
   api,

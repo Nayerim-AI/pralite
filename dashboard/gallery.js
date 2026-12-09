@@ -56,18 +56,30 @@ function renderLayoutPreview(layout, catalog, preferredApp) {
   const sideBlock = side === "hidden" ? "" : `<div class="mini-pane" style="${sideStyle}${side === "right" ? "order:2;" : ""}"><div class="mini-line" style="width:72%;background:${p.accent}"></div><div class="mini-line" style="width:88%;background:${p.muted}"></div><div class="mini-line" style="width:64%;background:${p.muted}"></div><div class="mini-line" style="width:76%;background:${p.muted}"></div></div>`;
   const inspBlock = insp === "hidden" ? "" : `<div class="mini-pane" style="${sideStyle}${insp === "bottom" ? "grid-column:1 / -1;height:24px;" : "order:3;"}"><div class="mini-line" style="width:45%;background:${p.blue}"></div><div class="mini-line" style="width:80%;background:${p.muted}"></div><div class="mini-line" style="width:65%;background:${p.muted}"></div></div>`;
   const nbBlock = `<div class="mini-pane" style="${paneStyle}order:1;"><div class="mini-line" style="width:55%;height:5px;background:${p.text}"></div><div class="mini-card" style="background:${p.s1};border:1px solid ${p.line};border-radius:${Math.max(2, r - 2)}px;"><div class="mini-line" style="width:40%;background:${p.done}"></div><div class="mini-line" style="width:90%;background:${p.muted}"></div></div><div class="mini-card" style="background:${p.s1};border:1px solid ${p.line};border-radius:${Math.max(2, r - 2)}px;"><div class="mini-line" style="width:32%;background:${p.amber}"></div><div class="mini-line" style="width:78%;background:${p.muted}"></div></div></div>`;
-  const hasOffice = Boolean(st.office || layout.id === "office");
-  const officeStrip = hasOffice
-    ? `<div style="position:relative;overflow:hidden;border:1px solid ${p.line};border-radius:${Math.min(r, 5)}px;background:linear-gradient(to bottom, #f8ecdb 64%, #b8906e 64%, #b8906e 68%, #dcae7e 68%);display:flex;align-items:flex-end;justify-content:space-around;padding:3px 6px;">
-        <span style="width:16px;height:14px;background:#9cc3e6;border:2px solid #fffaf2;border-radius:2px;align-self:flex-start;"></span>
-        <span style="width:14px;height:10px;background:#7fd1b9;border:1px solid #5b4a5e;border-radius:2px;"></span>
-        <span style="width:14px;height:10px;background:#f2b866;border:1px solid #5b4a5e;border-radius:2px;"></span>
-        <span style="width:16px;height:14px;background:#9cc3e6;border:2px solid #fffaf2;border-radius:2px;align-self:flex-start;"></span>
-        <span style="width:14px;height:10px;background:#9b8fd6;border:1px solid #5b4a5e;border-radius:2px;"></span>
+  const stageKind = st.stage === "pixel-hq" || layout.id === "pixel-hq"
+    ? "pixel-hq"
+    : (st.stage === "office" || st.office || layout.id === "office")
+      ? "office"
+      : "";
+  const officeStrip = stageKind === "pixel-hq"
+    ? `<div style="position:relative;overflow:hidden;border:1px solid ${p.line};border-radius:${Math.min(r, 3)}px;background:linear-gradient(to bottom, #262a42 46%, #171a2c 46%, #171a2c 50%, #242843 50%);display:flex;align-items:flex-end;justify-content:space-around;padding:3px 6px;">
+        <span style="width:15px;height:12px;background:#0e1226;border:2px solid #0c0e1c;align-self:flex-start;box-shadow:inset 4px -4px 0 #e0b94a;"></span>
+        <span style="width:13px;height:11px;background:#D97757;border-bottom:3px solid #646a8c;"></span>
+        <span style="width:13px;height:11px;background:#5B6CF0;border-bottom:3px solid #646a8c;"></span>
+        <span style="width:15px;height:12px;background:#0e1226;border:2px solid #0c0e1c;align-self:flex-start;box-shadow:inset -4px -3px 0 #89b4fa;"></span>
+        <span style="width:10px;height:18px;background:#1a1f3d;border:1px solid #3a4180;"></span>
       </div>`
-    : "";
+    : stageKind === "office"
+      ? `<div style="position:relative;overflow:hidden;border:1px solid ${p.line};border-radius:${Math.min(r, 5)}px;background:linear-gradient(to bottom, #f8ecdb 64%, #b8906e 64%, #b8906e 68%, #dcae7e 68%);display:flex;align-items:flex-end;justify-content:space-around;padding:3px 6px;">
+          <span style="width:16px;height:14px;background:#9cc3e6;border:2px solid #fffaf2;border-radius:2px;align-self:flex-start;"></span>
+          <span style="width:14px;height:10px;background:#7fd1b9;border:1px solid #5b4a5e;border-radius:2px;"></span>
+          <span style="width:14px;height:10px;background:#f2b866;border:1px solid #5b4a5e;border-radius:2px;"></span>
+          <span style="width:16px;height:14px;background:#9cc3e6;border:2px solid #fffaf2;border-radius:2px;align-self:flex-start;"></span>
+          <span style="width:14px;height:10px;background:#9b8fd6;border:1px solid #5b4a5e;border-radius:2px;"></span>
+        </div>`
+      : "";
 
-  return `<div class="mini-win" style="background:${desk};color:${p.text};gap:${Math.max(3, gap)}px;${hasOffice ? "grid-template-rows:16px 32px 1fr 10px;" : ""}">
+  return `<div class="mini-win" style="background:${desk};color:${p.text};gap:${Math.max(3, gap)}px;${stageKind ? "grid-template-rows:16px 32px 1fr 10px;" : ""}">
     <div class="mini-top" style="background:${topBg};color:${topFg};border:1px solid ${p.line};border-radius:${Math.min(r, 6)}px;">
       <span class="mini-dots"><i style="background:${p.red}"></i><i style="background:${p.amber}"></i><i style="background:${p.done}"></i></span>
       <span style="opacity:.9;font-weight:700;">pralite</span>
@@ -98,13 +110,20 @@ function renderThemePreview(theme) {
 }
 
 function renderModPreview(mod, enabled) {
-  const miniStrip = mod.id === "office"
-    ? `<div style="height:26px;margin-bottom:6px;border-radius:5px;border:1px solid var(--line);background:linear-gradient(to bottom, #f8ecdb 64%, #b8906e 64%, #b8906e 68%, #dcae7e 68%);display:flex;align-items:flex-end;justify-content:space-around;padding:2px 6px;">
-        <span style="width:12px;height:10px;background:#7fd1b9;border-radius:2px;"></span>
-        <span style="width:12px;height:10px;background:#f2b866;border-radius:2px;"></span>
-        <span style="width:12px;height:10px;background:#9b8fd6;border-radius:2px;"></span>
+  const miniStrip = mod.id === "pixel-hq"
+    ? `<div style="height:26px;margin-bottom:6px;border:1px solid #313244;background:linear-gradient(to bottom, #262a42 48%, #171a2c 48%, #171a2c 53%, #242843 53%);display:flex;align-items:flex-end;justify-content:space-around;padding:2px 6px;">
+        <span style="width:11px;height:10px;background:#D97757;border-bottom:2px solid #646a8c;"></span>
+        <span style="width:11px;height:10px;background:#5B6CF0;border-bottom:2px solid #646a8c;"></span>
+        <span style="width:11px;height:10px;background:#3186FF;border-bottom:2px solid #646a8c;"></span>
+        <span style="width:8px;height:14px;background:#1a1f3d;border:1px solid #89b4fa;"></span>
       </div>`
-    : "";
+    : mod.id === "office"
+      ? `<div style="height:26px;margin-bottom:6px;border-radius:5px;border:1px solid var(--line);background:linear-gradient(to bottom, #f8ecdb 64%, #b8906e 64%, #b8906e 68%, #dcae7e 68%);display:flex;align-items:flex-end;justify-content:space-around;padding:2px 6px;">
+          <span style="width:12px;height:10px;background:#7fd1b9;border-radius:2px;"></span>
+          <span style="width:12px;height:10px;background:#f2b866;border-radius:2px;"></span>
+          <span style="width:12px;height:10px;background:#9b8fd6;border-radius:2px;"></span>
+        </div>`
+      : "";
   return `<div class="mini-mod">
     ${miniStrip}
     <div class="mini-mod-slot">slot: ${esc(mod.slot)} ${enabled ? "· terpasang" : ""}</div>

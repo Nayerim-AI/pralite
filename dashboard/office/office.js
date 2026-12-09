@@ -542,8 +542,9 @@ export function createOfficeController({
   let weatherTimer = null;
 
   function ensureDom() {
-    if (built) return;
+    if (built && sceneEl?.isConnected) return;
     built = true;
+    const stageEl = container.closest(".office-stage") ?? container;
     container.innerHTML = `<div class="office-scene">
       <div class="office-room"></div>
       <div class="office-actors"></div>
@@ -561,16 +562,16 @@ export function createOfficeController({
     resizerEl = container.querySelector(".of-resizer");
 
     const savedH = Number(localStorage.getItem("pralite.office.height"));
-    if (savedH >= 170 && savedH <= 520) container.style.setProperty("--office-h", `${savedH}px`);
+    if (savedH >= 170 && savedH <= 520) stageEl.style.setProperty("--office-h", `${savedH}px`);
 
     resizerEl.addEventListener("pointerdown", (ev) => {
       ev.preventDefault();
       resizerEl.classList.add("is-dragging");
       const startY = ev.clientY;
-      const startH = container.getBoundingClientRect().height;
+      const startH = stageEl.getBoundingClientRect().height;
       const onMove = (me) => {
         const nextH = Math.round(Math.max(170, Math.min(520, startH + (me.clientY - startY))));
-        container.style.setProperty("--office-h", `${nextH}px`);
+        stageEl.style.setProperty("--office-h", `${nextH}px`);
         localStorage.setItem("pralite.office.height", String(nextH));
         sceneSize = { width: container.clientWidth || sceneSize.width, height: nextH };
         onHeightChange?.(nextH);
@@ -585,7 +586,7 @@ export function createOfficeController({
       window.addEventListener("pointerup", onUp);
     });
     resizerEl.addEventListener("dblclick", () => {
-      container.style.removeProperty("--office-h");
+      stageEl.style.removeProperty("--office-h");
       localStorage.removeItem("pralite.office.height");
       sceneSize = { width: container.clientWidth || sceneSize.width, height: 244 };
       render();
