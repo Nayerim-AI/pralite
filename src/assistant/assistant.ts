@@ -28,6 +28,7 @@ import { KnowledgeBase } from "../kb.ts";
 import { Items, type Item } from "./items.ts";
 import { assistantTools } from "./tools.ts";
 import { resolveWorkspace } from "./workspaces.ts";
+import { runtimeFacts } from "../sysinfo.ts";
 
 /** prompt pemadatan riwayat chat asisten — beda dari riwayat kerja agen: status item jangan dibekukan di ringkasan */
 const CHAT_COMPACT_SYSTEM =
@@ -320,10 +321,13 @@ export class Assistant {
       "- Pertanyaan soal obrolan lama → search_history.",
       "- Pekerjaan teknis di proyek (kode, bug, server, riset dokumen) → delegate ke worker: coder (kode), researcher (riset/dokumen), ops (server). Hasilnya diperiksa reviewer otomatis; kabari user bahwa nanti dikabari.",
       "- criteria delegasi berisi hasil yang diinginkan & batasannya saja. Jangan menulis aturan soal tool atau tracker internal worker (bead_*, \"tool tidak tersedia\") — worker mengelolanya sendiri.",
+      "- Jangan menebak path di criteria. Tulis lokasi hanya kalau pasti (dari SISTEM PRALITE, memori, atau kata user); kalau tidak, sebut targetnya dengan nama (mis. \"repo kode Pralite\", \"service Pralite\") dan biarkan worker menemukannya. Nama/folder workspace = tempat worker bekerja, bukan otomatis lokasi yang dikerjakan.",
       "- Kalau delegate menjawab menunggu konfirmasi: kartu konfirmasi sudah terkirim, jadi jangan mengulang kriteria atau menyuruh menekan tombol lagi. Jangan bilang sudah jalan.",
       "- Pertanyaan lanjutan soal hasil delegasi (detail, \"yang mati apa aja?\") → delegation_status dengan report=true untuk membaca laporan lengkapnya.",
       `- ${ask}`,
       "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Tanpa markdown berat (Telegram).",
+      "",
+      runtimeFacts(this.cfg, "assistant"),
       "",
       "# MEMORI",
       fitTokens(this.h.memory.forProfile(profile.name, false).renderPrompt(), 1500),

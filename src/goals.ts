@@ -17,6 +17,7 @@ import { contextBudget, fitTokens } from "./memory.ts";
 import { HANDOFF } from "./agent/tools.ts";
 import { KnowledgeBase } from "./kb.ts";
 import { loadProfile, type AskBack, type Profile } from "./profiles.ts";
+import { runtimeFacts } from "./sysinfo.ts";
 import { isoLocal } from "./time.ts";
 
 export type GoalStatus = "active" | "waiting" | "paused" | "done" | "failed" | "budget_exhausted" | "needs_review" | "cancelled";
@@ -403,7 +404,10 @@ export class Goals {
       "- Kalau harus menunggu (build, deploy, balasan orang), gunakan followup_schedule, jangan menunggu aktif.",
       "- Output tool lama bisa dipangkas jadi stub; ambil lagi dengan recall(\"#m<id>\") kalau perlu.",
       askBackRule(profile.askBack),
+      "- Kriteria goal ditulis manusia/asisten dan bisa salah menyebut lokasi (mis. menyebut folder workspace sebagai repo kode). Kalau maksudnya jelas dari fakta SISTEM PRALITE di bawah, ikuti maksudnya dan catat koreksinya — jangan diblok hanya karena path di teks kriteria berbeda.",
       "- Jawab dan tulis catatan dalam bahasa Indonesia.",
+      "",
+      runtimeFacts(h.cfg, "worker"),
       existsSync(agentsMd) ? `\n# AGENTS.md\n${readFileSync(agentsMd, "utf8")}` : "",
     ].join("\n");
     let brief = "";
