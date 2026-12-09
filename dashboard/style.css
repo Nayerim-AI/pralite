@@ -56,6 +56,12 @@ body {
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
+/* baris grid eksplisit: saat Pixel Office tersembunyi (display:none) isi halaman tetap di baris 1fr —
+   tanpa ini app-body naik ke baris "auto" dan status bar melar mengisi sisa layar (ruang kosong di bawah) */
+body > header.top { grid-row: 1; }
+body > .office-stage { grid-row: 2; }
+body > .app-body { grid-row: 3; }
+body > footer.status { grid-row: 4; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button {
   background: var(--s1);
