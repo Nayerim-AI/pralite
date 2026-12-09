@@ -11,6 +11,7 @@ import { hashPin, resolvePin } from "./pin.ts";
 import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chatgpt.ts";
 import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.ts";
 import { Discord } from "./integrations/discord.ts";
+import { formatLifecycleShutdown, formatLifecycleStartup, markLifecycleOnline, markLifecycleStopped, readPreviousLifecycle, sendBestEffort, touchLifecycle } from "./lifecycle.ts";
 import { checkGalleryFiles, cloneGalleryItem } from "./themes.ts";
 import { VERSION } from "./version.ts";
 import type { MemoryTarget } from "./memory.ts";
@@ -18,6 +19,7 @@ import type { MemoryTarget } from "./memory.ts";
 const HELP = `pralite ${VERSION} — agent harness ringan
 
   pralite version                           tampilkan versi
+  pralite whatsnew [versi]                  yang baru di versi ini (atau sejak <versi>)
 
   pralite serve [--port 18790] [--host H]   gateway + dashboard + watcher + scheduler (+ bot Discord)
                                             --host selain 127.0.0.1 otomatis pakai token
@@ -94,6 +96,10 @@ const [cmd, sub, ...rest] = a;
 
 async function main() {
   if (o.version || cmd === "version") return console.log(`pralite ${VERSION}`);
+  if (cmd === "whatsnew") {
+    const { whatsNew, whatsNewText } = await import("./whatsnew.ts");
+    return console.log(whatsNewText(whatsNew({ since: sub, limit: sub ? 20 : 1 }).releases, 20_000));
+  }
   if (!cmd || o.help) return console.log(HELP);
 
   if (cmd === "login") {
@@ -241,6 +247,11 @@ async function main() {
   }
 
   if (cmd === "serve") {
+    const { sendTelegramMessage } = await import("./integrations/telegram.ts");
+    const lifecycleStartedAt = Date.now();
+    const lifecyclePrev = readPreviousLifecycle(h.db, "gateway", lifecycleStartedAt);
+    markLifecycleOnline(h.db, "gateway", lifecycleStartedAt);
+    const lifecycleHeartbeat = setInterval(() => touchLifecycle(h.db, "gateway"), 30_000);
     h.start();
     try {
       const { addWorkspace } = await import("./assistant/workspaces.ts");
@@ -262,9 +273,50 @@ async function main() {
       console.log(`discord: aktif${cfg.discord.channelId ? ` (channel ${cfg.discord.channelId})` : " (belum ada channelId → hanya DM)"}${cfg.discord.allowUsers.length ? "" : " — PERINGATAN: discord.allowUsers kosong, semua perintah ditolak"}`);
     }
     console.log(`provider: ${h.provider.status().map((p) => `${p.name}${p.available ? "✓" : "✗"}`).join(" ")}`);
-    const bye = () => { discord?.stop(); h.stop(); s.stop(); process.exit(0); };
-    process.on("SIGINT", bye);
-    process.on("SIGTERM", bye);
+    // notif lifecycle gateway: Telegram ke telegram.allowUsers (kirim langsung, proses ini tidak polling)
+    // + Discord ke discord.channelId mengikuti discord.notify — penerima mengikuti setting yang ada
+    const lifecycleSinks = (text: string) => {
+      const sinks: Array<() => Promise<unknown>> = [];
+      const tgToken = process.env.TELEGRAM_BOT_TOKEN ?? store.read().telegram?.token;
+      if (tgToken && cfg.telegram.notifyLifecycle !== false) {
+        for (const chatId of new Set(cfg.telegram.allowUsers)) sinks.push(() => sendTelegramMessage(tgToken, chatId, text));
+      }
+      if (discord && cfg.discord.notify && cfg.discord.channelId) {
+        const ch = cfg.discord.channelId;
+        const d = discord;
+        sinks.push(() => d.send(ch, text));
+      }
+      return sinks;
+    };
+    void sendBestEffort(lifecycleSinks(formatLifecycleStartup({
+      kind: "gateway",
+      at: lifecycleStartedAt,
+      tz: cfg.timezone,
+      prev: lifecyclePrev,
+      workspace: cfg.workspace,
+      dashboardUrl: shown === "<ip-mesin>" ? undefined : `http://${shown}:${s.port}/`,
+    })));
+    let byeStarted = false;
+    const bye = async (signal: string) => {
+      if (byeStarted) return;
+      byeStarted = true;
+      clearInterval(lifecycleHeartbeat);
+      markLifecycleStopped(h.db, "gateway", lifecycleStartedAt, signal);
+      await sendBestEffort(lifecycleSinks(formatLifecycleShutdown({
+        kind: "gateway",
+        at: Date.now(),
+        tz: cfg.timezone,
+        startedAt: lifecycleStartedAt,
+        signal,
+        workspace: cfg.workspace,
+      })));
+      discord?.stop();
+      h.stop();
+      s.stop();
+      process.exit(0);
+    };
+    process.on("SIGINT", () => void bye("SIGINT"));
+    process.on("SIGTERM", () => void bye("SIGTERM"));
     return new Promise(() => {});
   }
 
@@ -438,11 +490,30 @@ async function runAssistant(mode: "assistant" | "chat") {
     process.exit(0);
   }
   const token = process.env.TELEGRAM_BOT_TOKEN ?? store.read().telegram?.token;
+  const lifecycleStartedAt = Date.now();
+  const lifecyclePrev = readPreviousLifecycle(a.h.db, "assistant", lifecycleStartedAt);
+  markLifecycleOnline(a.h.db, "assistant", lifecycleStartedAt);
+  const lifecycleHeartbeat = setInterval(() => touchLifecycle(a.h.db, "assistant"), 30_000);
   a.start();
   let tg: import("./integrations/telegram.ts").Telegram | undefined;
+  const lifecycleSinks = (text: string) => {
+    const t = tg;
+    if (!t || a.cfg.telegram.notifyLifecycle === false) return [] as Array<() => Promise<unknown>>;
+    return [...new Set(a.cfg.telegram.allowUsers)].map((chatId) => () => t.send(chatId, text));
+  };
   if (token) {
     const { Telegram } = await import("./integrations/telegram.ts");
     tg = new Telegram(a, token);
+    // notif nyala hanya setelah getMe sukses (onOnline), supaya token mati tidak menghasilkan klaim palsu
+    tg.onOnline = () => {
+      void sendBestEffort(lifecycleSinks(formatLifecycleStartup({
+        kind: "assistant",
+        at: lifecycleStartedAt,
+        tz: a.cfg.timezone,
+        prev: lifecyclePrev,
+        profile: a.cfg.assistant.profile,
+      })));
+    };
     tg.start();
     console.log(`telegram: aktif${a.cfg.telegram.allowUsers.length ? "" : " — PERINGATAN: telegram.allowUsers kosong, semua pesan ditolak"}`);
   } else console.log("telegram: belum ada token (pralite login telegram) — reminder hanya dicetak ke konsol");
@@ -450,9 +521,26 @@ async function runAssistant(mode: "assistant" | "chat") {
   a.h.bus.on((e) => {
     if (e.type.startsWith("reminder.") || e.type.startsWith("assistant.") || e.type.startsWith("telegram.")) console.log(`• ${e.type} ${JSON.stringify(e.data ?? {})}`);
   });
-  const bye = () => { tg?.stop(); a.close(); process.exit(0); };
-  process.on("SIGINT", bye);
-  process.on("SIGTERM", bye);
+  let byeStarted = false;
+  const bye = async (signal: string) => {
+    if (byeStarted) return;
+    byeStarted = true;
+    clearInterval(lifecycleHeartbeat);
+    markLifecycleStopped(a.h.db, "assistant", lifecycleStartedAt, signal);
+    await sendBestEffort(lifecycleSinks(formatLifecycleShutdown({
+      kind: "assistant",
+      at: Date.now(),
+      tz: a.cfg.timezone,
+      startedAt: lifecycleStartedAt,
+      signal,
+      profile: a.cfg.assistant.profile,
+    })));
+    tg?.stop();
+    a.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", () => void bye("SIGINT"));
+  process.on("SIGTERM", () => void bye("SIGTERM"));
   return new Promise(() => {});
 }
 

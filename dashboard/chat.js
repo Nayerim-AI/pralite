@@ -1,8 +1,10 @@
 // Pralite — halaman Chat: semua sesi asisten (Telegram, terminal, dashboard), transkrip, pencarian,
-// pantau live (polling ringan /api/chat/pulse), dan kirim pesan lewat outbox proses asisten.
+// pantau live (polling ringan /api/chat/pulse — tiap detik selama asisten memproses), dan kirim pesan lewat
+// outbox proses asisten. Pesan yang baru dikirim langsung tampil, disusul indikator "mengetik / menjalankan tool".
 import { $, ago, api, CH_ICON, CH_LABEL, dayKey, dayTitle, esc, get, md, modelOptions, short, stamp, usd } from "./util.js";
 
-const CHANNELS = [["", "semua"], ["telegram", "Telegram"], ["cli", "terminal"], ["dashboard", "dashboard"]];
+const CHANNELS = [["", "semua"], ["telegram", "Telegram"], ["discord", "Discord"], ["cli", "terminal"], ["dashboard", "dashboard"]];
+const VIA = { dashboard: "dari dashboard", discord: "dari Discord" };
 
 export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspector }) {
   const C = {
@@ -18,8 +20,12 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     follow: null, // { chat, since } → setelah kirim, ikut sesi terbaru chat ini
     showTools: localStorage.getItem("pralite.chat.tools") !== "0",
     sending: false,
+    pendingLocal: [], // { chat, text, at } — sudah dikirim, belum muncul di transkrip
+    pulseInfo: null,
+    err: null,
   };
   let timer = null;
+  let active = false;
   let qT = null;
   let built = false;
 
@@ -109,9 +115,18 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     renderList();
   }
 
+  /** sedang menunggu balasan asisten → polling cepat */
+  const waiting = () => C.pendingLocal.length > 0 || !!C.follow || !!C.t?.session?.busy || (C.pulseInfo?.pending ?? 0) > 0;
+  function schedule() {
+    clearTimeout(timer);
+    if (!active) return;
+    timer = setTimeout(async () => { await tick(); schedule(); }, waiting() ? 1000 : 4000);
+  }
+
   async function tick(force = false) {
     try {
       const p = await get("/api/chat/pulse");
+      C.pulseInfo = p;
       onSeen?.(p.lastMsg);
       if (!force && p.key === C.pulse) return;
       C.pulse = p.key;
@@ -189,7 +204,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
   function itemHtml(it) {
     const time = `<time title="${esc(new Date(it.at).toLocaleString("id-ID"))}">${new Date(it.at).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}</time>`;
     const cls = it.compacted ? " compacted" : "";
-    if (it.kind === "user") return `<div class="bub-row me${cls}" data-at="${it.at}"><div class="bub user"><div class="bub-t">${esc(it.text).replace(/\n/g, "<br>")}</div><div class="bub-m">${it.via ? `<span class="via">dari dashboard · </span>` : ""}${it.compacted ? `<span title="sudah diringkas; model tidak melihat pesan ini lagi">diringkas · </span>` : ""}${time}</div></div></div>`;
+    if (it.kind === "user") return `<div class="bub-row me${cls}" data-at="${it.at}"><div class="bub user"><div class="bub-t">${esc(it.text).replace(/\n/g, "<br>")}</div><div class="bub-m">${it.via ? `<span class="via">${esc(VIA[it.via] ?? "dari " + it.via)} · </span>` : ""}${it.compacted ? `<span title="sudah diringkas; model tidak melihat pesan ini lagi">diringkas · </span>` : ""}${time}</div></div></div>`;
     if (it.kind === "assistant") {
       const tools = it.tools?.length ? (C.showTools ? `<div class="tcs">${it.tools.map(toolLine).join("")}</div>` : `<div class="tcs-min muted small">⚙ ${it.tools.map((t) => esc(t.name)).join(", ")}</div>`) : "";
       return `<div class="bub-row bot${cls}" data-at="${it.at}"><div class="bub asst">${tools}${it.text.trim() ? `<div class="bub-t">${md(it.text)}</div>` : ""}<div class="bub-m">${it.compacted ? "diringkas · " : ""}${time}</div></div></div>`;
@@ -197,7 +212,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     if (it.kind === "summary") return `<div class="sum-card${cls}" data-at="${it.at}"><div class="lbl">RINGKASAN OTOMATIS · pesan #${esc(it.range ?? "")}</div>${md(it.text)}</div>`;
     if (it.kind === "outbox") {
       const st = it.status === "failed" ? `<span class="err-t">gagal: ${esc(it.error ?? "")}</span>` : it.status === "done" ? "terkirim ✓" : it.status === "processing" ? "diproses asisten…" : "menunggu proses asisten…";
-      return `<div class="bub-row me" data-at="${it.at}"><div class="bub user ob ${it.mode}"><div class="bub-tag">${it.mode === "send" ? "dikirim sebagai bot dari dashboard" : "dari dashboard"}</div><div class="bub-t">${esc(it.text).replace(/\n/g, "<br>")}</div><div class="bub-m">${st} · ${time}</div></div></div>`;
+      return `<div class="bub-row me" data-at="${it.at}"><div class="bub user ob ${it.mode}"><div class="bub-tag">${it.mode === "send" ? "dikirim sebagai bot dari dashboard" : esc(VIA[it.via ?? "dashboard"] ?? "dari dashboard")}</div><div class="bub-t">${esc(it.text).replace(/\n/g, "<br>")}</div><div class="bub-m">${st} · ${time}</div></div></div>`;
     }
     return `<div class="bub-row bot" data-at="${it.at}"><div class="bub tool"><pre>${esc(it.text)}</pre></div></div>`;
   }
@@ -210,12 +225,31 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
       ${off ? `<p class="small warn-t">Proses asisten tidak jalan — pesan akan mengantre sampai <code>pralite assistant</code> hidup lagi.</p>` : ""}
       <div class="comp-row">
         <label class="sr" for="compText">pesan</label>
-        <textarea id="compText" rows="1" placeholder="${tg ? "tanya asisten di chat ini (balasan juga masuk Telegram)…" : "tulis pesan ke asisten…"}" required></textarea>
+        <textarea id="compText" rows="1" placeholder="${tg ? "tanya asisten di chat ini (balasan juga masuk Telegram)…" : channel === "discord" ? "tanya asisten di chat ini (balasan juga masuk thread Discord)…" : "tulis pesan ke asisten…"}" required></textarea>
         ${tg ? `<label class="sr" for="compMode">mode</label><select id="compMode" title="tanya asisten: jadi pesan dari kamu, asisten membalas. kirim sebagai bot: teks dikirim apa adanya ke Telegram tanpa asisten"><option value="ask">tanya asisten</option><option value="send">kirim sebagai bot</option></select>` : ""}
         <button type="submit" class="primary" ${C.sending ? "disabled" : ""}>kirim ⏎</button>
       </div>
+      ${C.err ? `<p class="small err-t comp-err" role="alert">gagal kirim: ${esc(C.err)}</p>` : ""}
       <p class="muted small comp-hint">Enter kirim · Shift+Enter baris baru · diproses proses asisten (riwayat & memori tetap utuh)</p>
     </form>`;
+  }
+
+  /** pesan lokal yang belum tercermin di transkrip + indikator asisten sedang bekerja */
+  function liveTail(chatId, items = [], busy = false) {
+    C.pendingLocal = C.pendingLocal.filter((p) => !items.some((i) => (i.kind === "user" || i.kind === "outbox") && i.text === p.text && i.at >= p.at - 5000));
+    const mine = C.pendingLocal.filter((p) => p.chat === chatId);
+    let html = mine
+      .map((p) => `<div class="bub-row me pending"><div class="bub user"><div class="bub-t">${esc(p.text).replace(/\n/g, "<br>")}</div><div class="bub-m">terkirim · menunggu asisten</div></div></div>`)
+      .join("");
+    if (busy || mine.length) {
+      const lastA = [...items].reverse().find((i) => i.kind === "assistant");
+      const runningTool = lastA?.tools?.find((t) => t.result == null);
+      const queued = items.some((i) => i.kind === "outbox" && i.status === "pending") || (mine.length && !busy);
+      const dead = C.asst && C.asst.found && !C.asst.alive;
+      const label = runningTool ? `menjalankan ${runningTool.name}…` : dead ? "proses asisten mati — pesan menunggu sampai pralite assistant hidup lagi" : queued ? "menunggu diambil asisten…" : "asisten sedang mengetik…";
+      html += `<div class="bub-row bot typing-row" aria-live="polite"><div class="bub asst typing"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="muted small">${esc(label)}</span></div></div>`;
+    }
+    return html;
   }
 
   function renderMain() {
@@ -224,7 +258,9 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     root.querySelector(".chat")?.classList.toggle("has-sel", !!C.cur);
     if (C.cur === "web:new") {
       el.innerHTML = `<div class="chat-h"><button class="link back" data-back>←</button><div><strong>${CH_ICON.dashboard} ngobrol dari dashboard</strong><div class="muted small">sesi baru dengan asisten — sama seperti chat Telegram, tapi balasannya hanya di sini</div></div><span class="right chat-h-a"><button data-toggle-insp title="buka/tutup workspace inspector (\\)">inspector</button></span></div>
-        <div class="chat-scroll"><div class="chat-empty muted">Tulis pesan di bawah. Asisten bisa bikin reminder, todo, catatan, dan delegasi seperti biasa.</div></div>${composer("web", "dashboard")}`;
+        <div class="chat-scroll">${C.pendingLocal.some((p) => p.chat === "web") ? liveTail("web") : `<div class="chat-empty muted">Tulis pesan di bawah. Asisten bisa bikin reminder, todo, catatan, dan delegasi seperti biasa.</div>`}</div>${composer("web", "dashboard")}`;
+      const sc0 = $(".chat-scroll", el);
+      sc0.scrollTop = sc0.scrollHeight;
       return;
     }
     if (!C.cur || !C.t) {
@@ -247,8 +283,12 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     }
     if (!items.length) body += `<div class="chat-empty muted">Sesi ini belum punya pesan.</div>`;
     if (!s.open) body += `<div class="day-sep end"><span>sesi ditutup ${esc(stamp(s.closed_at))} · ${esc(s.close_reason ?? "")}</span></div>`;
+    body += liveTail(s.chat_id, items, s.busy);
 
     el.dataset.ses = s.id;
+    const draft = $("#compText", el);
+    const draftText = draft?.value ?? "";
+    const draftFocus = document.activeElement === draft;
     el.innerHTML = `<div class="chat-h">
         <button class="link back" data-back aria-label="kembali ke daftar">←</button>
         <div class="chat-h-t"><strong>${CH_ICON[s.channel] ?? "•"} ${esc(s.chat?.name ?? s.chat_id)}</strong>${s.chat?.username ? ` <span class="muted">@${esc(s.chat.username)}</span>` : ""} ${s.open ? `<span class="tag ok">aktif</span>` : `<span class="tag">ditutup</span>`}
@@ -262,6 +302,9 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
       </div>
       <div class="chat-scroll">${body}</div>
       ${composer(s.chat_id, s.channel)}`;
+    const nta = $("#compText", el);
+    if (nta && draftText && sameSes) { nta.value = draftText; nta.style.height = `${Math.min(200, nta.scrollHeight)}px`; }
+    if (nta && draftFocus) nta.focus();
     const nsc = $(".chat-scroll", el);
     if (C.focusAt) {
       const rows = [...nsc.querySelectorAll("[data-at]")];
@@ -308,17 +351,27 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     const txt = ta.value.trim();
     if (!txt || C.sending) return;
     C.sending = true;
+    C.err = null;
+    const chat = f.dataset.chat;
+    const mode = $("#compMode", f)?.value ?? "ask";
+    const local = { chat, text: txt, at: Date.now() };
+    if (mode === "ask") C.pendingLocal.push(local);
+    ta.value = "";
+    ta.style.height = "auto";
+    renderMain();
     try {
-      const mode = $("#compMode", f)?.value ?? "ask";
-      await api("/api/chat/send", { chat_id: f.dataset.chat, mode, text: txt });
-      ta.value = "";
-      C.follow = mode === "ask" ? { chat: f.dataset.chat, since: Date.now() } : null;
+      await api("/api/chat/send", { chat_id: chat, mode, text: txt });
+      C.follow = mode === "ask" ? { chat, since: local.at } : null;
       await tick(true);
     } catch (e) {
-      toast(e);
-      alert(`gagal kirim: ${e.message}`);
+      C.pendingLocal = C.pendingLocal.filter((p) => p !== local);
+      C.err = e.message;
+      renderMain();
+      const again = $("#compText", root);
+      if (again) { again.value = txt; again.focus(); }
     } finally {
       C.sending = false;
+      schedule();
     }
   });
 
@@ -350,16 +403,16 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     async show(arg) {
       if (!built) build();
       const next = arg || null;
-      if (next !== C.cur) { C.cur = next; C.t = null; C.follow = null; }
+      if (next !== C.cur) { C.cur = next; C.t = null; C.follow = null; C.err = null; }
       renderModel();
       renderList();
       renderMain();
-      clearInterval(timer);
-      timer = setInterval(() => tick(), 4000);
+      active = true;
       loadAsst();
       await tick(true);
+      schedule();
     },
-    hide() { clearInterval(timer); timer = null; C.follow = null; },
+    hide() { active = false; clearTimeout(timer); timer = null; C.follow = null; },
     onModels: renderModel,
     key,
   };

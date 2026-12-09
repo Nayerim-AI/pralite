@@ -9,7 +9,7 @@ import { contextBudget, estimateTokens } from "../memory.ts";
 import { costUsd, normUsage, priceFor, weightedTokens } from "../pricing.ts";
 import { loadProfile, type Profile } from "../profiles.ts";
 import { parsePick, type ModelPick } from "../providers/index.ts";
-import type { ChatResponse, Msg } from "../providers/types.ts";
+import { ProviderError, type ChatResponse, type Msg, type ProviderErrorKind } from "../providers/types.ts";
 import { toolsFor, validateArgs, type Tool, type ToolCtx, type Toolset } from "./tools.ts";
 
 const CHAT_TOOL_FAILURE = /\b(?:tool(?:-?nya)?(?:\s+(?:\w+_\w+|pencarian(?:\s+catatan)?|penyimpan(?:an)?(?:\s+(?:catatan|memori|preferensi))?))?|pencarian(?:nya)?|penyimpanan(?:nya)?)\s*(?:\([a-z_]+\)\s*)?(?:(?:lagi|masih|tadi|tetap|sedang)\s+)*(?:error|galat|gagal|bermasalah|(?:tidak|tak|gak|nggak|enggak|belum)\s+(?:tersedia|bisa\s+(?:dipakai|digunakan|diakses|jalan)))\b/i;
@@ -39,6 +39,8 @@ export interface RunSpec {
   /** lanjutkan run yang terputus (prompt dipakai sebagai pesan lanjutan kalau diisi) */
   resumeRunId?: string;
   maxSteps?: number;
+  /** dipanggil sekali setelah run baru tercatat (sebelum panggilan LLM pertama) */
+  onStart?: (runId: string) => void;
 }
 
 export interface RunResult {
@@ -47,6 +49,24 @@ export interface RunResult {
   text: string;
   verdict?: { met: boolean; reason: string };
   error?: string;
+  /** jenis error provider (auth | limit | transient | fatal) kalau run gagal karena provider */
+  errorKind?: ProviderErrorKind;
+}
+
+/**
+ * Tunggu promise, tapi lepas begitu signal abort — provider/tool yang mengabaikan signal
+ * (subprocess macet, stream yang tidak pernah selesai) tidak boleh membuat run menggantung selamanya.
+ */
+export function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => { signal.removeEventListener("abort", onAbort); resolve(v); },
+      (e) => { signal.removeEventListener("abort", onAbort); reject(e); },
+    );
+  });
 }
 
 /** stub untuk output tool lama: deterministik (prefix tetap sama antar-langkah → cache tetap kena) */
@@ -255,6 +275,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       .run(runId, spec.goalId ?? null, spec.beadId ?? null, spec.kind, now(), Date.now(), Date.now(), spec.profile ?? null);
     addMessage(h, runId, { role: "user", content: spec.prompt });
     h.bus.emit("run.started", { run_id: runId, goal_id: spec.goalId, bead_id: spec.beadId }, { kind: spec.kind });
+    try { spec.onStart?.(runId); } catch {}
   }
 
   const ref = { run_id: runId, goal_id: spec.goalId, bead_id: spec.beadId };
@@ -279,10 +300,10 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     cfg, beads: h.beads, memory: h.memory.forProfile(profile.name, profile.mode !== "chat"), followups: h.followups, db: h.db, runId,
     goalId: spec.goalId, epicId: spec.epicId, beadId: spec.beadId, signal: controller.signal,
   };
-  const finish = (status: RunResult["status"], text: string, error?: string): RunResult => {
+  const finish = (status: RunResult["status"], text: string, error?: string, errorKind?: ProviderErrorKind): RunResult => {
     h.db.query("UPDATE runs SET status=?, error=?, ended_at=? WHERE id=?").run(status, error ?? null, now(), runId);
-    h.bus.emit(`run.${status}`, ref, { text: text.slice(0, 1000), error });
-    return { runId: runId!, status, text, verdict: ctx.verdict, error };
+    h.bus.emit(`run.${status}`, ref, { text: text.slice(0, 1000), error, ...(errorKind ? { errorKind } : {}) });
+    return { runId: runId!, status, text, verdict: ctx.verdict, error, ...(errorKind ? { errorKind } : {}) };
   };
 
   try {
@@ -317,7 +338,9 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
         }
       }
       const t0 = Date.now();
-      const res = await h.provider.chat({
+      h.llmInflight.set(runId, t0);
+      h.bus.emit("llm.request", ref, { step: step + 1 });
+      const res = await untilAborted(h.provider.chat({
         system,
         systemStableChars: spec.systemStableChars ?? (chatOutcomes ? spec.system.length : undefined),
         messages: loadMessages(h, runId),
@@ -325,7 +348,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
         sessionId: runId,
         signal: controller.signal,
         ...(profile.effort ? { effort: profile.effort } : {}),
-      }, models.main ?? h.provider.preferred);
+      }, models.main ?? h.provider.preferred), controller.signal).finally(() => h.llmInflight.delete(runId!));
       step++;
       h.db.query("UPDATE runs SET provider=?, model=?, step=?, progress_at=? WHERE id=?").run(res.provider, res.model, step, Date.now(), runId);
       const acc = account(h, runId, spec.goalId, res, { latencyMs: Date.now() - t0 });
@@ -373,7 +396,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
           const invalid = validateArgs(tool.def.parameters, args);
           if (invalid) throw new Error(`argumen tidak valid: ${invalid}`);
           for (const hook of h.hooks.beforeTool) await hook({ ...ref, tool: call.name, args });
-          out = await tool.run(args, ctx);
+          out = await untilAborted(Promise.resolve(tool.run(args, ctx)), controller.signal);
           for (const hook of h.hooks.afterTool) await hook({ ...ref, tool: call.name, args, result: out });
         } catch (e: any) {
           if (e?.name === "AbortError") throw e;
@@ -402,8 +425,9 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       const reason = controller.signal.reason === "stall" ? "stalled" : "aborted";
       return finish(reason, "", String(controller.signal.reason ?? "aborted"));
     }
-    return finish("failed", "", e?.message ?? String(e));
+    return finish("failed", "", e?.message ?? String(e), e instanceof ProviderError ? e.kind : undefined);
   } finally {
+    h.llmInflight.delete(runId);
     clearInterval(hb);
     h.aborts.delete(runId);
   }

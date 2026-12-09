@@ -37,6 +37,7 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Koneksi** | Halaman **sistem** di dashboard: status Telegram/Discord/terminal (ditulis tiap proses ke DB-nya, jadi proses `pralite assistant` yang terpisah ikut terlihat), heartbeat asisten, daftar sesi chat + transkrip & biayanya, delegasi ke proyek. Tautan langsung: `/#/pemakaian`, `/#/sistem`, `/#/chat/<sesi>`. |
 | **Asisten** | Proses terpisah `pralite assistant` (Telegram): reminder (dikirim tanpa LLM, tidak dobel, berulang, snooze, tanda "terlambat"), todo someday + rekap mingguan, catatan, `search_history`, sesi auto-reset harian/diam lama/`/new`, delegasi ke worker di proyek lain. |
 | **Keamanan shell** | Kredensial (token provider/bot) tidak diwariskan ke shell agen. Opsional `tools.sandbox: "bwrap" \| "docker"`: hanya workspace yang bisa ditulis, `~/.pralite`, `~/.ssh`, kredensial Anthropic/OpenCode disembunyikan, jaringan bisa diputus. |
+| **Notifikasi lifecycle** | Ala gateway Hermes: `serve` & `assistant` mengirim notif saat nyala, mau berhenti (SIGINT/SIGTERM), dan terdeteksi mati mendadak saat nyala lagi — lengkap dengan waktu, versi, host/PID, lama berjalan, dan durasi mati; berhenti bersih vs mati mendadak dibedakan dari state `lifecycle:*` di kv DB proses. Telegram ke semua `telegram.allowUsers` (flag `telegram.notifyLifecycle`, default aktif), Discord ke `discord.channelId` (mengikuti `discord.notify`). |
 | **Dashboard** | KPI, goals (progres, budget, biaya, profile), aktivitas live (SSE), kanban, runs + transkrip (+ cache hit & biaya), follow-up, memori 3 lapis, alokasi context & pemakaian 24 jam. |
 
 Catatan asisten terpisah dari memori preferensi. Di chat, kamu bisa bilang “cari catatan Wi-Fi kantor”, “ubah isi catatan Wi-Fi kantor”, atau “hapus catatan Wi-Fi kantor”. Pencarian mencocokkan kata kunci di judul, isi, dan tag; catatan yang dihapus tidak muncul lagi.
@@ -172,17 +173,21 @@ API juga menerima `Authorization: Bearer <token>`. Request yang mengubah data wa
 ## Discord
 
 1. Discord Developer Portal → New Application → **Bot** → Reset Token; aktifkan **Message Content Intent**.
-2. Undang bot (OAuth2 → URL Generator: scope `bot`, izin *Send Messages* + *Read Message History*).
+2. Undang bot (OAuth2 → URL Generator: scope `bot` + `applications.commands`, izin *Send Messages*, *Read Message History*, *Create Public Threads*, *Send Messages in Threads*).
 3. `bun src/cli.ts login discord --key <token-bot>` (atau env `DISCORD_BOT_TOKEN`).
 4. `pralite.config.json`:
    ```json
    { "discord": { "channelId": "123…", "allowUsers": ["<ID user Discord Anda>"] } }
    ```
    (Developer Mode → klik kanan nama → Copy User ID. Kalau belum diisi, bot membalas dengan ID Anda.)
-5. Jalankan `serve`. Notifikasi masuk ke channel: goal selesai/gagal/perlu review/budget habis/menunggu follow-up (beserta jamnya), follow-up jatuh tempo, run macet.
+5. Jalankan `serve`. Notifikasi masuk ke channel: goal selesai/gagal/perlu review/budget habis/menunggu follow-up (beserta jamnya), follow-up jatuh tempo, run macet, dan lifecycle gateway (nyala/mau berhenti).
 
-Perintah (di channel itu atau DM ke bot, awali `!` atau mention bot):
-`!goal <judul> | <kriteria>` · `!status` · `!pause <id>` · `!resume <id>` · `!fu` · `!fu now <fu_id>` · `!help`
+Perintah memakai **slash command** Discord (didaftarkan otomatis saat bot online; ketik `/` di channel itu, thread milik bot, atau DM ke bot):
+`/goal judul [kriteria] [profile]` · `/chat [judul]` · `/new` · `/status` · `/pause [id]` · `/resume [id]` · `/instruksi teks [id]` · `/followup [sekarang]` · `/model [pilihan] [goal]` · `/whatsnew` · `/help`. Jawaban perintah yang ditolak (bukan `allowUsers`, channel lain) hanya terlihat oleh Anda.
+
+**Thread tersambung ke sesi:**
+- **Thread goal** — tiap goal baru dapat thread sendiri. Progresnya (langkah selesai, follow-up, macet, status) masuk ke thread itu; status akhir juga diringkas di channel dengan tautan ke thread. Tulis biasa di thread = instruksi ke goal itu; `/pause`/`/resume`/`/status` tanpa ID berlaku untuk goal thread.
+- **Thread chat** — `/chat [judul]` membuat thread yang tersambung ke asisten pribadi (proses `pralite assistant`, sama seperti Telegram). Satu thread = satu chat dengan riwayat & memorinya sendiri, terlihat di halaman Chat dashboard (filter *Discord*) dan bisa dibalas dari sana. DM ke bot juga langsung jadi sesi asisten. `/new` memulai obrolan baru. Reminder dari chat Discord dikirim balik ke thread-nya; konfirmasi delegasi bertombol tetap lewat Telegram.
 
 ## Dashboard (ADE notebook)
 
@@ -190,7 +195,7 @@ Satu goal = satu **sesi**. Tampilan tengah seperti notebook: tiap langkah (bead)
 
 - **Kolom instruksi** di bawah: arahan dikirim ke run yang sedang jalan; kalau agen sedang menunggu, arahan jadi langkah baru dan goal dilanjutkan.
 - **+ sisipkan langkah** di antara sel: bead baru, langkah sesudahnya otomatis menunggu langkah baru itu.
-- **Ganti model**: dropdown kanan atas (default semua goal) dan di kolom instruksi (khusus goal ini). Juga `pralite model opencode-go/kimi-k3`, `pralite model goal <id> chatgpt/gpt-6.2-sol`, atau `!model ...` di Discord.
+- **Ganti model**: dropdown kanan atas (default semua goal) dan di kolom instruksi (khusus goal ini). Juga `pralite model opencode-go/kimi-k3`, `pralite model goal <id> chatgpt/gpt-6.2-sol`, atau `/model` di Discord.
 - Panel kanan: file yang berubah + diff (`git status`), memori, runs/transkrip, log live.
 - Keyboard: `j`/`k` pindah sesi, `/` instruksi, `n` sesi baru, `1`–`4` tab kanan, `ctrl+k` cari sesi; halaman: `b` beranda, `c` chat, `a` asisten, `o` goal, `u` pemakaian, `s` sistem.
 

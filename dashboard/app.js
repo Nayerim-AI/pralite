@@ -43,6 +43,7 @@ const steps = new Map(); // beadId -> Step[]
 const hasil = new Map(); // goalId -> {final, draft, files}
 const view = new Map(); // goalId -> "hasil" | "proses"
 const showAll = new Set(); // beadId -> tampilkan semua langkah
+const live = new Map(); // goalId -> { text, at } aktivitas agen terakhir (dari SSE)
 let insertAt = null; // beadId setelah mana form sisip muncul ("" = akhir)
 let lookPayload = null;
 let lastAppliedLayoutId = null;
@@ -517,6 +518,7 @@ function render() {
   $("#slTok").textContent = `${short(T.tin + T.tcr + T.tcw + T.tout)} token 24 jam · cache ${Math.round(T.hitRate * 100)}%${T.cost ? ` · $${T.cost.toFixed(2)}` : ""}`;
   $("#slTok").title = `input ${fmt.format(T.tin)} · cache read ${fmt.format(T.tcr)} · cache write ${fmt.format(T.tcw)} · output ${fmt.format(T.tout)}`;
   $("#slVer").textContent = S.version ? `v${S.version}` : "";
+  checkNews(S.version);
   $("#slProc").textContent = `${(S.process.rss / 1e6).toFixed(0)} MB · ${S.owner.split(":")[0]}`;
   renderModWidgets();
   office?.update({ ...officeExtra, state: S, selectedGoalId: sel, currentPage: page });
@@ -609,6 +611,8 @@ function nowLine(gl, cs) {
   if (gl.status === "cancelled") return { cls: "", text: "Dibatalkan. Goal ini tidak dilanjutkan; buat sesi baru kalau perlu.", err: gl.last_error };
   if (gl.status === "paused") return { cls: "", text: "Dijeda. Klik lanjutkan untuk meneruskan.", err: gl.last_error };
   if (["failed", "needs_review", "budget_exhausted"].includes(gl.status)) return { cls: "err", text: `${LABEL[gl.status]}: butuh keputusan Anda. Beri instruksi di bawah atau klik lanjutkan.`, err: gl.last_error };
+  if (gl.status === "waiting" && gl.wake_at && !fu)
+    return { cls: "warn", text: `Menunggu provider — dicoba lagi otomatis ${when(gl.wake_at)}.`, err: gl.last_error, retry: true };
   if (gl.status === "waiting")
     return fu
       ? { cls: "warn", text: `Menunggu — agen lanjut sendiri ${when(fu.due_at)}.`, why: fu.note, fu: fu.id }
@@ -619,7 +623,8 @@ function nowLine(gl, cs) {
     const b = cs.find((c) => c.id === running.bead_id);
     return { cls: "run", text: `Agen sedang mengerjakan langkah ${idx(running.bead_id)}: ${b?.title ?? running.bead_id}` };
   }
-  return { cls: "run", text: "Agen aktif…" };
+  if (gl.owner && gl.lease_until > Date.now()) return { cls: "run", text: "Agen aktif — menyiapkan langkah berikutnya…" };
+  return { cls: "warn", text: "Belum ada proses yang memegang goal ini. pralite serve melanjutkannya otomatis dalam beberapa detik — kalau tetap begini, pastikan pralite serve jalan." };
 }
 
 function hasilHtml(gl, cs) {
@@ -709,8 +714,8 @@ function renderNotebook() {
     <p class="gmeta">${done}/${cs.length} langkah · ${short(gl.used_tokens)} dari ${short(gl.budget_tokens)} token${gl.used_cost_usd ? ` · $${gl.used_cost_usd.toFixed(3)}${gl.budget_usd != null ? ` / $${gl.budget_usd}` : ""}` : ""} · ${esc(gl.profile ?? "coder")}${gl.origin === "assistant" ? " (dari asisten)" : ""} · ${esc(modelLabel)}<span class="crit" title="${esc(gl.criteria)}"> · target: ${esc(gl.criteria.slice(0, 120))}</span></p>
     <div class="now ${now.cls}">
       <span class="dot" aria-hidden="true"></span>
-      <div class="txt">${esc(now.text)}${now.why ? `<div class="why">${esc(now.why.slice(0, 240))}</div>` : ""}${now.err ? `<div class="why">${esc(now.err)}</div>` : ""}</div>
-      ${now.fu ? `<button class="warn" data-fu-now="${now.fu}">lanjutkan sekarang</button>` : ""}
+      <div class="txt">${esc(now.text)}${now.why ? `<div class="why">${esc(now.why.slice(0, 240))}</div>` : ""}${now.err ? `<div class="why">${esc(now.err)}</div>` : ""}${now.cls === "run" ? `<div class="why live" data-live="${esc(gl.id)}">${esc(liveText(gl.id))}</div>` : ""}</div>
+      ${now.fu ? `<button class="warn" data-fu-now="${now.fu}">lanjutkan sekarang</button>` : ""}${now.retry ? `<button class="warn" data-act="resume">coba sekarang</button>` : ""}
     </div>
     <div class="vtabs" role="tablist">
       <button role="tab" data-view="hasil" aria-selected="${v === "hasil"}">Hasil</button>
@@ -803,6 +808,60 @@ function renderRuns() {
     `</tbody>`;
 }
 
+// ---------- yang baru (catatan rilis dari CHANGELOG.md) ----------
+let newsChecked = false;
+let newsLimit = 3;
+/** sekali per muat halaman: versi berubah sejak terakhir dilihat → tampilkan catatan rilisnya */
+function checkNews(version) {
+  if (newsChecked || !version) return;
+  newsChecked = true;
+  const seen = localStorage.getItem("pralite.seenVersion");
+  if (!seen) return localStorage.setItem("pralite.seenVersion", version); // pemakaian pertama: tidak perlu pop-up
+  if (seen !== version) {
+    $("#newsDot").hidden = false;
+    openNews(seen).catch(() => {});
+  }
+}
+async function openNews(since) {
+  const r = await get(since ? `/api/whatsnew?since=${encodeURIComponent(since)}&limit=10` : `/api/whatsnew?limit=${newsLimit}`);
+  localStorage.setItem("pralite.seenVersion", r.current);
+  $("#newsDot").hidden = true;
+  if (since && !r.releases.length) return;
+  $("#newsTitle").textContent = since ? `Pralite diperbarui ke ${r.current}` : `Yang baru di Pralite ${r.current}`;
+  $("#newsBody").innerHTML = r.releases.length
+    ? r.releases.map((x) => `<article class="news"><h2>${esc(x.version)}${x.date ? ` <span class="muted small">${esc(x.date)}</span>` : ""}</h2>${md(x.body, { headingOffset: 2 })}</article>`).join("")
+    : `<p class="muted">Belum ada catatan rilis.</p>`;
+  const dlg = $("#newsDlg");
+  if (!dlg.open) dlg.showModal();
+}
+$("#newsBtn")?.addEventListener("click", () => { newsLimit = 3; openNews().catch(toast); });
+$("#newsClose")?.addEventListener("click", () => $("#newsDlg").close());
+$("#newsMore")?.addEventListener("click", () => { newsLimit += 5; openNews().catch(toast); });
+
+// ---------- aktivitas agen (baris "sekarang") ----------
+function noteLive(e) {
+  if (!e.goal_id) return;
+  const d = e.data ?? {};
+  let text;
+  if (e.type === "tool.start") text = `menjalankan ${d.name}${d.args ? ` ${String(d.args).replace(/\s+/g, " ").slice(0, 90)}` : ""}`;
+  else if (e.type === "tool.end") text = `${d.ok ? "✓" : "✗"} ${d.name} selesai — menunggu model`;
+  else if (e.type === "llm.request") text = `menunggu jawaban model (langkah ${d.step ?? "?"})`;
+  else if (e.type === "llm.response") text = d.tools?.length ? `model memutuskan: ${d.tools.join(", ")}` : "model menulis jawaban";
+  else if (e.type === "run.stall_detected") text = "tidak ada progres terlalu lama — run dilanjutkan ulang";
+  else return;
+  live.set(e.goal_id, { text, at: Date.now() });
+  paintLive();
+}
+function liveText(id) {
+  const a = live.get(id);
+  if (!a) return "";
+  const s = Math.round((Date.now() - a.at) / 1000);
+  return `↳ ${a.text}${s >= 3 ? ` · ${s < 90 ? `${s} dtk` : `${Math.round(s / 60)} mnt`}` : ""}`;
+}
+function paintLive() {
+  for (const el of document.querySelectorAll("[data-live]")) el.textContent = liveText(el.dataset.live);
+}
+
 // ---------- log live ----------
 function feed(e) {
   if (!$("#logAll").checked && e.goal_id && e.goal_id !== sel) return;
@@ -829,13 +888,14 @@ function connect() {
   es.onmessage = (m) => {
     const e = JSON.parse(m.data);
     feed(e);
+    noteLive(e);
     usage.onEvent(e);
     pages.onEvent(e);
     if (e.type === "tool.end" && e.bead_id && openCells.has(e.bead_id)) loadSteps(e.bead_id);
     if ((e.type === "tool.end" && /write_file|edit_file|shell/.test(e.data?.name ?? "")) || e.type === "fs.changed") inspector.onWorkspaceMutated(e);
     if (e.type === "model.changed") loadModels();
     if (e.type === "look.changed") loadLook();
-    if (e.type !== "tool.start") soon();
+    if (e.type !== "tool.start" && e.type !== "llm.request") soon();
     if (/^(assistant\.outbox|assistant\.delegated|goal\.status|run\.done)$/.test(e.type)) refreshOfficeExtra(true);
     if (e.goal_id === sel && /^(tool\.end|llm\.response|goal\.status|run\.done|beads\.changed)$/.test(e.type)) loadHasil(800);
   };
@@ -1116,6 +1176,7 @@ setInterval(() => {
   for (const el of document.querySelectorAll(".mod-timer[data-started]")) {
     el.textContent = elapsedFmt(Date.now() - Number(el.dataset.started));
   }
+  paintLive();
 }, 1000);
 
 function toast(e) {

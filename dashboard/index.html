@@ -58,6 +58,7 @@
     </span>
     <button id="panelToggle" class="insp-only" aria-pressed="false" title="inspektur workspace: files, changes, commits, memori, runs, log  (\)">panel</button>
     <button id="officeToggle" class="hidden" aria-pressed="false" title="buka/tutup Pixel Office  (ctrl+shift+i)">kantor</button>
+    <button id="newsBtn" title="yang baru di versi ini (catatan rilis)">baru<i class="nav-dot" id="newsDot" hidden></i></button>
     <button id="galleryBtn" title="Galeri Tema, Layout & Mod  (g · ctrl+shift+l)">galeri</button>
     <button id="pinBtn" title="atur PIN login dashboard">pin</button>
     <button id="logoutBtn" class="hidden" title="keluar sesi">keluar</button>
@@ -172,6 +173,11 @@
         <button type="submit" class="primary" value="ok">mulai</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="newsDlg" class="wide news-dlg" aria-labelledby="newsTitle">
+    <div class="dlg-h"><strong id="newsTitle">Yang baru di Pralite</strong><span class="right"><button id="newsMore">rilis sebelumnya</button> <button id="newsClose">tutup</button></span></div>
+    <div id="newsBody" class="transcript news-body"></div>
   </dialog>
 
   <dialog id="prevDlg">
