@@ -6,6 +6,8 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.11.0] — 2026-12-09
+
 ### Ditambahkan
 - **Pralite mengenali sistemnya sendiri**: prompt worker dan asisten kini memuat blok `# SISTEM PRALITE` yang dibuat otomatis. Isinya lokasi kode Pralite yang sedang berjalan beserta versi dan branch/tag-nya, sifat workspace (folder proyek atau folder data Pralite saja, bukan repo kode), lokasi state, aturan restart semua proses setelah update, dan peringatan kalau kode di disk sudah berbeda dari yang dimuat proses. (#48)
 
@@ -16,6 +18,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ### Keamanan
 - `pralite serve` tidak lagi mencetak URL berisi `?token=` kalau stdout bukan terminal (systemd, docker, redirect ke file). Sebelumnya token akses gateway ikut tersimpan di journalctl. Di terminal interaktif URL bertoken tetap ditampilkan; di log hanya path file token. **Kalau Pralite sudah pernah jalan di systemd, anggap token lama sudah terekspos:** hapus `<workspace>/.pralite/gateway-token` lalu restart supaya token baru dibuat. (#49)
+
+### Perlu diperhatikan saat upgrade
+- Restart **semua** proses Pralite (`serve` dan `assistant`), mis. `systemctl restart 'pralite*'`. Worker goal delegasi di-host oleh proses `assistant`, jadi kalau hanya `serve` yang direstart, worker tetap memakai kode lama.
+- Kalau `serve` pernah jalan di systemd/docker dengan token gateway, rotasi tokennya: hapus `<workspace>/.pralite/gateway-token`, lalu restart.
 
 ## [0.10.0] — 2026-12-09
 
@@ -270,7 +276,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.10.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/Nayerim-AI/pralite/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Nayerim-AI/pralite/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Nayerim-AI/pralite/compare/v0.8.2...v0.9.0
 [0.8.2]: https://github.com/Nayerim-AI/pralite/compare/v0.8.1...v0.8.2
