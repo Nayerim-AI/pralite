@@ -36,7 +36,7 @@ export const ASSISTANT_TOOLS = [
   "todo_add", "todo_list", "todo_update",
   "note_add", "note_search", "note_get", "note_update", "note_delete", "search_history",
   "memory_learn",
-  "workspace_list", "delegate", "delegation_status",
+  "workspace_list", "delegate", "delegation_status", "goal_list", "goal_instruct",
 ];
 const BEAD_READ = ["bead_create", "bead_list", "bead_show"];
 

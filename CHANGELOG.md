@@ -10,6 +10,8 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - **Chat baru di dashboard benar-benar membuka sesi baru**: sebelumnya tombol *chat baru* menyambung ke sesi dashboard yang masih terbuka. Pesan dashboard/Discord kini diproses berurutan per chat.
 - **Konfirmasi delegasi muncul di chat asalnya**: kartu bertombol *Jalankan / Batal* tampil langsung di chat dashboard dan sebagai tombol di Discord, tidak lagi dilempar ke Telegram.
 - **Asisten melihat semua goal**: tool `goal_list` mencakup goal di semua workspace (termasuk yang dibuat dari dashboard/Discord), dan `goal_instruct` meneruskan keputusan user ke goal yang sudah ada (mis. target deploy untuk goal yang terblokir) tanpa membuat delegasi baru.
+- **Asisten benar-benar bisa memakai `goal_list`/`goal_instruct`** (tool baru sempat tidak ditawarkan ke model), arahan ke goal tidak lagi menjalankan goal di proses asisten (diambil proses pemilik workspace), dan goal yang dijeda ikut dibangunkan. Chat terminal tetap mendapat kartu konfirmasi; kabar delegasi dari dashboard tidak lagi mencoba melampirkan file ke Telegram.
+- **ID bead mudah dibaca**: bead induk memakai slug judul (`deploy-aplikasi-peluang`, anaknya `deploy-aplikasi-peluang.1`), bukan kode acak `hx-li4`. Bead lama tidak diubah.
 - **Goal tidak lagi menimpa hasil goal lain**: worker diminta membuat proyek baru di foldernya sendiri di dalam workspace (bukan di root) dan menaruh laporan lepas di `hasil/`.
 
 ## [0.12.0] — 2026-12-09

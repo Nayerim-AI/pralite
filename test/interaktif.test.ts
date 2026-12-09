@@ -273,6 +273,36 @@ describe("chat dashboard: sesi baru, konfirmasi di chat, semua goal", () => {
     expect(r.mode).toBe("bead");
     expect(r.status).toBe("active");
     expect(() => a.goalInstruct("goal_tidakada", "x")).toThrow("tidak ditemukan");
+    // goal tidak dijalankan di proses asisten: tidak ada lease/owner dari asisten, langkah instruksi tercatat di beads workspace
+    expect((h.db.query("SELECT owner FROM goals WHERE id=?").get(g.id) as any).owner).toBeNull();
+    h.beads.reloadIfChanged();
+    expect(h.beads.children(g.epic_id!).some((b) => b.title.startsWith("Instruksi: deploy statis"))).toBe(true);
+    const p = h.goals.create({ title: "Dijeda" });
+    h.goals.pause(p.id);
+    expect(a.goalInstruct(p.id, "lanjut").status).toBe("active");
+  });
+
+  test("chat terminal (cli) tetap dapat kartu konfirmasi; lampiran laporan hanya untuk Telegram", async () => {
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const { h, a } = await setupAssistant();
+    addWorkspace(a.cfg, h.cfg.workspace, "ws");
+    const sent: string[] = [];
+    const files: string[] = [];
+    (a as any).notifier = { send: async (c: string, t: string, b?: any) => { sent.push(`${c}|${b ? "tombol" : ""}|${t.split("\n")[0]}`); }, sendFile: async (c: string) => { files.push(c); } };
+    const r = await a.delegate("cli", { workspace: "ws", title: "Tes", profile: "coder" });
+    expect(r.status).toBe("pending_confirm");
+    expect(sent).toEqual(["cli|tombol|🔐 Konfirmasi delegasi"]);
+    const d = a.delegation(r.id)!;
+    (a as any).reportPath = () => __filename;
+    await a.notifyDelegation({ ...d, chat_id: "web" }, { status: "done", result: "ok" });
+    expect(files).toEqual([]);
+  });
+
+  test("semua tool asisten benar-benar ditawarkan ke model (allowlist profile asisten)", async () => {
+    const { assistantTools } = await import("../src/assistant/tools.ts");
+    const { ASSISTANT_TOOLS } = await import("../src/profiles.ts");
+    const missing = assistantTools().map((t) => t.def.name).filter((n) => !ASSISTANT_TOOLS.includes(n) && !/^(memory_|kb_)/.test(n));
+    expect(missing).toEqual([]);
   });
 
   test("worker diminta membuat proyek baru di foldernya sendiri", () => {
@@ -443,5 +473,19 @@ describe("yang baru (catatan rilis)", () => {
     expect(compareVersion("0.10.0", "0.9.9")).toBeGreaterThan(0);
     // CHANGELOG repo sendiri terbaca dan punya versi yang sedang berjalan (atau lebih lama)
     expect(loadReleases().length).toBeGreaterThan(5);
+  });
+});
+
+describe("id bead yang bisa dibaca", () => {
+  test("bead induk pakai slug judul, bentrok diberi nomor, anak .n; judul tanpa huruf → id acak", async () => {
+    const { Beads } = await import("../src/beads.ts");
+    const b = new Beads(tmp(), "hx");
+    const e = b.create({ title: "Deploy aplikasi Peluang Kerja (19jt kerja)", issue_type: "epic" });
+    expect(e.id).toBe("deploy-aplikasi-peluang");
+    expect(b.create({ title: "Deploy aplikasi peluang!" }).id).toBe("deploy-aplikasi-peluang-2");
+    expect(b.create({ title: "Siapkan artefak", parent: e.id }).id).toBe("deploy-aplikasi-peluang.1");
+    expect(b.create({ title: "buatkan game tetris" }).id).toBe("game-tetris");
+    expect(b.create({ title: "???" }).id).toMatch(/^hx-[a-z0-9]{3}$/);
+    expect(b.create({ title: "2026 rekap" }).id).toMatch(/^hx-/);
   });
 });

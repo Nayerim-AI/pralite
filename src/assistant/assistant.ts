@@ -18,6 +18,7 @@ import { setChannelState } from "../channels.ts";
 import { loadConfig, type Config, type ProviderName } from "../config.ts";
 import { hasFts, kvGet, kvSet, now, openDb, shortId, type DB } from "../db.ts";
 import { Harness } from "../harness.ts";
+import { Beads } from "../beads.ts";
 import { fitTokens } from "../memory.ts";
 import { hasilPath } from "../notebook.ts";
 import { hasShell, loadProfile, type Profile } from "../profiles.ts";
@@ -437,7 +438,7 @@ export class Assistant {
       // kartu bertombol di chat asalnya: Telegram (inline keyboard), Discord (tombol komponen, via outbox),
       // dashboard (kartu dari tabel delegations — tidak perlu dikirim). Tanpa chat → chat Telegram pemilik.
       const chat = chatId ?? this.defaultChat();
-      if (chat && (Assistant.isTelegramChat(chat) || chat.startsWith("dc:"))) {
+      if (chat && chat !== "web") {
         const sections = ["🔐 Konfirmasi delegasi", req.title, `Workspace: ${ws.name}\nWorker: ${profile.name}`];
         if (req.criteria) sections.push(`Kriteria selesai\n${req.criteria}`);
         if (req.check_cmd) sections.push(`Perintah cek\n${req.check_cmd}`);
@@ -500,9 +501,7 @@ export class Assistant {
         if (opts.id) {
           row.criteria = g.criteria;
           try {
-            const w = this.worker(path);
-            w.beads.reloadIfChanged();
-            row.steps = w.beads.children(g.epic_id).map((b) => ({
+            row.steps = this.wsBeads(path).children(g.epic_id).map((b) => ({
               id: b.id, status: b.status, title: b.title,
               ...(b.status === "blocked" || b.status === "in_progress" ? { notes: (b.notes ?? "").slice(-500) } : {}),
               ...(b.close_reason ? { close: b.close_reason.slice(0, 200) } : {}),
@@ -515,15 +514,35 @@ export class Assistant {
     return out;
   }
 
-  /** arahan user ke goal yang sudah ada (di workspace mana pun) — membangunkan goal yang menunggu/terblokir */
+  /** beads workspace lain, dibaca/ditulis langsung (tanpa menyalakan Harness/watcher di proses ini) */
+  private wsBeads(path: string) {
+    const c = loadConfig(path, { homeDir: this.cfg.homeDir, authFile: this.cfg.authFile });
+    return new Beads(path, c.beadsPrefix, "asisten");
+  }
+
+  /**
+   * Arahan user ke goal yang sudah ada (di workspace mana pun): jadi langkah prioritas tinggi, lalu goal yang
+   * menunggu/terblokir/dijeda diaktifkan lagi. Goal TIDAK dijalankan di proses ini — watcher proses pemilik
+   * workspace (pralite serve, atau worker yang di-host asisten) yang mengambilnya, supaya jeda/batal tetap jalan.
+   */
   goalInstruct(id: string, text: string) {
     for (const path of Object.values(listWorkspaces(this.cfg))) {
       let db: DB;
       try { db = this.wsDb(path); } catch { continue; }
-      if (!db.query("SELECT 1 FROM goals WHERE id=?").get(id)) continue;
-      const w = this.worker(path);
-      const r = w.goals.instruct(id, text);
-      return { ...r, status: w.goals.get(id)?.status };
+      const g = db.query("SELECT id, status, epic_id FROM goals WHERE id=?").get(id) as { id: string; status: string; epic_id: string } | null;
+      if (!g) continue;
+      if (g.status === "cancelled") throw new Error(`goal ${id} sudah dibatalkan`);
+      const beads = this.wsBeads(path);
+      beads.update(g.epic_id, { note: `instruksi user (via asisten): ${text}` });
+      const b = beads.create({ title: `Instruksi: ${text.slice(0, 80)}`, description: text, parent: g.epic_id, priority: 0, labels: ["instruksi"] });
+      let status = g.status;
+      if (["waiting", "needs_review", "done", "failed", "paused"].includes(g.status)) {
+        db.query("UPDATE goals SET status='active', evaluations=0, last_error=NULL, updated_at=? WHERE id=?").run(new Date().toISOString(), id);
+        status = "active";
+      }
+      const hosted = this.workers.get(path);
+      if (hosted && this.cfg.assistant.hostWorkers && status === "active") void hosted.goals.start(id);
+      return { mode: "bead" as const, bead: b.id, status };
     }
     throw new Error(`goal ${id} tidak ditemukan di workspace mana pun`);
   }
@@ -628,7 +647,8 @@ export class Assistant {
       if (data.last_error) raw.push(`⚠ ${String(data.last_error).slice(0, 400)}`);
       body = raw.join("\n");
     }
-    const canAttach = !!(report && chat && !chat.startsWith("dc:") && this.notifier.sendFile);
+    // lampiran file hanya bisa di Telegram; dashboard/Discord cukup path laporannya
+    const canAttach = !!(report && chat && Assistant.isTelegramChat(chat) && this.notifier.sendFile);
     const footer = report ? (canAttach ? "📎 laporan lengkap terlampir — tanya aja kalau mau detail" : `Laporan: ${report}`) : "";
     const msg = [header, body, footer].filter(Boolean).join("\n\n");
     if (chat) {
@@ -718,10 +738,10 @@ export class Assistant {
    * Kirim pesan proaktif (reminder, kabar delegasi, rekap) ke chat asalnya. Chat Discord (dc:*) tidak dilayani
    * proses ini: pesannya dititipkan di outbox (mode notify) dan diteruskan bot Discord di proses `serve`.
    * Tombolnya ikut dititipkan (kolom buttons) dan dirender sebagai tombol komponen Discord.
-   * Chat dashboard (web) tidak punya kanal kirim proaktif: pesannya cukup tercatat di transkrip.
+   * Chat dashboard (web) tidak punya kanal kirim proaktif: pesannya cukup tercatat di transkrip (kartu konfirmasi dirender dashboard).
    */
   out(chat: string, text: string, buttons?: Button[][]): Promise<void> {
-    if (chat === "web" || chat === "cli") return Promise.resolve();
+    if (chat === "web") return Promise.resolve();
     if (!chat.startsWith("dc:")) return this.notifier.send(chat, text, buttons);
     const at = Date.now();
     this.h.db

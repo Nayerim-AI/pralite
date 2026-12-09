@@ -351,6 +351,8 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
         renderMain();
         try {
           await api("/api/chat/send", { chat_id: C.t.session.chat_id, mode: "action", text: `dlg:${d.dlg}` });
+        } catch (e) {
+          toast(e);
         } finally {
           setTimeout(() => { C.dlgBusy.delete(id); renderMain(); }, 4000);
           await tick(true);
@@ -390,8 +392,9 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     ta.style.height = "auto";
     renderMain();
     try {
-      await api("/api/chat/send", { chat_id: chat, mode, text: txt, fresh });
-      C.follow = mode === "ask" ? { chat, since: local.at, fresh } : null;
+      const row = await api("/api/chat/send", { chat_id: chat, mode, text: txt, fresh });
+      // jam server (bukan jam browser): sesi baru dimulai setelah baris outbox ini dibuat
+      C.follow = mode === "ask" ? { chat, since: fresh && row?.created_at ? row.created_at : local.at, fresh } : null;
       await tick(true);
     } catch (e) {
       C.pendingLocal = C.pendingLocal.filter((p) => p !== local);

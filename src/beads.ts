@@ -2,7 +2,8 @@
  * Modul .beads bawaan.
  * Format kompatibel dengan ekspor JSONL `bd` (Steve Yegge's beads): satu issue per baris,
  * `_type: "issue"`, dependency `blocks | related | parent-child | discovered-from`,
- * id `<prefix>-<3 char>` dan anak `<parent>.<n>`.
+ * id bead induk = slug judul yang mudah dibaca (mis. `deploy-peluang-kerja`, bentrok → `-2`), anak `<parent>.<n>`;
+ * judul tanpa huruf/angka → `<prefix>-<3 char>` seperti bd.
  * Sumber kebenaran untuk harness ini adalah `.beads/issues.jsonl` (bisa di-`bd import`).
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -45,6 +46,27 @@ export interface Bead {
 
 const iso = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const rand3 = () => Math.random().toString(36).slice(2, 5).padEnd(3, "0");
+
+/** kata sambung yang tidak menambah makna di id */
+const STOP = new Set(["dan", "yang", "di", "ke", "dari", "untuk", "dengan", "atau", "the", "a", "an", "of", "to", "and", "for", "in", "on", "tolong", "buatkan", "bikin", "bikinkan", "secara", "agar", "supaya", "pada", "ini", "itu"]);
+
+/** judul → id pendek yang bisa dibaca: maks 4 kata penting, maks 28 huruf, huruf kecil + tanda hubung */
+export function slugId(title: string): string {
+  const words = title
+    .normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(" ")
+    .filter((w) => w && !STOP.has(w));
+  let out = "";
+  for (const w of words.slice(0, 4)) {
+    const next = out ? `${out}-${w}` : w;
+    if (next.length > 28) break;
+    out = next;
+  }
+  return out || words[0]?.slice(0, 28) || "";
+}
 
 export class Beads {
   readonly dir: string;
@@ -138,7 +160,13 @@ export class Beads {
       const n = this.children(input.parent).map((c) => Number(c.id.split(".").pop()) || 0);
       id = `${input.parent}.${(n.length ? Math.max(...n) : 0) + 1}`;
     } else {
-      do id = `${this.prefix}-${rand3()}`; while (this.items.has(id));
+      const base = slugId(input.title);
+      if (base && !/^\d/.test(base)) {
+        id = base;
+        for (let i = 2; this.items.has(id); i++) id = `${base}-${i}`;
+      } else {
+        do id = `${this.prefix}-${rand3()}`; while (this.items.has(id));
+      }
     }
     const t = iso();
     const b: Bead = {
