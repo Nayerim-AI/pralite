@@ -6,16 +6,25 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.12.1] — 2026-12-09
+
+Perbaikan dari uji coba di Orange Pi: chat dashboard, konfirmasi delegasi, asisten yang melihat semua goal, budget yang tidak memotong goal yang masih maju, ID bead yang mudah dibaca, dan tampilan dashboard.
+
 ### Diperbaiki
-- **Chat baru di dashboard benar-benar membuka sesi baru**: sebelumnya tombol *chat baru* menyambung ke sesi dashboard yang masih terbuka. Pesan dashboard/Discord kini diproses berurutan per chat.
-- **Konfirmasi delegasi muncul di chat asalnya**: kartu bertombol *Jalankan / Batal* tampil langsung di chat dashboard dan sebagai tombol di Discord, tidak lagi dilempar ke Telegram.
-- **Asisten melihat semua goal**: tool `goal_list` mencakup goal di semua workspace (termasuk yang dibuat dari dashboard/Discord), dan `goal_instruct` meneruskan keputusan user ke goal yang sudah ada (mis. target deploy untuk goal yang terblokir) tanpa membuat delegasi baru.
-- **Asisten benar-benar bisa memakai `goal_list`/`goal_instruct`** (tool baru sempat tidak ditawarkan ke model), arahan ke goal tidak lagi menjalankan goal di proses asisten (diambil proses pemilik workspace), dan goal yang dijeda ikut dibangunkan. Chat terminal tetap mendapat kartu konfirmasi; kabar delegasi dari dashboard tidak lagi mencoba melampirkan file ke Telegram.
-- **Budget tidak lagi memotong goal yang masih maju**: saat budget token habis tapi ada langkah yang selesai sejak jatah terakhir, goal otomatis mendapat satu jatah lagi (`goal.defaultBudgetTokens`) dan lanjut sampai beres (`goal.autoExtendBudget`, default aktif). Goal yang berputar di tempat tetap berhenti; klik *lanjutkan* atau beri instruksi = satu jatah lagi (sebelumnya ditolak "naikkan budget dulu"). Batas biaya `budget_usd` tetap batas keras.
-- Ruang kosong besar di bawah halaman dashboard (status bar ikut melar) saat Pixel Office tersembunyi sudah hilang.
-- Dialog *sesi baru* tidak lagi melebar dan perlu digeser ke samping karena deskripsi profile yang panjang.
-- **ID bead mudah dibaca**: bead induk memakai slug judul (`deploy-aplikasi-peluang`, anaknya `deploy-aplikasi-peluang.1`), bukan kode acak `hx-li4`. Bead lama tidak diubah.
-- **Goal tidak lagi menimpa hasil goal lain**: worker diminta membuat proyek baru di foldernya sendiri di dalam workspace (bukan di root) dan menaruh laporan lepas di `hasil/`.
+- **Chat baru di dashboard benar-benar membuka sesi baru**: sebelumnya tombol *chat baru* menyambung ke sesi dashboard yang masih terbuka. Pesan dashboard/Discord kini diproses berurutan per chat. (#54)
+- **Konfirmasi delegasi muncul di chat asalnya**: kartu bertombol *Jalankan / Batal* tampil langsung di chat dashboard dan sebagai tombol di Discord, tidak lagi dilempar ke Telegram. (#54)
+- **Asisten melihat semua goal**: tool `goal_list` mencakup goal di semua workspace (termasuk yang dibuat dari dashboard/Discord), dan `goal_instruct` meneruskan keputusan user ke goal yang sudah ada (mis. target deploy untuk goal yang terblokir) tanpa membuat delegasi baru. (#54)
+- **Asisten benar-benar bisa memakai `goal_list`/`goal_instruct`** (tool baru sempat tidak ditawarkan ke model), arahan ke goal tidak lagi menjalankan goal di proses asisten (diambil proses pemilik workspace), dan goal yang dijeda ikut dibangunkan. Chat terminal tetap mendapat kartu konfirmasi; kabar delegasi dari dashboard tidak lagi mencoba melampirkan file ke Telegram. (#54)
+- **Budget tidak lagi memotong goal yang masih maju**: saat budget token habis tapi ada langkah yang selesai sejak jatah terakhir, goal otomatis mendapat satu jatah lagi (`goal.defaultBudgetTokens`) dan lanjut sampai beres (`goal.autoExtendBudget`, default aktif). Goal yang berputar di tempat tetap berhenti; klik *lanjutkan* atau beri instruksi = satu jatah lagi (sebelumnya ditolak "naikkan budget dulu"). Batas biaya `budget_usd` tetap batas keras. (#54)
+- Ruang kosong besar di bawah halaman dashboard (status bar ikut melar) saat Pixel Office tersembunyi sudah hilang. (#54)
+- Dialog *sesi baru* tidak lagi melebar dan perlu digeser ke samping karena deskripsi profile yang panjang. (#54)
+- **ID bead mudah dibaca**: bead induk memakai slug judul (`deploy-aplikasi-peluang`, anaknya `deploy-aplikasi-peluang.1`), bukan kode acak `hx-li4`. Bead lama tidak diubah. (#54)
+- **Goal tidak lagi menimpa hasil goal lain**: worker diminta membuat proyek baru di foldernya sendiri di dalam workspace (bukan di root) dan menaruh laporan lepas di `hasil/`. (#54)
+
+### Perlu diperhatikan saat upgrade
+- Restart `pralite serve` **dan** `pralite assistant`, lalu muat ulang dashboard dengan Ctrl+F5 (CSS lama tersimpan di browser).
+- Goal yang kehabisan budget token kini otomatis mendapat jatah tambahan selama masih ada langkah yang selesai. Matikan dengan `goal.autoExtendBudget: false` kalau ingin budget sebagai batas keras; `budget_usd` tetap batas keras.
+- Bead baru memakai ID dari judul (`deploy-aplikasi-peluang`) — skrip yang mengandalkan pola `hx-xxx` perlu menyesuaikan. Bead lama tidak berubah.
 
 ## [0.12.0] — 2026-12-09
 
@@ -315,7 +324,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.12.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/Nayerim-AI/pralite/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/Nayerim-AI/pralite/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Nayerim-AI/pralite/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Nayerim-AI/pralite/compare/v0.9.0...v0.10.0
