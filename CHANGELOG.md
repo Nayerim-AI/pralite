@@ -9,6 +9,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ### Diubah
 - Kartu konfirmasi delegasi di Telegram memisahkan judul, workspace dan worker, kriteria, perintah cek, serta peringatan akses shell agar mudah dipindai.
 
+### Diperbaiki
+- Indikator “sedang mengetik” di Telegram tetap tampil saat asisten menyiapkan balasan yang lama, tanpa mengirim pesan status tambahan.
+
 ## [0.8.1] — 2026-12-08
 
 ### Diperbaiki
