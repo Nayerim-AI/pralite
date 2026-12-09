@@ -12,6 +12,7 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ### Diperbaiki
 - Asisten tidak lagi menebak path di kriteria delegasi. Path hanya ditulis kalau pasti; kalau tidak, target disebut dengan nama. Worker dan reviewer mengikuti maksud kriteria yang jelas meski path di teksnya keliru, jadi goal tidak berhenti di "perlu review" hanya karena path. Sebelumnya, goal "pull tag terbaru Pralite" tertahan karena kriteria menyebut folder workspace sebagai repo. (#48)
 - Dokumentasi deploy systemd di README: kode dan workspace dipisah, dan setelah update semua unit `pralite*` direstart. (#48)
+- Goal tidak lagi berhenti di "perlu review" hanya karena **temuan sampingan** worker. Temuan sampingan adalah bead yang dibuat dengan `discovered_from` bead lain lalu blocked, mis. butuh restart padahal goal-nya read-only. Kalau sisa bead tinggal temuan seperti ini, kriteria goal tetap dievaluasi dan temuannya masuk laporan sebagai tindak lanjut. Bead yang blocked karena memang menunggu keputusan user tetap menahan goal seperti sebelumnya. (#50)
 
 ### Keamanan
 - `pralite serve` tidak lagi mencetak URL berisi `?token=` kalau stdout bukan terminal (systemd, docker, redirect ke file). Sebelumnya token akses gateway ikut tersimpan di journalctl. Di terminal interaktif URL bertoken tetap ditampilkan; di log hanya path file token. **Kalau Pralite sudah pernah jalan di systemd, anggap token lama sudah terekspos:** hapus `<workspace>/.pralite/gateway-token` lalu restart supaya token baru dibuat. (#49)

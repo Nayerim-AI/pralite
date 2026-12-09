@@ -251,7 +251,10 @@ export class Goals {
         continue;
       }
 
-      if (kids.every((b) => b.status === "closed")) {
+      // selesai = semua closed, atau sisanya hanya temuan sampingan worker yang blocked (di luar kriteria,
+      // mis. butuh izin yang dilarang goal) → tetap dievaluasi; temuan itu masuk laporan sebagai tindak lanjut
+      const sideOnly = kids.some((b) => b.status !== "closed") && kids.every((b) => b.status === "closed" || (b.status === "blocked" && this.sideFinding(b, g.epic_id)));
+      if (kids.every((b) => b.status === "closed") || (sideOnly && !h.followups.pending(id).length)) {
         const done = await this.evaluate(g);
         if (done === "stop") return;
         if (done) {
@@ -267,6 +270,11 @@ export class Goals {
       if (h.followups.pending(id).length) return this.setStatus(id, "waiting");
       return this.setStatus(id, "needs_review", { last_error: "semua bead tersisa blocked dan tidak ada follow-up — perlu keputusan user" });
     }
+  }
+
+  /** Bead temuan sampingan worker: dibuat dengan discovered_from bead lain di epic ini (bukan kekurangan dari reviewer). */
+  private sideFinding(b: Bead, epicId: string): boolean {
+    return !!b.dependencies?.some((d) => d.type === "discovered-from" && d.depends_on_id.startsWith(`${epicId}.`));
   }
 
   /** true kalau loop harus berhenti karena run diabort / provider tidak tersedia */
@@ -324,7 +332,7 @@ export class Goals {
         : `Kerjakan bead ${bead.id}: "${bead.title}".\n${bead.description ?? ""}\n\n` +
           "Kerjakan sampai selesai dan verifikasi hasilnya. Selesai → bead_close dengan ringkasan & bukti + handoff (catatan serah-terima untuk bead berikutnya). " +
           "Tidak bisa lanjut → bead_update status=blocked + alasan. Harus menunggu sesuatu → followup_schedule(block_bead=true). " +
-          "Kalau menemukan pekerjaan lain di luar bead ini, buat bead baru dengan discovered_from.",
+          "Kalau menemukan pekerjaan lain di luar bead ini, buat bead baru dengan discovered_from. Temuan di luar kriteria goal atau yang melanggar batasannya (mis. goal read-only tapi temuan butuh perubahan/restart) jangan dikerjakan: cukup bead_update status=blocked dengan alasan — goal tetap bisa selesai tanpanya dan temuan itu masuk laporan.",
     });
     const after = h.beads.get(bead.id);
     if (r.status === "done" && after?.status === "in_progress") {
@@ -354,6 +362,7 @@ export class Goals {
       h.bus.emit("goal.check", { goal_id: g.id }, { ok: checkOk, code: r.code });
     }
     const before = h.beads.children(g.epic_id).length;
+    const side = h.beads.children(g.epic_id).filter((b) => b.status === "blocked");
     // coder → reviewer: evaluasi dikerjakan profile reviewer (tanpa shell, tidak mengedit kode)
     const reviewer = h.cfg.goal.reviewProfile ?? g.profile ?? h.cfg.goal.defaultProfile;
     const r = await runAgent(h, {
@@ -364,7 +373,7 @@ export class Goals {
       ...this.prompt("review", g, undefined, reviewer),
       resumeRunId: this.resumable(g.id, null, "review"),
       prompt:
-        `Semua bead goal ini sudah closed. Evaluasi apakah KRITERIA GOAL benar-benar terpenuhi (periksa file / jalankan perintah bila perlu).\n${check}\n\n` +
+        `${side.length ? `Semua bead goal ini sudah closed, kecuali temuan sampingan yang blocked (${side.map((b) => b.id).join(", ")}) — itu di luar kriteria: jangan tahan goal karenanya, cantumkan sebagai tindak lanjut/rekomendasi di laporan.` : "Semua bead goal ini sudah closed."} Evaluasi apakah KRITERIA GOAL benar-benar terpenuhi (periksa file / jalankan perintah bila perlu).\n${check}\n\n` +
         "Kalau belum terpenuhi: buat bead baru untuk setiap kekurangan, lalu goal_complete(met=false).\n" +
         `Kalau terpenuhi: TULIS HASIL AKHIR untuk user ke file \`${hasilPath(g.id)}\` dengan write_report — markdown, langsung menjawab goal ` +
         "(jawaban/temuan utama di atas, lalu rincian, sumber/bukti dan lokasi file hasil kerja lain). Baca ulang filenya, lalu goal_complete(met=true) dengan ringkasan 1–2 kalimat.",
