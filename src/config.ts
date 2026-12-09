@@ -31,7 +31,7 @@ export interface Config {
     channelId?: string;
     /** ID user Discord yang boleh memberi perintah (wajib; perintah = akses agen) */
     allowUsers: string[];
-    /** kirim notifikasi status goal ke channel */
+    /** kirim notifikasi status goal + lifecycle gateway (nyala/mati) ke channel */
     notify: boolean;
   };
   /** bot Telegram (channel asisten): token dari env TELEGRAM_BOT_TOKEN atau `pralite login telegram` */
@@ -40,6 +40,8 @@ export interface Config {
     allowUsers: string[];
     /** chat grup yang diizinkan (default: hanya chat pribadi dengan user di allowUsers) */
     allowChats: string[];
+    /** notif lifecycle proses asisten & gateway (`serve`) ke semua allowUsers: nyala, mau berhenti, mati mendadak terdeteksi saat nyala lagi. Default aktif; undefined dianggap aktif supaya config lama tetap jalan */
+    notifyLifecycle?: boolean;
   };
   /** asisten pribadi (proses `pralite assistant`) */
   assistant: {
@@ -131,7 +133,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   timezone: "Asia/Jakarta",
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
-  telegram: { allowUsers: [], allowChats: [] },
+  telegram: { allowUsers: [], allowChats: [], notifyLifecycle: true },
   assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 20, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19 },
   pricing: DEFAULT_PRICING,
   provider: {
