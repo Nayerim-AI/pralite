@@ -6,6 +6,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Diperbaiki
+- Filter channel di halaman Chat (semua · Telegram · Discord · terminal · dashboard) kini membungkus ke baris berikutnya: label tidak terpotong ("Telegra") dan tombol aktif tidak menyembul keluar sidebar, termasuk di tema Pokédex.
+
 ## [0.12.1] — 2026-12-09
 
 Perbaikan dari uji coba di Orange Pi: chat dashboard, konfirmasi delegasi, asisten yang melihat semua goal, budget yang tidak memotong goal yang masih maju, ID bead yang mudah dibaca, dan tampilan dashboard.
