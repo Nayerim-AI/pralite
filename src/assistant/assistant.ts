@@ -413,12 +413,15 @@ export class Assistant {
     const d = this.delegation(id)!;
     if (this.cfg.assistant.confirmDelegation && hasShell(profile)) {
       const chat = chatId ?? this.defaultChat();
-      if (chat)
-        await this.notifier.send(
-          chat,
-          `🔐 Konfirmasi delegasi\n${profile.name} @ ${ws.name}: ${req.title}${req.criteria ? `\nKriteria: ${req.criteria}` : ""}${req.check_cmd ? `\nCek: ${req.check_cmd}` : ""}\n(profile ini bisa menjalankan shell)`,
-          [[{ text: "✅ Jalankan", data: `dlg:ok:${id}` }, { text: "❌ Batal", data: `dlg:no:${id}` }]],
-        );
+      if (chat) {
+        const sections = ["🔐 Konfirmasi delegasi", req.title, `Workspace: ${ws.name}\nWorker: ${profile.name}`];
+        if (req.criteria) sections.push(`Kriteria selesai\n${req.criteria}`);
+        if (req.check_cmd) sections.push(`Perintah cek\n${req.check_cmd}`);
+        sections.push("⚠️ Worker ini bisa menjalankan perintah shell.");
+        await this.notifier.send(chat, sections.join("\n\n"), [
+          [{ text: "✅ Jalankan", data: `dlg:ok:${id}` }, { text: "❌ Batal", data: `dlg:no:${id}` }],
+        ]);
+      }
       if (chat && chat === chatId && Assistant.isTelegramChat(chat)) this.cardSent.add(chat);
       return { id, status: "pending_confirm" as const, workspace: ws.name, profile: profile.name };
     }

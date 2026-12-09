@@ -18,11 +18,13 @@ import { kvGet, kvSet } from "../db.ts";
 import { usageReport, usageText } from "../usage.ts";
 
 const MAX = 4000;
+const TYPING_REFRESH_MS = 4000;
 
 export class Telegram implements Notifier {
   private offset = 0;
   private stopped = false;
   private poll?: AbortController;
+  private typing = new Map<string, { pending: number; timer: Timer }>();
 
   constructor(
     private a: Assistant,
@@ -58,6 +60,8 @@ export class Telegram implements Notifier {
   stop() {
     this.stopped = true;
     this.poll?.abort();
+    for (const { timer } of this.typing.values()) clearInterval(timer);
+    this.typing.clear();
     setChannelState(this.a.h.db, "telegram", { status: "stopped", bot: this.bot });
   }
 
@@ -132,9 +136,26 @@ export class Telegram implements Notifier {
       const reply = await this.command(chatId, cmd[1].toLowerCase(), cmd[2]);
       if (reply !== undefined) return this.send(chatId, reply);
     }
-    void this.api("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
-    const reply = await this.a.chat(chatId, text, "telegram");
-    if (reply) await this.send(chatId, reply); // kosong = sudah dibalas lewat kartu konfirmasi delegasi
+    let typing = this.typing.get(chatId);
+    if (typing) {
+      typing.pending++;
+    } else {
+      const refreshTyping = () => {
+        void this.api("sendChatAction", { chat_id: chatId, action: "typing" }, AbortSignal.timeout(TYPING_REFRESH_MS - 500)).catch(() => {});
+      };
+      refreshTyping();
+      typing = { pending: 1, timer: setInterval(refreshTyping, TYPING_REFRESH_MS) };
+      this.typing.set(chatId, typing);
+    }
+    try {
+      const reply = await this.a.chat(chatId, text, "telegram");
+      if (reply) await this.send(chatId, reply); // kosong = sudah dibalas lewat kartu konfirmasi delegasi
+    } finally {
+      if (--typing.pending === 0 && this.typing.get(chatId) === typing) {
+        clearInterval(typing.timer);
+        this.typing.delete(chatId);
+      }
+    }
   }
 
   /** nama chat untuk dashboard (kv `chat:<id>`), ditulis hanya kalau berubah */

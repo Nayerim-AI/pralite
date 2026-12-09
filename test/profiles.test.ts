@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../src/config.ts";
 import { Harness } from "../src/harness.ts";
+import { Telegram } from "../src/integrations/telegram.ts";
 import type { ChatRequest, ChatResponse, Provider, ToolCall } from "../src/providers/types.ts";
 
 const dirs: string[] = [];
@@ -649,9 +650,18 @@ describe("delegasi asisten → worker", () => {
     expect(g1).toMatchObject({ profile: "researcher", origin: "assistant", status: "active" });
     expect(w.cfg.homeDir).toBe(home);
 
-    const r2 = await a.delegate("42", { workspace: "proyek", title: "benerin bug login", profile: "coder", check_cmd: "bun test" });
+    const criteria = "• Login berhasil dengan kredensial valid.\n• Pesan jelas jika kata sandi salah.";
+    const r2 = await a.delegate("42", { workspace: "proyek", title: "benerin bug login", profile: "coder", criteria, check_cmd: "bun test" });
     expect(r2.status).toBe("pending_confirm");
     const confirm = sent.find((m) => m.text.includes("Konfirmasi delegasi"))!;
+    expect(confirm.text.split("\n\n")).toEqual([
+      "🔐 Konfirmasi delegasi",
+      "benerin bug login",
+      "Workspace: proyekx\nWorker: coder",
+      `Kriteria selesai\n${criteria}`,
+      "Perintah cek\nbun test",
+      "⚠️ Worker ini bisa menjalankan perintah shell.",
+    ]);
     expect(confirm.buttons[0].map((b: any) => b.data)).toEqual([`dlg:ok:${r2.id}`, `dlg:no:${r2.id}`]);
     expect(w.goals.list()).toHaveLength(1);
     expect(await a.action("42", `dlg:ok:${r2.id}`)).toMatch(/dikirim ke coder/);
@@ -727,6 +737,8 @@ describe("delegasi asisten → worker", () => {
     addWorkspace(a.cfg, tmp(), "vps");
     expect(await a.chat("42", "matiin kanban dev")).toBe("");
     expect(sent.filter((m) => m.text.includes("Konfirmasi delegasi"))).toHaveLength(1);
+    const card = sent.find((m) => m.text.includes("Konfirmasi delegasi"))!;
+    expect(card.text).not.toMatch(/Kriteria selesai|Perintah cek/);
     expect(sent.some((m) => m.text.includes("tekan tombol"))).toBe(false);
     // giliran berikutnya tanpa kartu → balasan normal
     expect(await a.chat("42", "halo")).toBe("halo juga");
@@ -762,7 +774,6 @@ describe("delegasi asisten → worker", () => {
 
   test("telegram: allowlist user & chat, perintah, pesan ke asisten, tombol", async () => {
     const { a } = await assistant(() => ({ text: "halo juga" }));
-    const { Telegram } = await import("../src/integrations/telegram.ts");
     const calls: { method: string; body: any }[] = [];
     const fake = (async (url: string, init: any) => {
       calls.push({ method: url.split("/").pop()!, body: JSON.parse(init.body) });
@@ -789,5 +800,41 @@ describe("delegasi asisten → worker", () => {
     expect(parts).toHaveLength(3);
     expect(parts[2].body.reply_markup).toBeTruthy();
     expect(parts[0].body.reply_markup).toBeUndefined();
+  });
+
+  test("telegram: indikator mengetik diperbarui selama menunggu dan berhenti setelah balasan atau kegagalan", async () => {
+    const { a } = await assistant(() => ({ text: "ok" }), { telegram: { allowUsers: ["42", "43"], allowChats: [] } });
+    const pending = Promise.withResolvers<string>();
+    a.chat = (id) => id === "42" ? pending.promise : Promise.reject(new Error("gagal menjawab"));
+    const actions: string[] = [];
+    const replies: string[] = [];
+    const tg = new Telegram(a, "TOKEN", (async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      if (url.endsWith("/sendChatAction") && body.action === "typing") {
+        actions.push(body.chat_id);
+        return new Response("", { status: 503 }); // gagal menampilkan indikator tidak boleh menggagalkan balasan
+      }
+      if (url.endsWith("/sendMessage")) replies.push(body.text);
+      return Response.json({ ok: true, result: true });
+    }) as typeof fetch);
+    jest.useFakeTimers();
+    try {
+      const slow = tg.handle({ message: { text: "hai", from: { id: 42 }, chat: { id: 42, type: "private" } } });
+      const broken = tg.handle({ message: { text: "hai", from: { id: 43 }, chat: { id: 43, type: "private" } } });
+      await expect(broken).rejects.toThrow("gagal menjawab");
+      expect(actions).toEqual(["42", "43"]);
+      jest.advanceTimersByTime(4000);
+      expect(actions).toEqual(["42", "43", "42"]);
+      expect(replies).toEqual([]);
+      pending.resolve("balasan selesai");
+      await slow;
+      expect(replies).toEqual(["balasan selesai"]);
+      jest.advanceTimersByTime(8000);
+      expect(actions).toEqual(["42", "43", "42"]);
+    } finally {
+      pending.resolve("");
+      tg.stop();
+      jest.useRealTimers();
+    }
   });
 });
