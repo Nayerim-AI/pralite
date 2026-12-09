@@ -6,8 +6,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.10.0] — 2026-12-09
+
 ### Ditambahkan
-- **Effort bisa diatur untuk semua provider**: skala `low | medium | high | xhigh | max` untuk Claude API, Claude Code (`--effort`), ChatGPT (`reasoning.effort`), dan OpenCode Go (`reasoning_effort`). Atur per provider di config (`provider.<nama>.effort`), default workspace lewat `pralite effort <level>` atau pilihan effort di header dashboard, dan per profile lewat `pralite effort <level> --profile <nama>` / field `effort` di `profile.json`. Nilai yang salah ketik ditolak saat config dimuat.
+- **Effort bisa diatur untuk semua provider**: skala `low | medium | high | xhigh | max` untuk Claude API, Claude Code (`--effort`), ChatGPT (`reasoning.effort`), dan OpenCode Go (`reasoning_effort`). Atur per provider di config (`provider.<nama>.effort`), default workspace lewat `pralite effort <level>` atau pilihan effort di header dashboard, dan per profile lewat `pralite effort <level> --profile <nama>` / field `effort` di `profile.json`. Nilai yang salah ketik ditolak saat config dimuat. (#44)
 
 ## [0.9.0] — 2026-12-09
 
@@ -257,7 +259,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.9.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/Nayerim-AI/pralite/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Nayerim-AI/pralite/compare/v0.8.2...v0.9.0
 [0.8.2]: https://github.com/Nayerim-AI/pralite/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/Nayerim-AI/pralite/compare/v0.8.0...v0.8.1
