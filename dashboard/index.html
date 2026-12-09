@@ -162,8 +162,9 @@
       <label>kriteria selesai <textarea name="criteria" rows="3" placeholder="apa buktinya goal tercapai?"></textarea></label>
       <div class="row">
         <label>perintah cek <input name="check_cmd" placeholder="mis. bun test" /></label>
-        <label>budget token <input name="budget_tokens" type="number" placeholder="2000000" /></label>
+        <label>budget token <input name="budget_tokens" type="number" min="1" placeholder="2000000" /></label>
       </div>
+      <p class="hint">Budget otomatis ditambah selama goal masih ada langkah yang selesai; goal yang berputar di tempat tetap berhenti.</p>
       <div class="row">
         <label>profile <select name="profile" id="newProfile"></select></label>
         <label>model <select name="model" id="newModel"></select></label>

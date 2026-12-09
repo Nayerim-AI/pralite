@@ -212,6 +212,106 @@ describe("chat dashboard interaktif", () => {
   });
 });
 
+describe("chat dashboard: sesi baru, konfirmasi di chat, semua goal", () => {
+  const wait = async (ok: () => boolean) => { for (let i = 0; i < 200 && !ok(); i++) await Bun.sleep(10); };
+
+  test("tombol chat baru membuka sesi baru (sesi lama ditutup dulu, berurutan)", async () => {
+    const { h, a } = await setupAssistant();
+    chatSend(h, { chat_id: "web", text: "halo" });
+    a.processOutbox();
+    await wait(() => (a.h.db.query("SELECT status FROM outbox WHERE id=1").get() as any)?.status === "done");
+    chatSend(h, { chat_id: "web", text: "topik lain", fresh: true });
+    const modes = (a.h.db.query("SELECT mode FROM outbox ORDER BY id").all() as any[]).map((r) => r.mode);
+    expect(modes).toEqual(["ask", "new", "ask"]);
+    a.processOutbox();
+    await wait(() => (a.h.db.query("SELECT COUNT(*) n FROM outbox WHERE status='done'").get() as any).n === 3);
+    const ses = a.h.db.query("SELECT id, closed_at, close_reason FROM chat_sessions WHERE chat_id='web' ORDER BY started_at").all() as any[];
+    expect(ses).toHaveLength(2);
+    expect(ses[0].close_reason).toBe("/new");
+    expect(ses[1].closed_at).toBeNull();
+    expect(chatTranscript(h, ses[1].id).items.map((i) => i.text)).toContain("topik lain");
+    expect(() => chatSend(h, { chat_id: "web", mode: "action", text: "rm -rf /" })).toThrow("aksi");
+  });
+
+  test("delegasi dari dashboard: kartu bertombol di chat itu (bukan Telegram), tombol menjalankan goal", async () => {
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    let turn = 0;
+    const { h, a } = await setupAssistant({}, (req) =>
+      req.messages.some((m) => m.role === "tool") ? res("menunggu tombol konfirmasi di bawah") : ++turn === 1 ? res("", [call("delegate", { workspace: "ws", title: "Deploy app", criteria: "• bisa diakses", profile: "coder" })]) : res("ok"),
+    );
+    addWorkspace(a.cfg, h.cfg.workspace, "ws");
+    const sent: string[] = [];
+    (a as any).notifier = { send: async (c: string, t: string) => { sent.push(`${c}:${t}`); } };
+    chatSend(h, { chat_id: "web", text: "tolong deploy" });
+    a.processOutbox();
+    await wait(() => (a.h.db.query("SELECT status FROM outbox WHERE id=1").get() as any)?.status === "done");
+    expect(sent).toEqual([]); // tidak lari ke Telegram
+    const ses = chatSessions(h).sessions[0];
+    const t = chatTranscript(h, ses.id);
+    expect(t.confirm).toHaveLength(1);
+    expect(t.confirm[0]).toMatchObject({ title: "Deploy app", profile: "coder", workspace: "ws" });
+    chatSend(h, { chat_id: "web", mode: "action", text: `dlg:ok:${t.confirm[0].id}` });
+    a.processOutbox();
+    await wait(() => (a.h.db.query("SELECT status FROM outbox WHERE id=2").get() as any)?.status === "done");
+    const d = a.delegation(t.confirm[0].id)!;
+    expect(d.status).toBe("created");
+    const t2 = chatTranscript(h, ses.id);
+    expect(t2.confirm).toHaveLength(0);
+    expect(t2.items.find((i) => i.kind === "action")!.text).toMatch(/^✅ Jalankan → 🚀 dikirim ke coder/);
+  });
+
+  test("goal_list melihat goal di semua workspace (termasuk dari dashboard); goal_instruct membangunkan goal", async () => {
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const { h, a } = await setupAssistant();
+    addWorkspace(a.cfg, h.cfg.workspace, "ws");
+    const g = h.goals.create({ title: "Aplikasi 19jt kerja", criteria: "• jalan" });
+    h.goals.setStatus(g.id, "needs_review", { last_error: "semua bead tersisa blocked" });
+    const list = a.goalsOverview();
+    expect(list).toContainEqual(expect.objectContaining({ id: g.id, workspace: "ws", status: "needs_review", title: "Aplikasi 19jt kerja" }));
+    expect(a.goalsOverview({ id: g.id })[0]).toHaveProperty("steps");
+    const r = a.goalInstruct(g.id, "deploy statis di orangepi port 8282");
+    expect(r.mode).toBe("bead");
+    expect(r.status).toBe("active");
+    expect(() => a.goalInstruct("goal_tidakada", "x")).toThrow("tidak ditemukan");
+    // goal tidak dijalankan di proses asisten: tidak ada lease/owner dari asisten, langkah instruksi tercatat di beads workspace
+    expect((h.db.query("SELECT owner FROM goals WHERE id=?").get(g.id) as any).owner).toBeNull();
+    h.beads.reloadIfChanged();
+    expect(h.beads.children(g.epic_id!).some((b) => b.title.startsWith("Instruksi: deploy statis"))).toBe(true);
+    const p = h.goals.create({ title: "Dijeda" });
+    h.goals.pause(p.id);
+    expect(a.goalInstruct(p.id, "lanjut").status).toBe("active");
+  });
+
+  test("chat terminal (cli) tetap dapat kartu konfirmasi; lampiran laporan hanya untuk Telegram", async () => {
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const { h, a } = await setupAssistant();
+    addWorkspace(a.cfg, h.cfg.workspace, "ws");
+    const sent: string[] = [];
+    const files: string[] = [];
+    (a as any).notifier = { send: async (c: string, t: string, b?: any) => { sent.push(`${c}|${b ? "tombol" : ""}|${t.split("\n")[0]}`); }, sendFile: async (c: string) => { files.push(c); } };
+    const r = await a.delegate("cli", { workspace: "ws", title: "Tes", profile: "coder" });
+    expect(r.status).toBe("pending_confirm");
+    expect(sent).toEqual(["cli|tombol|🔐 Konfirmasi delegasi"]);
+    const d = a.delegation(r.id)!;
+    (a as any).reportPath = () => __filename;
+    await a.notifyDelegation({ ...d, chat_id: "web" }, { status: "done", result: "ok" });
+    expect(files).toEqual([]);
+  });
+
+  test("semua tool asisten benar-benar ditawarkan ke model (allowlist profile asisten)", async () => {
+    const { assistantTools } = await import("../src/assistant/tools.ts");
+    const { ASSISTANT_TOOLS } = await import("../src/profiles.ts");
+    const missing = assistantTools().map((t) => t.def.name).filter((n) => !ASSISTANT_TOOLS.includes(n) && !/^(memory_|kb_)/.test(n));
+    expect(missing).toEqual([]);
+  });
+
+  test("worker diminta membuat proyek baru di foldernya sendiri", () => {
+    const h = new Harness(wsCfg(), { providers: { mock: new GoalMock() } });
+    cleanup.push(() => { h.stop(); h.db.close(); });
+    expect(h.goals.prompt("work").system).toContain("foldernya sendiri");
+  });
+});
+
 describe("thread Discord ↔ sesi", () => {
   function fakeDiscord() {
     const calls: { method: string; path: string; body: any }[] = [];
@@ -326,6 +426,26 @@ describe("thread Discord ↔ sesi", () => {
     d.stop();
   });
 
+  test("kartu konfirmasi delegasi di Discord: tombol komponen, ditekan → aksi ke asisten", async () => {
+    const { h, a } = await setupAssistant({ discord: { allowUsers: ["7"], notify: true, channelId: "c1" } });
+    const { Discord } = await import("../src/integrations/discord.ts");
+    const f = fakeDiscord();
+    const d = new Discord(h, "x", f.fetcher);
+    await a.out("dc:55", "🔐 Konfirmasi delegasi", [[{ text: "✅ Jalankan", data: "dlg:ok:dlg_abc" }, { text: "❌ Batal", data: "dlg:no:dlg_abc" }]]);
+    await d.pollReplies();
+    const msg = f.calls.find((c) => c.path === "/channels/55/messages")!;
+    expect(msg.body.components[0].components.map((b: any) => [b.custom_id, b.style])).toEqual([["dlg:ok:dlg_abc", 3], ["dlg:no:dlg_abc", 4]]);
+    f.calls.length = 0;
+    const btn = (user: string) => ({ type: 3, id: "i9", token: "t9", channel_id: "55", member: { user: { id: user } }, message: { content: "🔐 Konfirmasi delegasi" }, data: { custom_id: "dlg:ok:dlg_abc" } });
+    await d.onInteraction(btn("99"));
+    expect(f.calls[0].body).toMatchObject({ type: 4, data: { flags: 64 } });
+    expect(a.h.db.query("SELECT COUNT(*) n FROM outbox WHERE mode='action'").get()).toEqual({ n: 0 });
+    f.calls.length = 0;
+    await d.onInteraction(btn("7"));
+    expect(f.calls[0].body).toMatchObject({ type: 7, data: { components: [] } });
+    expect(a.h.db.query("SELECT chat_id, text FROM outbox WHERE mode='action'").get()).toEqual({ chat_id: "dc:55", text: "dlg:ok:dlg_abc" });
+  });
+
   test("reminder dari chat Discord dititipkan di outbox untuk bot Discord", async () => {
     const { a } = await setupAssistant();
     await a.out("dc:55", "⏰ minum obat", [[{ text: "✓", data: "x" }]]);
@@ -353,5 +473,55 @@ describe("yang baru (catatan rilis)", () => {
     expect(compareVersion("0.10.0", "0.9.9")).toBeGreaterThan(0);
     // CHANGELOG repo sendiri terbaca dan punya versi yang sedang berjalan (atau lebih lama)
     expect(loadReleases().length).toBeGreaterThan(5);
+  });
+});
+
+describe("id bead yang bisa dibaca", () => {
+  test("bead induk pakai slug judul, bentrok diberi nomor, anak .n; judul tanpa huruf → id acak", async () => {
+    const { Beads } = await import("../src/beads.ts");
+    const b = new Beads(tmp(), "hx");
+    const e = b.create({ title: "Deploy aplikasi Peluang Kerja (19jt kerja)", issue_type: "epic" });
+    expect(e.id).toBe("deploy-aplikasi-peluang");
+    expect(b.create({ title: "Deploy aplikasi peluang!" }).id).toBe("deploy-aplikasi-peluang-2");
+    expect(b.create({ title: "Siapkan artefak", parent: e.id }).id).toBe("deploy-aplikasi-peluang.1");
+    expect(b.create({ title: "buatkan game tetris" }).id).toBe("game-tetris");
+    expect(b.create({ title: "???" }).id).toMatch(/^hx-[a-z0-9]{3}$/);
+    expect(b.create({ title: "2026 rekap" }).id).toMatch(/^hx-/);
+  });
+});
+
+describe("budget goal tidak memotong goal yang masih maju", () => {
+  test("budget habis tapi ada langkah selesai → jatah ditambah & goal sampai beres", async () => {
+    const h = new Harness(wsCfg(), { providers: { mock: new GoalMock() } });
+    cleanup.push(() => { h.stop(); h.db.close(); });
+    const g = h.goals.create({ title: "Buat A", budget_tokens: 1000 });
+    const b = h.beads.create({ title: "Tulis A", parent: g.epic_id });
+    h.beads.close(b.id, "a.txt dibuat");
+    h.db.query("UPDATE goals SET used_tokens=1500 WHERE id=?").run(g.id);
+    const ext: any[] = [];
+    h.bus.on((e) => { if (e.type === "goal.budget_extended") ext.push(e.data); });
+    await h.goals.start(g.id);
+    const cur = h.goals.get(g.id)!;
+    expect(cur.status).toBe("done");
+    expect(cur.budget_tokens).toBe(1500 + h.cfg.goal.defaultBudgetTokens);
+    expect(ext[0]).toMatchObject({ from: 1000, closed: 1, reason: "masih ada kemajuan" });
+  });
+
+  test("tidak ada kemajuan → berhenti dengan petunjuk; lanjutkan = satu jatah lagi lalu beres", async () => {
+    const h = new Harness(wsCfg(), { providers: { mock: new GoalMock() } });
+    cleanup.push(() => { h.stop(); h.db.close(); });
+    const g = h.goals.create({ title: "Buat A", budget_tokens: 10 });
+    h.db.query("UPDATE goals SET used_tokens=10 WHERE id=?").run(g.id);
+    await h.goals.start(g.id);
+    let cur = h.goals.get(g.id)!;
+    expect(cur.status).toBe("budget_exhausted");
+    expect(cur.last_error).toContain("klik lanjutkan");
+    await h.goals.resume(g.id);
+    cur = h.goals.get(g.id)!;
+    expect(cur.status).toBe("done");
+    // batas USD tetap keras
+    const u = h.goals.create({ title: "Mahal" });
+    h.db.query("UPDATE goals SET status='budget_exhausted', budget_usd=1, used_cost_usd=2 WHERE id=?").run(u.id);
+    expect(() => h.goals.resume(u.id)).toThrow("batas biaya");
   });
 });

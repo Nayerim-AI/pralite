@@ -56,6 +56,12 @@ body {
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
+/* baris grid eksplisit: saat Pixel Office tersembunyi (display:none) isi halaman tetap di baris 1fr —
+   tanpa ini app-body naik ke baris "auto" dan status bar melar mengisi sisa layar (ruang kosong di bawah) */
+body > header.top { grid-row: 1; }
+body > .office-stage { grid-row: 2; }
+body > .app-body { grid-row: 3; }
+body > footer.status { grid-row: 4; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button {
   background: var(--s1);
@@ -389,9 +395,14 @@ dialog::backdrop { background: var(--backdrop-dim); }
 #pinBtn.on { color: var(--green); border-color: #24493a; }
 .newform { padding: 18px; display: flex; flex-direction: column; gap: 12px; }
 .newform h2 { margin: 0; font-size: 15px; font-family: var(--ui-font); }
-.newform label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; flex: 1; }
-.newform input, .newform textarea, .newform select { color: var(--text); }
+/* min-width:0 + width:100%: opsi select yang panjang (deskripsi profile) tidak lagi mendorong dialog melebar & memunculkan scroll samping */
+.newform label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; flex: 1 1 0; min-width: 0; }
+.newform input, .newform textarea, .newform select { color: var(--text); width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.newform select { text-overflow: ellipsis; }
 .newform .row { flex-wrap: nowrap; align-items: stretch; }
+.newform .hint { font-size: 11px; color: var(--muted); margin-top: -4px; }
+#newDlg { overflow-x: hidden; }
+@media (max-width: 520px) { .newform .row:not(.end) { flex-wrap: wrap; } .newform .row:not(.end) > label { flex-basis: 100%; } }
 .newform .end { justify-content: flex-end; }
 button.icon { min-width: 32px; padding: 4px 8px; color: var(--muted); }
 button.icon.bad { color: var(--amber); border-color: var(--amber-line); }
@@ -1113,3 +1124,10 @@ html[data-page="chat"]:not([data-inspector="hidden"]):not([data-inspector="botto
 .news-body { max-height: min(70vh, 720px); overflow: auto; }
 .news-body .news + .news { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
 .news-body .news h2 { font-size: 15px; margin: 4px 0 6px; }
+
+/* kartu konfirmasi delegasi di chat */
+.dlg-card { border: 1px solid var(--line-2); display: grid; gap: 6px; }
+.dlg-card .lbl { font-size: 11px; letter-spacing: .06em; color: var(--muted); }
+.dlg-card .dlg-crit { font-size: 13px; }
+.dlg-card .dlg-act { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dlg-done { font-size: 13px; }

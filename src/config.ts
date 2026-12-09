@@ -104,6 +104,12 @@ export interface Config {
     maxStepsPerRun: number;
     maxEvaluations: number;
     defaultBudgetTokens: number;
+    /**
+     * Budget token habis tapi goal masih maju (ada langkah selesai sejak jatah terakhir) → tambah satu jatah lagi
+     * (defaultBudgetTokens) dan lanjut, supaya goal sampai beres. Goal yang tidak maju tetap berhenti. Default true.
+     * Batas USD (budget_usd) tetap batas keras.
+     */
+    autoExtendBudget: boolean;
     /** profile default goal baru */
     defaultProfile: string;
     /** profile untuk run evaluasi (coder → reviewer); null = pakai profile goal */
@@ -159,7 +165,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   },
   watcher: { heartbeatMs: 5_000, stallMs: 180_000, llmStallMs: 900_000, tickMs: 5_000, leaseMs: 30_000, maxRetriesPerBead: 3 },
   heartbeat: { everyMin: 0 },
-  goal: { maxStepsPerRun: 40, maxEvaluations: 3, defaultBudgetTokens: 2_000_000, defaultProfile: "coder", reviewProfile: "reviewer" },
+  goal: { maxStepsPerRun: 40, maxEvaluations: 3, defaultBudgetTokens: 2_000_000, autoExtendBudget: true, defaultProfile: "coder", reviewProfile: "reviewer" },
   tools: { shell: true, shellTimeoutMs: 120_000, sandbox: "none", sandboxImage: "oven/bun:1", sandboxNetwork: true },
   beadsPrefix: "hx",
 };

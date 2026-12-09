@@ -42,6 +42,8 @@ export interface Goal {
   profile: string | null;
   /** asal goal: null (user) | "assistant" (delegasi) */
   origin: string | null;
+  /** jumlah langkah selesai saat budget terakhir ditambah (lihat extendBudget) */
+  budget_mark?: number;
   used_cost_usd: number;
   budget_usd: number | null;
   /** goal waiting yang dibangunkan otomatis pada waktu ini (mis. setelah provider kena limit) */
@@ -138,7 +140,11 @@ export class Goals {
 
   resume(id: string) {
     const g = this.mustOpen(id);
-    if (g.status === "budget_exhausted") throw new Error("budget habis — naikkan budget dulu (pralite goal budget <id> <token>)");
+    if (g.status === "budget_exhausted") {
+      // user minta lanjut = setuju satu jatah lagi; batas USD tetap harus dinaikkan manual
+      if (g.budget_usd != null && g.used_cost_usd >= g.budget_usd) throw new Error(`batas biaya $${g.budget_usd} tercapai — naikkan dulu (pralite goal budget <id> <token> --usd <x>)`);
+      this.addBudget(g, "dilanjutkan user");
+    }
     this.h.db.query("UPDATE goals SET evaluations=0 WHERE id=? AND status IN ('needs_review','failed')").run(id);
     this.setStatus(id, "active");
     return this.start(id);
@@ -164,7 +170,9 @@ export class Goals {
     }
     const b = this.h.beads.create({ title: `Instruksi: ${text.slice(0, 80)}`, description: text, parent: g.epic_id, priority: 0, labels: ["instruksi"] });
     this.h.bus.emit("goal.instruct", { goal_id: id, bead_id: b.id }, { text, mode: "bead" });
-    if (["waiting", "needs_review", "done", "failed"].includes(g.status)) {
+    const usdCapped = g.budget_usd != null && g.used_cost_usd >= g.budget_usd;
+    if (g.status === "budget_exhausted" && !usdCapped) this.addBudget(g, "instruksi user");
+    if (["waiting", "needs_review", "done", "failed"].includes(g.status) || (g.status === "budget_exhausted" && !usdCapped)) {
       this.h.db.query("UPDATE goals SET evaluations=0 WHERE id=?").run(id);
       this.setStatus(id, "active");
     }
@@ -184,6 +192,27 @@ export class Goals {
         }
     if (g.status === "waiting" || g.status === "done") { this.setStatus(id, "active"); void this.start(id); }
     return b;
+  }
+
+  /** tambah satu jatah budget token (defaultBudgetTokens) di atas pemakaian sekarang */
+  private addBudget(g: Goal, reason: string) {
+    const closed = this.h.beads.progress(g.epic_id).closed;
+    const to = Math.max(g.budget_tokens, g.used_tokens) + this.h.cfg.goal.defaultBudgetTokens;
+    this.h.db.query("UPDATE goals SET budget_tokens=?, budget_mark=?, updated_at=? WHERE id=?").run(to, closed, now(), g.id);
+    this.h.bus.emit("goal.budget_extended", { goal_id: g.id }, { from: g.budget_tokens, to, used: g.used_tokens, closed, reason });
+  }
+
+  /**
+   * Budget token habis: kalau goal masih maju (ada langkah selesai sejak jatah terakhir), tambah satu jatah dan lanjut.
+   * Goal yang berputar di tempat tetap berhenti — budget berfungsi sebagai rem untuk goal macet, bukan pemotong goal sehat.
+   */
+  private extendBudget(g: Goal): boolean {
+    if (!this.h.cfg.goal.autoExtendBudget) return false;
+    if (g.used_tokens < g.budget_tokens) return false;
+    if (g.budget_usd != null && g.used_cost_usd >= g.budget_usd) return false;
+    if (this.h.beads.progress(g.epic_id).closed <= (g.budget_mark ?? 0)) return false;
+    this.addBudget(g, "masih ada kemajuan");
+    return true;
   }
 
   setBudget(id: string, tokens: number, usd?: number | null) {
@@ -244,7 +273,10 @@ export class Goals {
       const g = this.get(id);
       if (!g || g.status !== "active") return;
       const over = this.overBudget(g);
-      if (over) return this.setStatus(id, "budget_exhausted", { last_error: over });
+      if (over && !this.extendBudget(g))
+        return this.setStatus(id, "budget_exhausted", {
+          last_error: `${over}${this.h.cfg.goal.autoExtendBudget && g.used_tokens >= g.budget_tokens ? " — tidak ada langkah yang selesai sejak jatah terakhir; klik lanjutkan untuk memberi satu jatah lagi" : ""}`,
+        });
       h.beads.reloadIfChanged();
       const kids = h.beads.children(g.epic_id);
 
@@ -480,6 +512,7 @@ export class Goals {
       "- Kalau harus menunggu (build, deploy, balasan orang), gunakan followup_schedule, jangan menunggu aktif.",
       "- Output tool lama bisa dipangkas jadi stub; ambil lagi dengan recall(\"#m<id>\") kalau perlu.",
       askBackRule(profile.askBack),
+      "- Workspace dipakai bersama banyak goal. Proyek/aplikasi/game BARU dibuat di foldernya sendiri di dalam workspace (nama pendek huruf kecil, mis. `peluang-kerja/`, `tetris/`) — jangan menaruh file proyek di root workspace, karena bisa menimpa hasil goal lain (index.html, app.js, …). Kalau goal melanjutkan/mengubah proyek yang sudah ada, cari dulu foldernya dan kerjakan di sana. Catatan/laporan lepas taruh di folder `hasil/`. Pengecualian: kriteria/instruksi menyebut lokasi tertentu.",
       "- Kriteria goal ditulis manusia/asisten dan bisa salah menyebut lokasi (mis. menyebut folder workspace sebagai repo kode). Kalau maksudnya jelas dari fakta SISTEM PRALITE di bawah, ikuti maksudnya dan catat koreksinya — jangan diblok hanya karena path di teks kriteria berbeda.",
       "- Jawab dan tulis catatan dalam bahasa Indonesia.",
       "",

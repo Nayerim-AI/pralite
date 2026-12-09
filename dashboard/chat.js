@@ -75,7 +75,8 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     C.sessions = r.sessions ?? [];
     C.found = r.found;
     if (follow && C.follow === follow) {
-      const s = C.sessions.find((x) => x.chat_id === follow.chat && x.last_at >= follow.since - 5000);
+      // chat baru: tunggu sesi yang benar-benar baru dibuka, jangan ikut sesi lama yang baru saja ditutup
+      const s = C.sessions.find((x) => x.chat_id === follow.chat && (follow.fresh ? x.started_at >= follow.since - 2000 : x.last_at >= follow.since - 5000));
       if (s && s.id !== C.cur) {
         C.cur = s.id;
         C.t = null;
@@ -210,6 +211,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
       return `<div class="bub-row bot${cls}" data-at="${it.at}"><div class="bub asst">${tools}${it.text.trim() ? `<div class="bub-t">${md(it.text)}</div>` : ""}<div class="bub-m">${it.compacted ? "diringkas · " : ""}${time}</div></div></div>`;
     }
     if (it.kind === "summary") return `<div class="sum-card${cls}" data-at="${it.at}"><div class="lbl">RINGKASAN OTOMATIS · pesan #${esc(it.range ?? "")}</div>${md(it.text)}</div>`;
+    if (it.kind === "action") return `<div class="bub-row bot" data-at="${it.at}"><div class="bub asst dlg-done"><div class="bub-t">${esc(it.text)}</div><div class="bub-m">tombol konfirmasi · ${time}</div></div></div>`;
     if (it.kind === "outbox") {
       const st = it.status === "failed" ? `<span class="err-t">gagal: ${esc(it.error ?? "")}</span>` : it.status === "done" ? "terkirim ✓" : it.status === "processing" ? "diproses asisten…" : "menunggu proses asisten…";
       return `<div class="bub-row me" data-at="${it.at}"><div class="bub user ob ${it.mode}"><div class="bub-tag">${it.mode === "send" ? "dikirim sebagai bot dari dashboard" : esc(VIA[it.via ?? "dashboard"] ?? "dari dashboard")}</div><div class="bub-t">${esc(it.text).replace(/\n/g, "<br>")}</div><div class="bub-m">${st} · ${time}</div></div></div>`;
@@ -252,6 +254,18 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     return html;
   }
 
+  /** delegasi yang menunggu tombol konfirmasi (worker dengan akses shell) — tombolnya langsung di chat ini */
+  function confirmCard(d) {
+    const busy = C.dlgBusy?.has(d.id);
+    return `<div class="bub-row bot"><div class="bub asst dlg-card">
+      <div class="lbl">🔐 KONFIRMASI DELEGASI</div>
+      <strong>${esc(d.title)}</strong>
+      <div class="muted small">workspace ${esc(d.workspace)} · worker ${esc(d.profile)} · bisa menjalankan perintah shell</div>
+      ${d.criteria ? `<div class="dlg-crit">${md(d.criteria)}</div>` : ""}
+      <div class="dlg-act"><button class="primary" data-dlg="ok:${esc(d.id)}" ${busy ? "disabled" : ""}>✅ Jalankan</button><button data-dlg="no:${esc(d.id)}" ${busy ? "disabled" : ""}>❌ Batal</button>${busy ? `<span class="muted small">diproses…</span>` : ""}</div>
+    </div></div>`;
+  }
+
   function renderMain() {
     const el = $("#chatMain", root);
     if (!el) return;
@@ -284,6 +298,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     if (!items.length) body += `<div class="chat-empty muted">Sesi ini belum punya pesan.</div>`;
     if (!s.open) body += `<div class="day-sep end"><span>sesi ditutup ${esc(stamp(s.closed_at))} · ${esc(s.close_reason ?? "")}</span></div>`;
     body += liveTail(s.chat_id, items, s.busy);
+    body += (C.t.confirm ?? []).map(confirmCard).join("");
 
     el.dataset.ses = s.id;
     const draft = $("#compText", el);
@@ -330,6 +345,21 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
       }
       if (d.ch !== undefined) { C.channel = d.ch; localStorage.setItem("pralite.chat.channel", d.ch); return loadList(); }
       if (t.hasAttribute("data-new-web")) { location.hash = "#/chat/web:new"; return; }
+      if (d.dlg && C.t?.session) {
+        const id = d.dlg.slice(3);
+        (C.dlgBusy ??= new Set()).add(id);
+        renderMain();
+        try {
+          await api("/api/chat/send", { chat_id: C.t.session.chat_id, mode: "action", text: `dlg:${d.dlg}` });
+        } catch (e) {
+          toast(e);
+        } finally {
+          setTimeout(() => { C.dlgBusy.delete(id); renderMain(); }, 4000);
+          await tick(true);
+          schedule();
+        }
+        return;
+      }
       if (t.hasAttribute("data-back")) { location.hash = "#/chat"; return; }
       if (d.nav) { location.hash = `#/chat/${encodeURIComponent(d.nav)}`; return; }
       if (t.hasAttribute("data-tools")) { C.showTools = !C.showTools; localStorage.setItem("pralite.chat.tools", C.showTools ? "1" : "0"); return renderMain(); }
@@ -354,14 +384,17 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     C.err = null;
     const chat = f.dataset.chat;
     const mode = $("#compMode", f)?.value ?? "ask";
+    // tombol "chat baru" → sesi baru sungguhan (sesi dashboard lama ditutup dulu), bukan menyambung yang lama
+    const fresh = C.cur === "web:new" && mode === "ask";
     const local = { chat, text: txt, at: Date.now() };
     if (mode === "ask") C.pendingLocal.push(local);
     ta.value = "";
     ta.style.height = "auto";
     renderMain();
     try {
-      await api("/api/chat/send", { chat_id: chat, mode, text: txt });
-      C.follow = mode === "ask" ? { chat, since: local.at } : null;
+      const row = await api("/api/chat/send", { chat_id: chat, mode, text: txt, fresh });
+      // jam server (bukan jam browser): sesi baru dimulai setelah baris outbox ini dibuat
+      C.follow = mode === "ask" ? { chat, since: fresh && row?.created_at ? row.created_at : local.at, fresh } : null;
       await tick(true);
     } catch (e) {
       C.pendingLocal = C.pendingLocal.filter((p) => p !== local);
