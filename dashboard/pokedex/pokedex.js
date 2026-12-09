@@ -354,13 +354,14 @@ function spriteSvg(id, size = 32, { shiny = false, cls = "" } = {}) {
   return `<svg class="pdx-sprite ${cls}" width="${size}" height="${size}" viewBox="0 0 12 12" shape-rendering="crispEdges">${rects}</svg>`;
 }
 
-function pokeballSvg(kind = "poke", size = 16) {
+function pokeballSvg(kind = "poke", size = 16, cls = "") {
   const top = kind === "ultra" ? "#252a30" : kind === "great" ? "#2cc8ff" : "#e02944";
   const stripe = kind === "ultra" ? `<rect x="7" y="2" width="10" height="4" fill="#ffc845"/>` : "";
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" style="display:block;flex:none;">
+  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" style="display:block;flex:none;">
     <circle cx="12" cy="12" r="10.5" fill="#17251f"/>
     <path d="M2.5 11.2a9.5 9.5 0 0 1 19 0z" fill="${top}"/>
     ${stripe}
+    <path d="M5.5 7.2a4.5 2.4 0 0 1 6-2" stroke="#f8f2e4" stroke-width="1.3" stroke-linecap="round" fill="none" opacity="0.65"/>
     <path d="M2.5 12.8a9.5 9.5 0 0 0 19 0z" fill="#f8f2e4"/>
     <rect x="2" y="10.8" width="20" height="2.4" fill="#17251f"/>
     <circle cx="12" cy="12" r="4" fill="#17251f"/>
@@ -828,7 +829,7 @@ export function createPokedexController({
 
     const stageEl = getStageContainer();
     const savedH = Number(localStorage.getItem("pralite.pokedex.height"));
-    if (savedH >= 128 && savedH <= 360) stageEl.style.setProperty("--pdx-h", `${savedH}px`);
+    if (savedH >= 112 && savedH <= 320) stageEl.style.setProperty("--pdx-h", `${savedH}px`);
 
     resizerEl.addEventListener("pointerdown", (ev) => {
       ev.preventDefault();
@@ -836,7 +837,7 @@ export function createPokedexController({
       const startY = ev.clientY;
       const startH = stageEl.getBoundingClientRect().height;
       const onMove = (me) => {
-        const nextH = Math.round(Math.max(128, Math.min(360, startH + (me.clientY - startY))));
+        const nextH = Math.round(Math.max(112, Math.min(320, startH + (me.clientY - startY))));
         stageEl.style.setProperty("--pdx-h", `${nextH}px`);
         localStorage.setItem("pralite.pokedex.height", String(nextH));
         onHeightChange?.(nextH);
@@ -880,6 +881,8 @@ export function createPokedexController({
     const hasDone = partners.some((p) => p.status === "done");
 
     const sensorEl = deckEl.querySelector(".pdx-sensor");
+    const statusText = hasBlocked ? "ALERT" : hasWorking ? "ACTIVE" : "READY";
+    const statusCls = hasBlocked ? "alert" : hasWorking ? "busy" : "";
     sensorEl.innerHTML = `
       <div class="pdx-lens-row">
         <div class="pdx-lens${hasWorking ? " is-busy" : ""}" title="Kanto MK-I Scanner Lens"></div>
@@ -888,9 +891,11 @@ export function createPokedexController({
             <span class="pdx-led r${hasBlocked ? " on" : ""}" title="Needs You"></span>
             <span class="pdx-led y${hasWorking ? " on" : ""}" title="Working"></span>
             <span class="pdx-led g${hasDone || !hasBlocked ? " on" : ""}" title="Online"></span>
+            <span class="pdx-mki-pill">MK-I</span>
+            <span class="pdx-state-pill ${statusCls}">${statusText}</span>
           </div>
           <div class="pdx-brand-title">POKÉDEX</div>
-          <div class="pdx-brand-sub">MK-I AGENT CONTROL</div>
+          <div class="pdx-brand-sub">KANTO AGENT CONTROL</div>
         </div>
       </div>
       <div class="pdx-trainer-bar">
@@ -899,25 +904,29 @@ export function createPokedexController({
         <button type="button" class="pdx-key-btn" data-pdx-act="hide" title="Sembunyikan Pokédex (Ctrl+Shift+I)">HIDE</button>
       </div>`;
 
+    const dexPct = Math.round((save.caught.length / DEX.length) * 100);
+    const leadSp = BY_ID.get(save.leadId) ?? DEX[0];
     const screenEl = deckEl.querySelector(".pdx-screen");
     screenEl.innerHTML = `
       <div class="pdx-screen-hdr">
-        <span><b>KANTO AGENTS</b> · ${partners.length} PARTNER</span>
-        ${hardMode && hasBlocked ? `<span style="color:#e02944;font-weight:700;">● HARD MODE ALERT</span>` : ""}
-        <button type="button" class="pdx-dex-pill" data-pdx-act="dex">Caught ${save.caught.length} / ${DEX.length} ›</button>
+        <span><b>KANTO AGENTS</b> · ${partners.length}</span>
+        <span class="pdx-dex-meter" title="Kanto Dex Progress ${dexPct}%"><i style="width:${dexPct}%"></i></span>
+        ${hardMode && hasBlocked ? `<span style="color:#ff4757;font-weight:700;">● HARD MODE</span>` : ""}
+        <button type="button" class="pdx-dex-pill" data-pdx-act="dex">Caught ${save.caught.length}/${DEX.length} ›</button>
       </div>
       <div class="pdx-cards">
         ${partners.map((p) => {
           const stLabel = p.status === "working" ? "BUSY" : p.status === "blocked" ? "NEEDS YOU" : p.status === "done" ? "✦ DONE" : "IDLE";
           const spriteCls = p.status === "working" ? "is-working" : p.status === "blocked" ? "is-blocked" : "";
-          const cardCls = `${p.focused ? "is-focused" : ""} ${p.status === "blocked" ? "is-blocked" : p.status === "done" ? "is-done" : ""}`;
+          const cardCls = `${p.focused ? "is-focused" : ""} is-${p.status}`;
           return `<div class="pdx-lcd-card ${cardCls}" data-pdx-addr="${esc(p.addr)}" title="${esc(p.title)} · ${esc(p.species.name)} Lv${p.lv}">
+            ${pokeballSvg("poke", 36, "pdx-wm")}
             <div class="pdx-lcd-top">
               <span class="pdx-badge-status ${p.status}">${stLabel}</span>
               ${p.activeBalls > 0 ? `<span class="pdx-subballs">${Array.from({ length: p.activeBalls }, () => '<i class="pdx-ball-dot"></i>').join("")}</span>` : `<span style="font-size:9px;font-weight:700;">Lv${p.lv}</span>`}
             </div>
             <div class="pdx-lcd-main">
-              ${spriteSvg(p.species.id, 34, { shiny: p.shiny, cls: spriteCls })}
+              ${spriteSvg(p.species.id, 30, { shiny: p.shiny, cls: spriteCls })}
               <div class="pdx-lcd-info">
                 <div class="pdx-lcd-name">${esc(p.title)}</div>
                 <div class="pdx-lcd-species">${esc(p.species.name)}${p.shiny ? " ✦" : ""}</div>
@@ -929,6 +938,14 @@ export function createPokedexController({
             </div>
           </div>`;
         }).join("")}
+        ${partners.length <= 3 ? `<div class="pdx-lead-pill" data-pdx-act="trainer" title="Buka Trainer Card, Bag & Pilih Lead">
+          ${spriteSvg(leadSp.id, 32, { shiny: save.shiny.includes(leadSp.id) })}
+          <div class="pdx-lead-meta">
+            <b>★ LEAD · ${esc(leadSp.name)}</b>
+            <span>TR ${stats.trainerLv} · ${stats.closedBeads} tasks</span>
+            <span>Bag: ${save.bag.poke}P · ${save.bag.great}G · ${save.bag.ultra}U</span>
+          </div>
+        </div>` : ""}
       </div>`;
 
     const grassEl = deckEl.querySelector(".pdx-grass-bay");
@@ -945,7 +962,7 @@ export function createPokedexController({
           : `<div class="pdx-grass-meta" style="text-align:center;">Rumput kosong · Scan untuk mencari</div>`}
       </div>
       <div class="pdx-grass-actions">
-        <button type="button" class="pdx-key-btn accent" data-pdx-act="catch">${wildSp ? "CATCH!" : "ARENA"}</button>
+        <button type="button" class="pdx-soft-cta" data-pdx-act="catch">${wildSp ? "CATCH!" : "ARENA"}</button>
         <button type="button" class="pdx-key-btn" data-pdx-act="scan" ${save.grass.length >= 5 ? "disabled" : ""}>SCAN</button>
       </div>`;
   }

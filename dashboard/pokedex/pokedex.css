@@ -30,11 +30,14 @@
 }
 
 .office-stage[data-stage="pokedex"] {
-  height: var(--pdx-h, 158px);
-  min-height: 128px;
-  max-height: 360px;
-  background: #9c142b;
-  border-bottom: 3px solid #4d0815;
+  height: var(--pdx-h, 154px);
+  min-height: 136px;
+  max-height: 320px;
+  background: linear-gradient(180deg, #c41e3a 0%, #9c142b 100%);
+  border: 2px solid #4d0815;
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 rgba(232, 71, 95, 0.65);
+  overflow: hidden;
 }
 
 .pdx-deck {
@@ -50,12 +53,27 @@
 
 /* Left Sensor Cluster */
 .pdx-sensor {
-  flex: 0 0 226px;
-  padding: 10px 12px;
+  flex: 0 0 228px;
+  padding: 8px 11px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   background: linear-gradient(180deg, #c41e3a 0%, #9c142b 100%);
+  position: relative;
+}
+
+.pdx-sensor::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 24px;
+  height: 16px;
+  border-bottom: 2px solid #4d0815;
+  border-left: 2px solid #4d0815;
+  border-bottom-left-radius: 6px;
+  background: rgba(122, 14, 34, 0.35);
+  pointer-events: none;
 }
 
 .pdx-lens-row {
@@ -66,24 +84,25 @@
 
 .pdx-lens {
   position: relative;
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 32%, #9ee8ff 0%, #2cc8ff 42%, #0e6f9e 100%);
-  border: 3px solid #f8f2e4;
-  box-shadow: 0 0 0 2px #4d0815, 0 0 12px rgba(44, 200, 255, 0.55);
+  background: radial-gradient(circle at 35% 32%, #e8fbff 0%, #2cc8ff 38%, #0c6ba3 78%, #083d63 100%);
+  border: 3px solid #f6f2e7;
+  box-shadow: 0 0 0 2px #4d0815, inset 0 0 0 2px rgba(12, 107, 163, 0.55), 0 0 12px rgba(44, 200, 255, 0.55);
   flex: none;
 }
 
 .pdx-lens::after {
   content: "";
   position: absolute;
-  top: 6px;
-  left: 7px;
-  width: 9px;
-  height: 9px;
+  top: 5px;
+  left: 6px;
+  width: 10px;
+  height: 7px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.85);
+  transform: rotate(-28deg);
+  background: rgba(232, 251, 255, 0.92);
 }
 
 .pdx-lens.is-busy {
@@ -93,14 +112,44 @@
 .pdx-leds {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
+  min-width: 0;
 }
 
 .pdx-led-dots {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
+
+.pdx-mki-pill {
+  margin-left: 3px;
+  padding: 0 4px;
+  height: 14px;
+  line-height: 14px;
+  border-radius: 3px;
+  background: #4d0815;
+  border: 1px solid #e8475f;
+  color: #f8f2e4;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.pdx-state-pill {
+  padding: 0 4px;
+  height: 14px;
+  line-height: 14px;
+  border-radius: 3px;
+  background: #173026;
+  color: #4ce68a;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.pdx-state-pill.busy { color: #2cc8ff; }
+.pdx-state-pill.alert { background: #252a30; color: #ff4757; }
 
 .pdx-led {
   width: 9px;
@@ -184,22 +233,24 @@
 .pdx-screen-wrap {
   flex: 1 1 auto;
   min-width: 0;
-  margin: 8px 10px;
-  padding: 4px;
-  background: #13221b;
+  margin: 7px 10px;
+  padding: 3px;
+  background: linear-gradient(180deg, #f6f2e7 0%, #e6e0d0 55%, #ada694 100%);
   border: 2px solid #4d0815;
   border-radius: 10px;
   display: flex;
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
 }
 
 .pdx-screen {
   flex: 1 1 auto;
   min-width: 0;
-  background: #0c1713;
-  border: 1px solid #2b4d3e;
+  background:
+    repeating-linear-gradient(0deg, rgba(44, 200, 255, 0.025) 0 1px, transparent 1px 3px),
+    #0c1713;
+  border: 1.5px solid #2b4d3e;
   border-radius: 6px;
-  padding: 6px 8px;
+  padding: 5px 8px;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -209,20 +260,41 @@
 .pdx-screen-hdr {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-size: 10px;
   color: #9bb5a5;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   flex: none;
+  white-space: nowrap;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .pdx-screen-hdr b {
   color: #f8f2e4;
 }
 
+.pdx-dex-meter {
+  flex: 0 1 72px;
+  min-width: 24px;
+  height: 5px;
+  background: #182c24;
+  border: 1px solid #2b4d3e;
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.pdx-dex-meter > i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #2cc8ff 0%, #4ce68a 100%);
+}
+
 .pdx-dex-pill {
   margin-left: auto;
-  background: #172b22;
+  flex: none;
+  white-space: nowrap;
+  background: #182c24;
   border: 1px solid #2b4d3e;
   color: #d6ecb6;
   border-radius: 4px;
@@ -241,44 +313,62 @@
   min-height: 0;
   display: flex;
   align-items: stretch;
-  gap: 8px;
+  gap: 7px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
-  padding-bottom: 2px;
+  padding-bottom: 1px;
 }
 
 .pdx-lcd-card {
-  flex: 0 0 144px;
-  background: #d6ecb6;
+  flex: 0 0 166px;
+  width: 166px;
+  min-width: 166px;
+  max-width: 166px;
+  background: linear-gradient(180deg, #e5f5cb 0%, #d6ecb6 100%);
   color: #173026;
-  border: 2px solid #2b4d3e;
+  border: 1.5px solid #2b4d3e;
+  border-top: 3px solid #8aa876;
   border-radius: 6px;
-  padding: 5px 7px;
+  padding: 4px 6px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   cursor: pointer;
   position: relative;
-  box-shadow: inset 0 1px 0 #e9f7d4;
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 #f4fbe8;
 }
 
 .pdx-lcd-card:hover {
-  background: #e9f7d4;
+  background: linear-gradient(180deg, #edf9d8 0%, #e0f3c3 100%);
 }
 
+.pdx-lcd-card.is-working { border-top-color: #2cc8ff; }
 .pdx-lcd-card.is-focused {
   border-color: #2cc8ff;
+  border-top-color: #2cc8ff;
   box-shadow: 0 0 0 1px #2cc8ff, inset 0 1px 0 #ffffff;
 }
 
 .pdx-lcd-card.is-blocked {
   border-color: #e02944;
-  background: #ffe9c2;
+  border-top-color: #ff4757;
+  background: linear-gradient(180deg, #fff1d6 0%, #ffe4b5 100%);
 }
 
 .pdx-lcd-card.is-done {
-  border-color: #4ce68a;
+  border-top-color: #4ce68a;
+}
+
+.pdx-wm {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 36px;
+  height: 36px;
+  opacity: 0.12;
+  pointer-events: none;
 }
 
 .pdx-lcd-top {
@@ -286,12 +376,17 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px;
+  position: relative;
+  z-index: 1;
 }
 
 .pdx-lcd-main {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  position: relative;
+  z-index: 1;
 }
 
 .pdx-sprite {
@@ -309,11 +404,18 @@
 
 .pdx-lcd-info {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .pdx-lcd-name {
-  font-size: 11px;
+  display: block;
+  max-width: 100%;
+  background: #173026;
+  color: #f8f2e4;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 10px;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
@@ -322,7 +424,50 @@
 
 .pdx-lcd-species {
   font-size: 9.5px;
+  font-weight: 700;
   color: #29483b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.pdx-lead-pill {
+  flex: 0 0 156px;
+  width: 156px;
+  background: #13221c;
+  border: 1px solid #2b4d3e;
+  border-radius: 6px;
+  padding: 5px 7px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  color: #f8f2e4;
+}
+
+.pdx-lead-pill:hover {
+  border-color: #2cc8ff;
+}
+
+.pdx-lead-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.pdx-lead-meta b {
+  display: block;
+  font-size: 9.5px;
+  color: #d6ecb6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pdx-lead-meta span {
+  display: block;
+  font-size: 8.5px;
+  color: #9bb5a5;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -384,9 +529,9 @@
 
 /* Right Tall Grass Wild Radar Bay */
 .pdx-grass-bay {
-  flex: 0 0 182px;
-  margin: 8px 10px 8px 0;
-  padding: 6px 8px;
+  flex: 0 0 186px;
+  margin: 7px 10px 7px 0;
+  padding: 5px 7px;
   background: #13221b;
   border: 2px solid #4d0815;
   border-radius: 10px;
@@ -406,10 +551,12 @@
 
 .pdx-grass-stage {
   flex: 1 1 auto;
-  margin: 4px 0;
+  margin: 3px 0;
   border: 1px solid #2b4d3e;
   border-radius: 5px;
-  background: linear-gradient(180deg, #1a3326 0%, #244a34 65%, #173026 100%);
+  background:
+    repeating-linear-gradient(90deg, rgba(76, 230, 138, 0.14) 0 3px, transparent 3px 7px) bottom / 100% 7px no-repeat,
+    linear-gradient(180deg, #1a3326 0%, #244a34 65%, #173026 100%);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -423,6 +570,13 @@
   color: #d6ecb6;
 }
 
+.pdx-grass-meta b {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pdx-grass-actions {
   display: flex;
   gap: 4px;
@@ -433,6 +587,21 @@
   min-height: 20px;
   padding: 2px 5px;
   font-size: 9.5px;
+}
+
+.pdx-soft-cta {
+  background: #d6ecb6 !important;
+  color: #173026 !important;
+  border: 1px solid #9eb87e !important;
+  border-bottom: 2px solid #6f8f4f !important;
+  border-radius: 4px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pdx-soft-cta:hover {
+  background: #eaf7d5 !important;
+  border-color: #2cc8ff !important;
 }
 
 /* Modals (Trainer Card, Kanto Dex, Wild Encounter) */
@@ -661,9 +830,13 @@ html[data-pokedexhud="1"] .top {
 }
 
 html[data-pokedexhud="1"] .top .brand {
-  font-family: "Pixelated MS Sans Serif", monospace;
+  font-family: "Pixelated MS Sans Serif", "PxPlus IBM VGA 8x16", monospace;
   color: #f8f2e4;
   text-shadow: 1px 1px 0 #4d0815;
+}
+
+html[data-pokedexhud="1"] .top #ws {
+  color: #ffe3e7;
 }
 
 html[data-pokedexhud="1"] .top .pages a {
@@ -707,14 +880,20 @@ html[data-pokedexhud="1"] .top #galleryBtn.active {
   color: #2cc8ff;
 }
 
-html[data-pokedexhud="1"] .side {
-  background: linear-gradient(180deg, #b81933 0%, #8f1126 100%);
+html[data-pokedexhud="1"] .side,
+html[data-pokedexhud="1"] .chat-side {
+  background: linear-gradient(180deg, #c41e3a 0%, #8f1126 100%);
   border: 2px solid #4d0815;
+  border-right: 7px solid #7a0e22;
+  box-shadow: inset -2px 0 0 #4d0815, inset -4px 0 0 rgba(232, 71, 95, 0.55), 2px 0 0 #4d0815;
   border-radius: 10px;
   color: #f8f2e4;
 }
 
-html[data-pokedexhud="1"] .side .lbl {
+html[data-pokedexhud="1"] .side .lbl,
+html[data-pokedexhud="1"] .chat-side .lbl,
+html[data-pokedexhud="1"] .chat-side .ses-day {
+  font-family: "PxPlus IBM VGA 8x16", monospace;
   color: #ffe3e7;
   font-weight: 700;
 }
@@ -722,18 +901,52 @@ html[data-pokedexhud="1"] .side .lbl {
 html[data-pokedexhud="1"] .side .muted,
 html[data-pokedexhud="1"] .side .empty,
 html[data-pokedexhud="1"] .side .keys,
-html[data-pokedexhud="1"] .side .fus li {
+html[data-pokedexhud="1"] .side .fus li,
+html[data-pokedexhud="1"] .chat-side .muted {
   color: #f8d8de;
 }
 
-html[data-pokedexhud="1"] .side #sessionFilter {
+html[data-pokedexhud="1"] .side #sessionFilter,
+html[data-pokedexhud="1"] .chat-side .chat-tools input,
+html[data-pokedexhud="1"] .chat-side .chat-model select {
   background: #0c1713;
   color: #f8f2e4;
-  border-color: #4d0815;
+  border: 1px solid #4d0815;
+}
+
+html[data-pokedexhud="1"] .chat-side .chat-tools {
+  padding: 10px 8px 6px;
+}
+
+html[data-pokedexhud="1"] .chat-side .chat-ch button,
+html[data-pokedexhud="1"] .chat-side .chat-asst button,
+html[data-pokedexhud="1"] .chat-side .chat-model button {
+  background: #252a30;
+  color: #f8f2e4;
+  border-color: #14171b;
+  min-width: 0;
+  padding: 4px 5px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+html[data-pokedexhud="1"] .chat-side .chat-ch button {
+  flex: 1 1 auto;
+}
+
+html[data-pokedexhud="1"] .chat-side .chat-ch button[aria-pressed="true"] {
+  background: #173026;
+  color: #2cc8ff;
+  border-color: #2cc8ff;
+}
+
+html[data-pokedexhud="1"] .chat-side .chat-asst,
+html[data-pokedexhud="1"] .chat-side .chat-model {
+  border-bottom-color: rgba(77, 8, 21, 0.65);
 }
 
 html[data-pokedexhud="1"] .side #newSession {
-  background: rgba(12, 23, 19, 0.35);
+  background: rgba(12, 23, 19, 0.42);
   color: #f8f2e4;
   border-color: #f5c2ca;
 }
@@ -749,17 +962,35 @@ html[data-pokedexhud="1"] .side kbd {
   border-color: #14171b;
 }
 
-html[data-pokedexhud="1"] .sessions {
+/* Signature Titanium-Ivory Gen 1 Inner Screen Bezel framing session/chat lists */
+html[data-pokedexhud="1"] .sessions,
+html[data-pokedexhud="1"] .chat-side .ses-list {
   background: #0c1713;
-  border: 2px solid #4d0815;
-  border-radius: 8px;
+  border: 4px solid #e6e0d0;
+  border-top-color: #f6f2e7;
+  border-bottom-color: #ada694;
+  border-radius: 9px;
   padding: 6px;
+  margin-top: 2px;
+  box-shadow: 0 0 0 2px #4d0815, inset 0 2px 5px rgba(0, 0, 0, 0.65);
 }
 
-html[data-pokedexhud="1"] .sessions button[aria-current="true"] {
+html[data-pokedexhud="1"] .chat-side .ses-list {
+  margin: 6px 10px 10px;
+}
+
+html[data-pokedexhud="1"] .sessions button[aria-current="true"],
+html[data-pokedexhud="1"] .chat-side .ses[aria-current="true"] {
   background: #d6ecb6;
   color: #173026;
   font-weight: 700;
+  border-left: 3px solid #2cc8ff;
+}
+
+html[data-pokedexhud="1"] .chat-side .ses[aria-current="true"] .ses-prev,
+html[data-pokedexhud="1"] .chat-side .ses[aria-current="true"] .ses-t,
+html[data-pokedexhud="1"] .chat-side .ses[aria-current="true"] .ses-meta {
+  color: #29483b;
 }
 
 html[data-pokedexhud="1"] .nb,
