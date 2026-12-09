@@ -282,7 +282,7 @@ const delegateTools: Tool[] = [
       const r = ctx.assistant.goalInstruct(String(a.id), String(a.text));
       const note =
         r.status === "active" ? "arahan diteruskan; goal aktif lagi dan dilanjutkan oleh proses yang memegang workspace-nya"
-        : r.status === "budget_exhausted" ? "arahan dicatat, TAPI goal berhenti karena budget habis — sampaikan ke user bahwa budget perlu dinaikkan (dashboard/CLI) sebelum lanjut"
+        : r.status === "budget_exhausted" ? "arahan dicatat, TAPI goal berhenti karena batas biaya (USD) tercapai — sampaikan ke user bahwa batas biayanya perlu dinaikkan (dashboard/CLI) sebelum lanjut"
         : `arahan dicatat; goal berstatus ${r.status} sehingga belum otomatis jalan — sampaikan apa adanya`;
       return JSON.stringify({ ...r, note });
     },

@@ -389,9 +389,14 @@ dialog::backdrop { background: var(--backdrop-dim); }
 #pinBtn.on { color: var(--green); border-color: #24493a; }
 .newform { padding: 18px; display: flex; flex-direction: column; gap: 12px; }
 .newform h2 { margin: 0; font-size: 15px; font-family: var(--ui-font); }
-.newform label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; flex: 1; }
-.newform input, .newform textarea, .newform select { color: var(--text); }
+/* min-width:0 + width:100%: opsi select yang panjang (deskripsi profile) tidak lagi mendorong dialog melebar & memunculkan scroll samping */
+.newform label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; flex: 1 1 0; min-width: 0; }
+.newform input, .newform textarea, .newform select { color: var(--text); width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.newform select { text-overflow: ellipsis; }
 .newform .row { flex-wrap: nowrap; align-items: stretch; }
+.newform .hint { font-size: 11px; color: var(--muted); margin-top: -4px; }
+#newDlg { overflow-x: hidden; }
+@media (max-width: 520px) { .newform .row:not(.end) { flex-wrap: wrap; } .newform .row:not(.end) > label { flex-basis: 100%; } }
 .newform .end { justify-content: flex-end; }
 button.icon { min-width: 32px; padding: 4px 8px; color: var(--muted); }
 button.icon.bad { color: var(--amber); border-color: var(--amber-line); }

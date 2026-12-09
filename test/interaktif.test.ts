@@ -489,3 +489,39 @@ describe("id bead yang bisa dibaca", () => {
     expect(b.create({ title: "2026 rekap" }).id).toMatch(/^hx-/);
   });
 });
+
+describe("budget goal tidak memotong goal yang masih maju", () => {
+  test("budget habis tapi ada langkah selesai → jatah ditambah & goal sampai beres", async () => {
+    const h = new Harness(wsCfg(), { providers: { mock: new GoalMock() } });
+    cleanup.push(() => { h.stop(); h.db.close(); });
+    const g = h.goals.create({ title: "Buat A", budget_tokens: 1000 });
+    const b = h.beads.create({ title: "Tulis A", parent: g.epic_id });
+    h.beads.close(b.id, "a.txt dibuat");
+    h.db.query("UPDATE goals SET used_tokens=1500 WHERE id=?").run(g.id);
+    const ext: any[] = [];
+    h.bus.on((e) => { if (e.type === "goal.budget_extended") ext.push(e.data); });
+    await h.goals.start(g.id);
+    const cur = h.goals.get(g.id)!;
+    expect(cur.status).toBe("done");
+    expect(cur.budget_tokens).toBe(1500 + h.cfg.goal.defaultBudgetTokens);
+    expect(ext[0]).toMatchObject({ from: 1000, closed: 1, reason: "masih ada kemajuan" });
+  });
+
+  test("tidak ada kemajuan → berhenti dengan petunjuk; lanjutkan = satu jatah lagi lalu beres", async () => {
+    const h = new Harness(wsCfg(), { providers: { mock: new GoalMock() } });
+    cleanup.push(() => { h.stop(); h.db.close(); });
+    const g = h.goals.create({ title: "Buat A", budget_tokens: 10 });
+    h.db.query("UPDATE goals SET used_tokens=10 WHERE id=?").run(g.id);
+    await h.goals.start(g.id);
+    let cur = h.goals.get(g.id)!;
+    expect(cur.status).toBe("budget_exhausted");
+    expect(cur.last_error).toContain("klik lanjutkan");
+    await h.goals.resume(g.id);
+    cur = h.goals.get(g.id)!;
+    expect(cur.status).toBe("done");
+    // batas USD tetap keras
+    const u = h.goals.create({ title: "Mahal" });
+    h.db.query("UPDATE goals SET status='budget_exhausted', budget_usd=1, used_cost_usd=2 WHERE id=?").run(u.id);
+    expect(() => h.goals.resume(u.id)).toThrow("batas biaya");
+  });
+});

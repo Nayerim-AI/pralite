@@ -529,13 +529,21 @@ export class Assistant {
     for (const path of Object.values(listWorkspaces(this.cfg))) {
       let db: DB;
       try { db = this.wsDb(path); } catch { continue; }
-      const g = db.query("SELECT id, status, epic_id FROM goals WHERE id=?").get(id) as { id: string; status: string; epic_id: string } | null;
+      const g = db.query("SELECT id, status, epic_id, budget_tokens, used_tokens, budget_usd, used_cost_usd FROM goals WHERE id=?").get(id) as
+        { id: string; status: string; epic_id: string; budget_tokens: number; used_tokens: number; budget_usd: number | null; used_cost_usd: number } | null;
       if (!g) continue;
       if (g.status === "cancelled") throw new Error(`goal ${id} sudah dibatalkan`);
       const beads = this.wsBeads(path);
       beads.update(g.epic_id, { note: `instruksi user (via asisten): ${text}` });
       const b = beads.create({ title: `Instruksi: ${text.slice(0, 80)}`, description: text, parent: g.epic_id, priority: 0, labels: ["instruksi"] });
       let status = g.status;
+      // arahan user ke goal yang kehabisan budget token = setuju satu jatah lagi (batas USD tetap keras)
+      if (g.status === "budget_exhausted" && !(g.budget_usd != null && g.used_cost_usd >= g.budget_usd)) {
+        const wcfg = loadConfig(path, { homeDir: this.cfg.homeDir, authFile: this.cfg.authFile });
+        const to = Math.max(g.budget_tokens, g.used_tokens) + wcfg.goal.defaultBudgetTokens;
+        db.query("UPDATE goals SET budget_tokens=?, budget_mark=? WHERE id=?").run(to, beads.progress(g.epic_id).closed, id);
+        g.status = "paused";
+      }
       if (["waiting", "needs_review", "done", "failed", "paused"].includes(g.status)) {
         db.query("UPDATE goals SET status='active', evaluations=0, last_error=NULL, updated_at=? WHERE id=?").run(new Date().toISOString(), id);
         status = "active";
