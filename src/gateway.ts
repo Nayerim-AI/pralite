@@ -179,6 +179,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if (p === "/api/models")
       return json({
         current: h.state().model,
+        effort: h.state().effort,
         assistant: assistantModelInfo(h),
         providers: await h.provider.models(url.searchParams.has("refresh")),
         profiles: h.state().profiles,
@@ -187,6 +188,15 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       if (body.model != null && typeof body.model !== "string") return json({ error: "model harus string atau null" }, 400);
       h.setModel(parsePick(body.model));
       return json({ model: h.state().model });
+    }
+    if (p === "/api/effort" && m === "POST") {
+      if (body.effort != null && typeof body.effort !== "string") return json({ error: "effort harus string atau null" }, 400);
+      try {
+        h.setEffort(body.effort ?? null);
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
+      return json({ effort: h.state().effort });
     }
     if (p === "/api/assistant/model" && m === "POST") {
       if (body.model != null && typeof body.model !== "string") return json({ error: "model harus string atau null" }, 400);
@@ -205,6 +215,10 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if (p === "/api/profiles") return json(h.state().profiles);
     if ((r = p.match(/^\/api\/profiles\/([\w-]+)\/model$/)) && m === "POST") {
       const patch: Record<string, string | null> = {};
+      if ("effort" in body) {
+        if (body.effort != null && typeof body.effort !== "string") return json({ error: "effort harus string atau null" }, 400);
+        patch.effort = body.effort || null;
+      }
       for (const key of ["main", "summarize", "classify"] as const) {
         if (!(key in body)) continue;
         const v = body[key];
@@ -215,9 +229,14 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         h.provider.validatePick(pick);
         patch[key] = pickToString(pick);
       }
-      const updated = updateProfileModels(h.cfg, r[1], patch);
+      let updated;
+      try {
+        updated = updateProfileModels(h.cfg, r[1], patch);
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
       h.bus.emit("model.changed", {}, { scope: "profile", profile: updated.name, models: updated.models ?? {} });
-      return json({ name: updated.name, mode: updated.mode, description: updated.description, tools: updated.tools ?? null, models: updated.models ?? {} });
+      return json({ name: updated.name, mode: updated.mode, description: updated.description, tools: updated.tools ?? null, models: updated.models ?? {}, effort: updated.effort ?? null });
     }
 
     // ---- pantauan: beranda, chat asisten, item asisten, sistem

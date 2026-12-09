@@ -40,6 +40,15 @@
     <span id="modelCtl" class="model-ctl">
       <label class="sr" for="globalModel">model default</label>
       <select id="globalModel" title="model default workspace (goal &amp; worker)"></select>
+      <label class="sr" for="globalEffort">effort default</label>
+      <select id="globalEffort" title="effort/penalaran default workspace (profile dengan effort sendiri tetap memakai miliknya)">
+        <option value="">effort: ikut provider</option>
+        <option value="low">effort: low</option>
+        <option value="medium">effort: medium</option>
+        <option value="high">effort: high</option>
+        <option value="xhigh">effort: xhigh</option>
+        <option value="max">effort: max</option>
+      </select>
       <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
     </span>
     <button id="panelToggle" class="insp-only" aria-pressed="false" title="inspektur workspace: files, changes, commits, memori, runs, log  (\)">panel</button>

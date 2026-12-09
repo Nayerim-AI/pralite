@@ -568,6 +568,8 @@ function renderModelSelects() {
   const gm = $("#globalModel");
   gm.innerHTML = modelOptions(models, "otomatis (failover)", models.current);
   gm.value = models.current ?? "";
+  const ge = $("#globalEffort");
+  if (ge) ge.value = models.effort ?? "";
   const gl = goal();
   const glProf = (models.profiles?.length ? models.profiles : S?.profiles)?.find((p) => p.name === (gl?.profile ?? "coder"));
   const fallback = glProf?.models?.main
@@ -793,6 +795,17 @@ document.addEventListener("change", async (ev) => {
   try {
     if (t.dataset.status) { await api(`/api/beads/${t.dataset.status}`, { status: t.value, note: `status diubah ke ${t.value} dari dashboard` }, "PATCH"); soon(0); }
     if (t.id === "globalModel") return await modelCtl.setGlobal(t.value || null);
+    if (t.id === "globalEffort") {
+      try {
+        await api("/api/effort", { effort: t.value || null });
+        await loadModels();
+        showLookToast(`Effort default → ${t.value || "ikut provider"}`);
+      } catch (e) {
+        renderModelSelects();
+        throw e;
+      }
+      return;
+    }
     if (t.id === "goalModel" && sel) {
       try {
         await api(`/api/goals/${sel}/model`, { model: t.value || null });

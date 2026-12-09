@@ -72,6 +72,19 @@ Di prompt hanya masuk katalog nama topik (±600 token maksimum), ditandai topik 
 
 **Catatan fallback Claude Console:** login memakai OAuth Claude Console (CLI resmi `ant`), ditagih ke organisasi Console per token — bukan ke langganan claude.ai Pro/Max. Default model `claude-opus-5-5`, effort `high`, thinking adaptif, server-side fallback saat ditolak classifier. Atur di `provider.claude` pada config.
 
+### Effort (tingkat penalaran)
+
+Satu skala untuk semua provider: `low | medium | high | xhigh | max`. Urutan prioritas: **effort profile** → **effort default workspace** → **effort provider di config**. Kalau tidak diatur di mana pun, provider memakai default bawaannya (Claude API: `high`).
+
+```sh
+pralite effort                      # lihat effort default + per provider
+pralite effort xhigh                # default workspace (juga bisa dari dashboard, di samping pilihan model)
+pralite effort default              # kembali ikut provider
+pralite effort low --profile asisten   # per profile (disimpan di profile.json)
+```
+
+Default per provider di config: `provider.claude.effort`, `provider.claudeCode.effort`, `provider.chatgpt.effort`, `provider.opencodeGo.effort`. Pemetaan: Claude API dan Claude Code (`--effort`) memakai nilainya langsung; ChatGPT (`reasoning.effort`) memetakan `max` → `xhigh`; OpenCode Go (`reasoning_effort`) memetakan `xhigh`/`max` → `high`. Ringkasan dan klasifikasi memakai model murah dan tidak ikut effort profile.
+
 ### Claude Code dengan langganan pribadi
 
 Pasang Claude Code resmi dan jalankan `claude auth login --claudeai` di akun OS yang menjalankan Pralite. Cek login dengan `claude auth status`. Kalau sudah punya override `provider.order`, samakan urutannya dengan default berikut di `pralite.config.json` di workspace atau `~/.pralite/config.json` untuk asisten pribadi:

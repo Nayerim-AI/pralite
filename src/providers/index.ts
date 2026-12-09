@@ -4,7 +4,7 @@ import { ChatgptProvider } from "./chatgpt.ts";
 import { ClaudeCodeProvider } from "./claude-code.ts";
 import { ClaudeProvider } from "./claude.ts";
 import { OpencodeGoProvider } from "./opencode-go.ts";
-import { ProviderError, type ChatRequest, type ChatResponse, type Provider } from "./types.ts";
+import { ProviderError, type ChatRequest, type ChatResponse, type Effort, type Provider } from "./types.ts";
 
 export * from "./types.ts";
 
@@ -31,6 +31,8 @@ export class FailoverProvider implements Provider {
   private cooldown = new Map<string, number>();
   /** pilihan default global (dashboard / CLI / Discord) */
   preferred?: ModelPick;
+  /** effort default global (dashboard / CLI); kosong = effort masing-masing provider */
+  effort?: Effort;
   private modelCache = new Map<string, { at: number; list: string[] }>();
   constructor(private chain: Provider[], private retries = 3, private cooldownMs = 15 * 60_000) {}
 
@@ -112,7 +114,8 @@ export class FailoverProvider implements Provider {
       for (let attempt = 0; attempt <= retries; attempt++) {
         try {
           const model = cheap && p.cheapModel ? p.cheapModel : this.modelFor(p, prefer);
-          const r = await p.chat(model === p.model ? req : { ...req, model });
+          const effort = req.effort ?? this.effort;
+          const r = await p.chat(model === p.model && effort === req.effort ? req : { ...req, model, effort });
           return { ...r, provider: p.name, model: r.model ?? model };
         } catch (e: any) {
           if (e?.name === "AbortError" || req.signal?.aborted) throw e;
@@ -135,11 +138,11 @@ export class FailoverProvider implements Provider {
 export function buildProvider(cfg: Config, extra: Partial<Record<ProviderName, Provider>> = {}): FailoverProvider {
   const store = new AuthStore(cfg.authFile);
   const make: Record<ProviderName, () => Provider | undefined> = {
-    chatgpt: () => new ChatgptProvider(store, cfg.provider.chatgpt.model, cfg.provider.chatgptCheap),
-    "opencode-go": () => new OpencodeGoProvider(store, cfg.provider.opencodeGo.model, cfg.provider.opencodeGo.baseUrl, cfg.provider.opencodeGoCheap),
+    chatgpt: () => new ChatgptProvider(store, cfg.provider.chatgpt.model, cfg.provider.chatgptCheap, cfg.provider.chatgpt.effort),
+    "opencode-go": () => new OpencodeGoProvider(store, cfg.provider.opencodeGo.model, cfg.provider.opencodeGo.baseUrl, cfg.provider.opencodeGoCheap, cfg.provider.opencodeGo.effort),
     claude: () =>
       new ClaudeProvider(store, cfg.provider.claude.model, cfg.provider.claude.effort, cfg.provider.claude.fallbacks, undefined, cfg.provider.claude.cheapModel, cfg.provider.claude.cacheTtl),
-    "claude-code": () => new ClaudeCodeProvider(cfg.provider.claudeCode.model, cfg.provider.claudeCode.cheapModel),
+    "claude-code": () => new ClaudeCodeProvider(cfg.provider.claudeCode.model, cfg.provider.claudeCode.cheapModel, undefined, cfg.provider.claudeCode.effort),
     mock: () => extra.mock,
   };
   const chain = cfg.provider.order.map((n) => extra[n] ?? make[n]?.()).filter((p): p is Provider => !!p);

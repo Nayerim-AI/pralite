@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { parseEffort, type Effort } from "./providers/types.ts";
 
 export type ProviderName = "chatgpt" | "opencode-go" | "claude" | "claude-code" | "mock";
 
@@ -62,10 +63,10 @@ export interface Config {
   provider: {
     /** urutan provider; yang pertama yang punya kredensial dipakai, sisanya failover */
     order: ProviderName[];
-    chatgpt: { model?: string };
-    opencodeGo: { model: string; baseUrl: string };
-    claudeCode: { model: string; cheapModel?: string };
-    claude: { model: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; fallbacks: boolean; cheapModel?: string; cacheTtl?: "5m" | "1h" };
+    chatgpt: { model?: string; effort?: Effort };
+    opencodeGo: { model: string; baseUrl: string; effort?: Effort };
+    claudeCode: { model: string; cheapModel?: string; effort?: Effort };
+    claude: { model: string; effort: Effort; fallbacks: boolean; cheapModel?: string; cacheTtl?: "5m" | "1h" };
     /** model murah per provider untuk ringkasan/klasifikasi (dipakai kalau profile tidak menentukan) */
     opencodeGoCheap?: string;
     chatgptCheap?: string;
@@ -180,6 +181,9 @@ export function loadConfig(workspace = process.cwd(), overrides: Partial<Config>
   const local = readJson(join(ws, "pralite.config.json"));
   const merged = deepMerge(deepMerge(deepMerge(DEFAULTS, global), local), overrides) as Config;
   merged.workspace = ws;
+  // salah ketik effort langsung ketahuan saat start, bukan saat request ke provider
+  merged.provider.claude.effort = parseEffort(merged.provider.claude.effort, "provider.claude.effort") ?? "high";
+  for (const k of ["chatgpt", "opencodeGo", "claudeCode"] as const) merged.provider[k].effort = parseEffort(merged.provider[k].effort, `provider.${k}.effort`);
   merged.homeDir = home;
   merged.dataDir = overrides.dataDir ?? join(ws, ".pralite");
   merged.globalLookDir = overrides.globalLookDir ?? process.env.PRALITE_LOOK_DIR ?? home;

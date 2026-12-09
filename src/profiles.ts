@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
 import { writeAtomic } from "./memory.ts";
+import { parseEffort, type Effort } from "./providers/types.ts";
 
 export type AskBack = "always" | "when_ambiguous" | "never";
 
@@ -21,6 +22,8 @@ export interface Profile {
   tools?: string[];
   /** "provider/model" per keperluan; undefined = default global */
   models?: { main?: string; summarize?: string; classify?: string };
+  /** effort run utama profile ini; undefined = default global / provider */
+  effort?: Effort;
   askBack: AskBack;
   /** budget token default untuk goal profile ini */
   budgetTokens?: number;
@@ -82,7 +85,7 @@ export const BUILTIN: Record<string, Profile> = {
   },
 };
 
-const KEYS = new Set(["name", "mode", "description", "persona", "tools", "models", "askBack", "budgetTokens"]);
+const KEYS = new Set(["name", "mode", "description", "persona", "tools", "models", "effort", "askBack", "budgetTokens"]);
 
 /** Validasi profile.json; lempar error yang jelas kalau salah ketik. */
 export function validateProfile(name: string, p: any): void {
@@ -94,6 +97,7 @@ export function validateProfile(name: string, p: any): void {
   for (const k of ["description", "persona"]) if (p[k] !== undefined && typeof p[k] !== "string") throw new Error(`${where}: ${k} harus string`);
   if (p.tools !== undefined && (!Array.isArray(p.tools) || p.tools.some((t: unknown) => typeof t !== "string"))) throw new Error(`${where}: tools harus array nama tool`);
   if (p.budgetTokens !== undefined && (typeof p.budgetTokens !== "number" || p.budgetTokens <= 0)) throw new Error(`${where}: budgetTokens harus angka > 0`);
+  if (p.effort !== undefined) parseEffort(p.effort, `${where}: effort`);
   if (p.models !== undefined) {
     if (typeof p.models !== "object" || Array.isArray(p.models)) throw new Error(`${where}: models harus object { main, summarize, classify }`);
     for (const [k, v] of Object.entries(p.models)) {
@@ -155,6 +159,8 @@ export interface ProfileModelPatch {
   main?: string | null;
   summarize?: string | null;
   classify?: string | null;
+  /** null/"" = hapus (ikut default) */
+  effort?: string | null;
 }
 
 /** Perbarui pengaturan model profile pada `~/.pralite/profiles/<nama>/profile.json` secara atomik. */
@@ -179,6 +185,11 @@ export function updateProfileModels(cfg: Config, name: string, patch: ProfileMod
   }
   if (Object.keys(nextModels).length) raw.models = nextModels;
   else delete raw.models;
+  if (patch.effort !== undefined) {
+    const e = parseEffort(patch.effort, `profile "${name}": effort`);
+    if (e) raw.effort = e;
+    else delete raw.effort;
+  }
   validateProfile(name, raw);
   ensureProfileDir(cfg, name);
   writeAtomic(f, JSON.stringify(raw, null, 2));
