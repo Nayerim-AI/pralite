@@ -931,7 +931,8 @@ html[data-pokedexhud="1"] .chat-side .chat-model button {
 }
 
 html[data-pokedexhud="1"] .chat-side .chat-ch button {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
+  padding: 3px 7px;
 }
 
 html[data-pokedexhud="1"] .chat-side .chat-ch button[aria-pressed="true"] {
