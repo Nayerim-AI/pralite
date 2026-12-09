@@ -248,7 +248,10 @@ async function main() {
     } catch {}
     const s = serve(h, o.port ? Number(o.port) : cfg.port, o.host ?? cfg.gateway.host);
     const shown = s.hostname === "0.0.0.0" || s.hostname === "::" ? "<ip-mesin>" : s.hostname;
-    console.log(`pralite jalan → http://${shown}:${s.port}/${s.token ? `?token=${s.token}` : ""}  (workspace ${cfg.workspace})`);
+    // token hanya dicetak ke terminal interaktif — di systemd/docker stdout masuk log (journalctl) dan token jadi bocor
+    const showToken = !!s.token && !!process.stdout.isTTY;
+    console.log(`pralite jalan → http://${shown}:${s.port}/${showToken ? `?token=${s.token}` : ""}  (workspace ${cfg.workspace})`);
+    if (s.token && !showToken && !s.pinEnabled()) console.log(`  token akses tidak dicetak ke log — ambil dari ${join(cfg.dataDir, "gateway-token")} (atau gateway.token / PRALITE_TOKEN)`);
     if (s.pinEnabled()) console.log(`  login PIN aktif → http://${shown}:${s.port}/login  (nonaktifkan: pralite pin clear)`);
     else if (s.token) console.log("  login: token atau atur PIN lewat `bun src/cli.ts pin set`. Token: " + join(cfg.dataDir, "gateway-token"));
     const dtoken = process.env.DISCORD_BOT_TOKEN ?? store.read().discord?.token;

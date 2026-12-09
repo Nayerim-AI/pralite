@@ -13,6 +13,23 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - **Tema, Layout & Mod Pixel HQ** terinspirasi [`bnhan2710/pixel-hq`](https://github.com/bnhan2710/pixel-hq) (MIT): markas malam engineering Catppuccin (`#1e1e2e`, aksen safir `#89b4fa`, sudut 0px) dengan pet piksel prosedural (`crab`, `bot`, `penguin`, `arch`/Antigravity, `herald`, `sheep`), jendela skyline kota waktu nyata, pohon progres tumbuh, server rack berkedip + boombox, tumpukan kertas konteks (`10%`/lembar), bar HP/SP, dan ticker board di atas ruang kerja (`Ctrl+Shift+I` untuk buka/tutup).
 - **Tema, Layout & Mod Pixel Office** terinspirasi [`DustyPolk/herdr-office`](https://github.com/DustyPolk/herdr-office) (MIT): strip kantor pixel-art interaktif di atas ruang kerja (`Ctrl+Shift+I` untuk buka/tutup, tinggi dapat di-resize 170–520px), lengkap dengan palet **Office Cream**, karakter agen chibi per goal & asisten, intern hewan untuk bead aktif, kucing kantor, whiteboard status real-time, pizza party, jendela waktu & cuaca opsional.
 
+## [0.11.0] — 2026-12-09
+
+### Ditambahkan
+- **Pralite mengenali sistemnya sendiri**: prompt worker dan asisten kini memuat blok `# SISTEM PRALITE` yang dibuat otomatis. Isinya lokasi kode Pralite yang sedang berjalan beserta versi dan branch/tag-nya, sifat workspace (folder proyek atau folder data Pralite saja, bukan repo kode), lokasi state, aturan restart semua proses setelah update, dan peringatan kalau kode di disk sudah berbeda dari yang dimuat proses. (#48)
+
+### Diperbaiki
+- Asisten tidak lagi menebak path di kriteria delegasi. Path hanya ditulis kalau pasti; kalau tidak, target disebut dengan nama. Worker dan reviewer mengikuti maksud kriteria yang jelas meski path di teksnya keliru, jadi goal tidak berhenti di "perlu review" hanya karena path. Sebelumnya, goal "pull tag terbaru Pralite" tertahan karena kriteria menyebut folder workspace sebagai repo. (#48)
+- Dokumentasi deploy systemd di README: kode dan workspace dipisah, dan setelah update semua unit `pralite*` direstart. (#48)
+- Goal tidak lagi berhenti di "perlu review" hanya karena **temuan sampingan** worker. Temuan sampingan adalah bead yang dibuat dengan `discovered_from` bead lain lalu blocked, mis. butuh restart padahal goal-nya read-only. Kalau sisa bead tinggal temuan seperti ini, kriteria goal tetap dievaluasi dan temuannya masuk laporan sebagai tindak lanjut. Bead yang blocked karena memang menunggu keputusan user tetap menahan goal seperti sebelumnya. (#50)
+
+### Keamanan
+- `pralite serve` tidak lagi mencetak URL berisi `?token=` kalau stdout bukan terminal (systemd, docker, redirect ke file). Sebelumnya token akses gateway ikut tersimpan di journalctl. Di terminal interaktif URL bertoken tetap ditampilkan; di log hanya path file token. **Kalau Pralite sudah pernah jalan di systemd, anggap token lama sudah terekspos:** hapus `<workspace>/.pralite/gateway-token` lalu restart supaya token baru dibuat. (#49)
+
+### Perlu diperhatikan saat upgrade
+- Restart **semua** proses Pralite (`serve` dan `assistant`), mis. `systemctl restart 'pralite*'`. Worker goal delegasi di-host oleh proses `assistant`, jadi kalau hanya `serve` yang direstart, worker tetap memakai kode lama.
+- Kalau `serve` pernah jalan di systemd/docker dengan token gateway, rotasi tokennya: hapus `<workspace>/.pralite/gateway-token`, lalu restart.
+
 ## [0.10.0] — 2026-12-09
 
 ### Ditambahkan
@@ -266,7 +283,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.10.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/Nayerim-AI/pralite/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Nayerim-AI/pralite/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Nayerim-AI/pralite/compare/v0.8.2...v0.9.0
 [0.8.2]: https://github.com/Nayerim-AI/pralite/compare/v0.8.1...v0.8.2
