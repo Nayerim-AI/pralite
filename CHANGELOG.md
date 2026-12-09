@@ -7,6 +7,7 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ## [Belum dirilis]
 
 ### Ditambahkan
+- **Tema, Layout & Mod Pixel HQ** terinspirasi [`bnhan2710/pixel-hq`](https://github.com/bnhan2710/pixel-hq) (MIT): markas malam engineering Catppuccin (`#1e1e2e`, aksen safir `#89b4fa`, sudut 0px) dengan pet piksel prosedural (`crab`, `bot`, `penguin`, `arch`/Antigravity, `herald`, `sheep`), jendela skyline kota waktu nyata, pohon progres tumbuh, server rack berkedip + boombox, tumpukan kertas konteks (`10%`/lembar), bar HP/SP, dan ticker board di atas ruang kerja (`Ctrl+Shift+I` untuk buka/tutup).
 - **Tema, Layout & Mod Pixel Office** terinspirasi [`DustyPolk/herdr-office`](https://github.com/DustyPolk/herdr-office) (MIT): strip kantor pixel-art interaktif di atas ruang kerja (`Ctrl+Shift+I` untuk buka/tutup, tinggi dapat di-resize 170–520px), lengkap dengan palet **Office Cream**, karakter agen chibi per goal & asisten, intern hewan untuk bead aktif, kucing kantor, whiteboard status real-time, pizza party, jendela waktu & cuaca opsional.
 
 ## [0.10.0] — 2026-12-09
