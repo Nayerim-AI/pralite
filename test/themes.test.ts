@@ -101,8 +101,30 @@ describe("theme & layout engine", () => {
     });
     expect(office.warnings).toEqual([]);
     expect(office.structure.office).toBe(true);
+    expect(office.structure.stage).toBe("office");
     expect(office.structure.officeWeather).toBe(true);
     expect(office.variants.light.themeId).toBe("office-cream");
+
+    const phq = resolveLook(cat, {
+      layout: "pixel-hq",
+      appearance: "dark",
+      layoutOptions: { "pixel-hq": { palette_mode: "night", music_corner: true } },
+    });
+    expect(phq.warnings).toEqual([]);
+    expect(phq.structure.stage).toBe("pixel-hq");
+    expect(phq.structure.pixelHqMusic).toBe(true);
+    expect(phq.variants.dark.themeId).toBe("pixel-hq");
+    expect(phq.variants.dark.vars["--accent"]).toBe("#89b4fa");
+    expect(phq.radius).toBe(0);
+    expect(phq.gap).toBe(0);
+
+    const phqMod = resolveLook(cat, {
+      layout: "pralite",
+      enabledMods: ["pixel-hq"],
+    });
+    expect(phqMod.warnings).toEqual([]);
+    expect(phqMod.enabledMods.map((m) => m.id)).toEqual(["pixel-hq"]);
+    expect(phqMod.enabledMods[0]?.widget).toBe("pixel-hq");
   });
 
   test("file JSON rusak atau warna berbahaya tidak menjatuhkan catalog, fallback tetap aman", () => {
