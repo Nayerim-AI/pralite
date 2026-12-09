@@ -159,6 +159,26 @@ describe("theme & layout engine", () => {
     expect(evaDeckMod.warnings).toEqual([]);
     expect(evaDeckMod.enabledMods.map((m) => m.id)).toEqual(["eva-deck", "eva-hud"]);
     expect(evaDeckMod.enabledMods[0]?.widget).toBe("eva");
+
+    const dex = resolveLook(cat, {
+      layout: "pokedex",
+      appearance: "dark",
+      layoutOptions: { pokedex: { hard_mode: true, device_bezel: true, show_deck: true } },
+    });
+    expect(dex.warnings).toEqual([]);
+    expect(dex.structure.stage).toBe("pokedex");
+    expect(dex.structure.pokedexHud).toBe(true);
+    expect(dex.structure.pokedexHardMode).toBe(true);
+    expect(dex.variants.dark.themeId).toBe("pokedex");
+    expect(dex.variants.dark.vars["--accent"]).toBe("#2cc8ff");
+
+    const dexMod = resolveLook(cat, {
+      layout: "pralite",
+      enabledMods: ["pokedex-deck", "pokedex-bezel"],
+    });
+    expect(dexMod.warnings).toEqual([]);
+    expect(dexMod.enabledMods.map((m) => m.id)).toEqual(["pokedex-deck", "pokedex-bezel"]);
+    expect(dexMod.enabledMods[0]?.widget).toBe("pokedex");
   });
 
   test("file JSON rusak atau warna berbahaya tidak menjatuhkan catalog, fallback tetap aman", () => {
