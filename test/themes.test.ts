@@ -125,6 +125,19 @@ describe("theme & layout engine", () => {
     expect(phqMod.warnings).toEqual([]);
     expect(phqMod.enabledMods.map((m) => m.id)).toEqual(["pixel-hq"]);
     expect(phqMod.enabledMods[0]?.widget).toBe("pixel-hq");
+
+    const isl = resolveLook(cat, {
+      layout: "islands",
+      appearance: "dark",
+      layoutOptions: { islands: { palette_mode: "aurora", tab_bar: "joined", card_opacity: "translucent", island_gap: "16" } },
+      enabledMods: ["islands-pills"],
+    });
+    expect(isl.warnings).toEqual([]);
+    expect(isl.variants.dark.themeId).toBe("aurora-islands");
+    expect(isl.gap).toBe(16);
+    expect(isl.structure.tabPills).toBe("joined");
+    expect(isl.structure.cardOpacity).toBe("translucent");
+    expect(isl.enabledMods.map((m) => m.id)).toEqual(["islands-pills"]);
   });
 
   test("file JSON rusak atau warna berbahaya tidak menjatuhkan catalog, fallback tetap aman", () => {
