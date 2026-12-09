@@ -56,6 +56,20 @@ pralite memory unpin 1
 
 Instruksi terpin dibatasi 20 entri/2.000 karakter dan tetap disaring dari pola kredensial umum.
 
+### Knowledge base riwayat kerja
+
+Riwayat kerja dari agen lain (Hermes, Pi, Claude Code) bisa diwariskan ke Pralite **setelah dikurasi manual**, bukan dari sesi mentah. Folder sumbernya berisi `Proyek/<Topik>.md` (frontmatter opsional: `topik`, `periode`, `sumber`, `aliases`), ditambah `Perjalanan.md` dan `Pelajaran.md` kalau ada.
+
+```sh
+pralite kb import "<folder kurasi>"   # salin ke ~/.pralite/kb/, baris berisi kredensial disensor
+pralite kb status                     # daftar topik + topik yang cocok dengan workspace ini
+pralite kb search "fortivpn"          # cari per bagian
+pralite kb read "RAMOS NVR" server    # baca topik / satu bagian
+pralite kb clear
+```
+
+Di prompt hanya masuk katalog nama topik (±600 token maksimum), ditandai topik yang cocok dengan nama folder workspace lewat `aliases`. Isinya diambil agen lewat `kb_search`/`kb_read` hanya kalau tugas butuh konteks lama. Tidak ada pencarian otomatis per pesan. Knowledge base bersifat baca-saja bagi agen; perbarui dengan mengedit catatan sumber lalu impor ulang.
+
 **Catatan fallback Claude Console:** login memakai OAuth Claude Console (CLI resmi `ant`), ditagih ke organisasi Console per token — bukan ke langganan claude.ai Pro/Max. Default model `claude-opus-5-5`, effort `high`, thinking adaptif, server-side fallback saat ditolak classifier. Atur di `provider.claude` pada config.
 
 ### Claude Code dengan langganan pribadi
