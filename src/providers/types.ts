@@ -1,3 +1,16 @@
+/**
+ * Tingkat effort/penalaran, satu skala untuk semua provider. Tiap provider memetakannya sendiri:
+ * Claude API & Claude Code memakai nilainya langsung; ChatGPT (`reasoning.effort`) memetakan max → xhigh;
+ * OpenCode Go (`reasoning_effort`) memetakan xhigh/max → high.
+ */
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
+export function parseEffort(v: unknown, where = "effort"): Effort | undefined {
+  if (v === undefined || v === null || v === "" || v === "default" || v === "auto") return undefined;
+  if (typeof v === "string" && (EFFORTS as readonly string[]).includes(v)) return v as Effort;
+  throw new Error(`${where} tidak valid: ${String(v)} (pilih ${EFFORTS.join(" | ")}, atau default)`);
+}
+
 export interface ToolCall {
   id: string;
   name: string;
@@ -34,6 +47,8 @@ export interface ChatRequest {
   sessionId: string;
   /** ganti model untuk request ini (default: model provider) */
   model?: string;
+  /** tingkat effort/penalaran untuk request ini (default: effort provider) */
+  effort?: Effort;
   signal?: AbortSignal;
   onDelta?: (text: string) => void;
 }

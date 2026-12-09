@@ -10,7 +10,7 @@
  * Tidak memakai endpoint ChatGPT backend-api dan tidak memakai client id Codex.
  */
 import type { AuthStore, ChatgptAuth } from "./auth-store.ts";
-import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Msg, type Provider, type ToolCall } from "./types.ts";
+import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider, type ToolCall } from "./types.ts";
 
 const ISSUER = "https://auth.openai.com";
 const AUTHORIZE = `${ISSUER}/api/accounts/authorize`;
@@ -187,7 +187,12 @@ export async function logoutChatgpt(store: AuthStore) {
 export class ChatgptProvider implements Provider {
   readonly name = "chatgpt";
   private refreshing?: Promise<string>;
-  constructor(private store: AuthStore, private modelOverride?: string, readonly cheapModel?: string) {}
+  constructor(private store: AuthStore, private modelOverride?: string, readonly cheapModel?: string, readonly effort?: Effort) {}
+
+  /** skala Pralite → `reasoning.effort` Responses API (tanpa "max") */
+  static reasoningEffort(e?: Effort) {
+    return e === "max" ? "xhigh" : e;
+  }
 
   get model() {
     return this.modelOverride ?? this.store.read().chatgpt?.model ?? "gpt-6.2-sol";
@@ -250,6 +255,7 @@ export class ChatgptProvider implements Provider {
           instructions: req.system,
           input: ChatgptProvider.toInput(req.messages),
           ...(req.tools.length ? { tools: req.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters })) } : {}),
+          ...((req.effort ?? this.effort) ? { reasoning: { effort: ChatgptProvider.reasoningEffort(req.effort ?? this.effort) } } : {}),
           store: false,
           stream: true,
           // arahkan request dengan prefix sama ke cache yang sama

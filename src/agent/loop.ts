@@ -324,6 +324,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
         tools: tools.map((t) => t.def),
         sessionId: runId,
         signal: controller.signal,
+        ...(profile.effort ? { effort: profile.effort } : {}),
       }, models.main ?? h.provider.preferred);
       step++;
       h.db.query("UPDATE runs SET provider=?, model=?, step=?, progress_at=? WHERE id=?").run(res.provider, res.model, step, Date.now(), runId);

@@ -16,11 +16,11 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AuthStore } from "./auth-store.ts";
-import { ProviderError, type ChatRequest, type ChatResponse, type Msg, type Provider } from "./types.ts";
+import { ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider } from "./types.ts";
 
 type Beta = Anthropic.Beta.Messages.BetaMessageParam;
 type Block = Anthropic.Beta.Messages.BetaContentBlockParam;
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type { Effort } from "./types.ts";
 
 const BETAS = ["thinking-binding-controls-2026-08-01", "server-side-fallback-2026-07-01"];
 
@@ -140,7 +140,7 @@ export class ClaudeProvider implements Provider {
             ? { tools: req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters as any, eager_input_streaming: true })) }
             : {}),
           thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
-          output_config: { effort: this.effort },
+          output_config: { effort: req.effort ?? this.effort },
           ...(this.fallbacks ? { fallbacks: "default" as const } : {}),
         },
         { signal: req.signal },

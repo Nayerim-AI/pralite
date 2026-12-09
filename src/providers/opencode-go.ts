@@ -5,14 +5,19 @@
  * Kunci: env OPENCODE_API_KEY atau `pralite login opencode-go`.
  */
 import type { AuthStore } from "./auth-store.ts";
-import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Msg, type Provider } from "./types.ts";
+import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider } from "./types.ts";
 
 import { USER_AGENT } from "../version.ts";
 export { USER_AGENT };
 
 export class OpencodeGoProvider implements Provider {
   readonly name = "opencode-go";
-  constructor(private store: AuthStore, readonly model: string, private baseUrl: string, readonly cheapModel?: string) {}
+  constructor(private store: AuthStore, readonly model: string, private baseUrl: string, readonly cheapModel?: string, readonly effort?: Effort) {}
+
+  /** skala Pralite → `reasoning_effort` OpenAI-compatible (low | medium | high) */
+  static reasoningEffort(e?: Effort) {
+    return e === "xhigh" || e === "max" ? "high" : e;
+  }
 
   async listModels() {
     const key = this.key();
@@ -64,6 +69,7 @@ export class OpencodeGoProvider implements Provider {
         body: JSON.stringify({
           model: req.model ?? this.model,
           messages: OpencodeGoProvider.toWire(req.system, req.messages),
+          ...((req.effort ?? this.effort) ? { reasoning_effort: OpencodeGoProvider.reasoningEffort(req.effort ?? this.effort) } : {}),
           ...(req.tools.length
             ? { tools: req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })), tool_choice: "auto" }
             : {}),

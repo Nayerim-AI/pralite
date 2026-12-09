@@ -10,7 +10,7 @@ import { Goals } from "./goals.ts";
 import { AgentMemory, contextBudget, migrateMemory } from "./memory.ts";
 import { cacheHitRate } from "./pricing.ts";
 import { listProfiles } from "./profiles.ts";
-import { buildProvider, parsePick, pickToString, type FailoverProvider, type ModelPick, type Provider } from "./providers/index.ts";
+import { buildProvider, parseEffort, parsePick, pickToString, type Effort, type FailoverProvider, type ModelPick, type Provider } from "./providers/index.ts";
 import { Scheduler } from "./scheduler.ts";
 import { loadCatalog, lookSignature, resolveLook, type LookDirs, type LookSettings } from "./themes.ts";
 import { closeUsageSources } from "./usage.ts";
@@ -50,6 +50,7 @@ export class Harness {
     this.watcher = new Watcher(this);
     this.scheduler = new Scheduler(this);
     try { this.provider.setPreferred(parsePick(this.settings().model)); } catch {}
+    try { this.provider.effort = parseEffort(this.settings().effort); } catch {}
     if (migrated.length) this.bus.emit("memory.migrated", {}, { steps: migrated });
     this.lastLookSig = this.computeLookSig();
   }
@@ -65,7 +66,7 @@ export class Harness {
   private settingsFile() {
     return join(this.cfg.dataDir, "settings.json");
   }
-  settings(): { model?: string; look?: LookSettings } {
+  settings(): { model?: string; effort?: string; look?: LookSettings } {
     const f = this.settingsFile();
     try { return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {}; } catch { return {}; }
   }
@@ -74,6 +75,13 @@ export class Harness {
     this.provider.setPreferred(pick);
     writeFileSync(this.settingsFile(), JSON.stringify({ ...this.settings(), model: pickToString(pick) ?? undefined }, null, 2));
     this.bus.emit("model.changed", {}, { model: pickToString(pick) });
+  }
+  /** ganti effort default (disimpan di .pralite/settings.json); undefined = effort masing-masing provider */
+  setEffort(effort?: Effort | string | null) {
+    const e = parseEffort(effort);
+    this.provider.effort = e;
+    writeFileSync(this.settingsFile(), JSON.stringify({ ...this.settings(), effort: e }, null, 2));
+    this.bus.emit("model.changed", {}, { effort: e ?? null });
   }
   lookCatalog() {
     return loadCatalog(this.lookDirs());
@@ -160,6 +168,12 @@ export class Harness {
         this.bus.emit("model.changed", {}, { model: want });
       } catch {}
     }
+    let wantEffort: Effort | undefined;
+    try { wantEffort = parseEffort(this.settings().effort); } catch {}
+    if (wantEffort !== this.provider.effort) {
+      this.provider.effort = wantEffort;
+      this.bus.emit("model.changed", {}, { effort: wantEffort ?? null });
+    }
     const sig = this.computeLookSig();
     if (sig !== this.lastLookSig) {
       this.notifyLookChanged("external");
@@ -213,6 +227,7 @@ export class Harness {
       workspace: this.cfg.workspace,
       providers: this.provider.status(),
       model: pickToString(this.provider.preferred),
+      effort: this.provider.effort ?? null,
       goals,
       beads: this.beads.all(),
       runs,
@@ -229,7 +244,7 @@ export class Harness {
           stubBatchTokens: this.cfg.memory.stubBatchTokens,
         },
       },
-      profiles: listProfiles(this.cfg).map((p) => ({ name: p.name, mode: p.mode, description: p.description, tools: p.tools ?? null, models: p.models ?? {} })),
+      profiles: listProfiles(this.cfg).map((p) => ({ name: p.name, mode: p.mode, description: p.description, tools: p.tools ?? null, models: p.models ?? {}, effort: p.effort ?? null })),
       process: { rss: mem.rss, heapUsed: mem.heapUsed, heapTotal: mem.heapTotal },
       tokens: this.usageSince(Date.now() - 864e5),
     };

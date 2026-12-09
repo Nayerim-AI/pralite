@@ -6,6 +6,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Effort bisa diatur untuk semua provider**: skala `low | medium | high | xhigh | max` untuk Claude API, Claude Code (`--effort`), ChatGPT (`reasoning.effort`), dan OpenCode Go (`reasoning_effort`). Atur per provider di config (`provider.<nama>.effort`), default workspace lewat `pralite effort <level>` atau pilihan effort di header dashboard, dan per profile lewat `pralite effort <level> --profile <nama>` / field `effort` di `profile.json`. Nilai yang salah ketik ditolak saat config dimuat.
+
 ## [0.9.0] — 2026-12-09
 
 ### Ditambahkan

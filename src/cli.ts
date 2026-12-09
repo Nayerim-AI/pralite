@@ -33,6 +33,7 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite pin [set [PIN] | clear | status]  atur PIN login dashboard (4–12 digit)
   pralite model [provider/model | auto]     lihat / ganti model default (mis. opencode-go/kimi-k3)
   pralite model goal <id> <provider/model|default>
+  pralite effort [low|medium|high|xhigh|max|default] [--profile <nama>]   lihat / ganti effort default (atau per profile)
   pralite theme [list|use|mod|clone|check|reset]  kelola tema, layout, dan mod dashboard
   pralite providers                       status provider & model
 
@@ -204,6 +205,23 @@ async function main() {
       try { console.log("Model ChatGPT tersedia:", (await listChatgptModels(c.access)).join(", ")); } catch {}
     }
     return;
+  }
+
+  if (cmd === "effort") {
+    const { parseEffort } = await import("./providers/index.ts");
+    if (o.profile) {
+      if (!sub) return console.log(`effort profile ${o.profile}: ${(await import("./profiles.ts")).loadProfile(cfg, o.profile).effort ?? "(ikut default)"}`);
+      const { updateProfileModels } = await import("./profiles.ts");
+      const p = updateProfileModels(cfg, o.profile, { effort: sub });
+      return console.log(`✓ effort profile ${p.name}: ${p.effort ?? "(ikut default)"}`);
+    }
+    if (sub) {
+      h.setEffort(parseEffort(sub));
+      return console.log(`✓ effort default: ${h.state().effort ?? "ikut masing-masing provider"}`);
+    }
+    console.log(`default: ${h.state().effort ?? "ikut masing-masing provider"}`);
+    const pc = cfg.provider;
+    return console.log(`provider: claude=${pc.claude.effort} · claude-code=${pc.claudeCode.effort ?? "-"} · chatgpt=${pc.chatgpt.effort ?? "-"} · opencode-go=${pc.opencodeGo.effort ?? "-"}`);
   }
 
   if (cmd === "model") {
