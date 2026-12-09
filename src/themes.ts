@@ -423,11 +423,13 @@ function validateLayoutPatch(raw: unknown, label: string): ValidationResult<Layo
     if (s.defaultView === "hasil" || s.defaultView === "proses") patch.structure.defaultView = s.defaultView;
     if (typeof s.office === "boolean") patch.structure.office = s.office;
     if (typeof s.officeWeather === "boolean") patch.structure.officeWeather = s.officeWeather;
-    if (s.stage === "none" || s.stage === "office" || s.stage === "pixel-hq" || s.stage === "eva") patch.structure.stage = s.stage;
+    if (s.stage === "none" || s.stage === "office" || s.stage === "pixel-hq" || s.stage === "eva" || s.stage === "pokedex") patch.structure.stage = s.stage;
     if (typeof s.pixelHqMusic === "boolean") patch.structure.pixelHqMusic = s.pixelHqMusic;
     if (typeof s.evaMotion === "boolean") patch.structure.evaMotion = s.evaMotion;
     if (typeof s.evaTopo === "boolean") patch.structure.evaTopo = s.evaTopo;
     if (typeof s.evaHud === "boolean") patch.structure.evaHud = s.evaHud;
+    if (typeof s.pokedexHud === "boolean") patch.structure.pokedexHud = s.pokedexHud;
+    if (typeof s.pokedexHardMode === "boolean") patch.structure.pokedexHardMode = s.pokedexHardMode;
     if (s.tabPills === "default" || s.tabPills === "pills" || s.tabPills === "joined") patch.structure.tabPills = s.tabPills;
     if (s.cardOpacity === "solid" || s.cardOpacity === "translucent") patch.structure.cardOpacity = s.cardOpacity;
   }
@@ -757,6 +759,8 @@ function applyPatch(
     if (typeof patch.structure.evaMotion === "boolean") state.structure.evaMotion = patch.structure.evaMotion;
     if (typeof patch.structure.evaTopo === "boolean") state.structure.evaTopo = patch.structure.evaTopo;
     if (typeof patch.structure.evaHud === "boolean") state.structure.evaHud = patch.structure.evaHud;
+    if (typeof patch.structure.pokedexHud === "boolean") state.structure.pokedexHud = patch.structure.pokedexHud;
+    if (typeof patch.structure.pokedexHardMode === "boolean") state.structure.pokedexHardMode = patch.structure.pokedexHardMode;
     if (patch.structure.tabPills !== undefined) state.structure.tabPills = patch.structure.tabPills;
     if (patch.structure.cardOpacity !== undefined) state.structure.cardOpacity = patch.structure.cardOpacity;
   }
@@ -818,6 +822,8 @@ export function resolveLook(catalog: GalleryCatalog, settings: LookSettings = {}
       evaMotion: layout.structure?.evaMotion ?? true,
       evaTopo: layout.structure?.evaTopo ?? false,
       evaHud: layout.structure?.evaHud ?? false,
+      pokedexHud: layout.structure?.pokedexHud ?? false,
+      pokedexHardMode: layout.structure?.pokedexHardMode ?? false,
       tabPills: layout.structure?.tabPills ?? "default",
       cardOpacity: layout.structure?.cardOpacity ?? "solid",
     },

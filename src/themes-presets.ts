@@ -50,11 +50,13 @@ export interface LayoutStructureSpec {
   defaultView?: "hasil" | "proses";
   office?: boolean;
   officeWeather?: boolean;
-  stage?: "none" | "office" | "pixel-hq" | "eva";
+  stage?: "none" | "office" | "pixel-hq" | "eva" | "pokedex";
   pixelHqMusic?: boolean;
   evaMotion?: boolean;
   evaTopo?: boolean;
   evaHud?: boolean;
+  pokedexHud?: boolean;
+  pokedexHardMode?: boolean;
   tabPills?: "default" | "pills" | "joined";
   cardOpacity?: "solid" | "translucent";
 }
@@ -621,6 +623,41 @@ export const BUILTIN_THEMES: ThemeSpec[] = [
       working: "#8fd14f",
       blocked: "#e0002a",
       blue: "#5b8cff",
+    },
+  },
+  {
+    id: "pokedex",
+    title: "Kanto MK-I / Pokédex",
+    author: "anthonymq · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Palet perangkat Kanto Pokédex dari anthonymq/pokemon-herdr: sasis merah delima (#b81933), layar hijau hutan dalam (#0c1713), lensa pemindai sian (#2cc8ff), dan kartu LCD krem retro.",
+    tags: ["dark", "pokedex", "retro", "crimson", "green"],
+    updated: "2026-12-09",
+    background: "#0c1713",
+    foreground: "#f8f2e4",
+    selection: "#1e3a2f",
+    cursor: "#2cc8ff",
+    ansi: [
+      "#173026", "#e02944", "#4ce68a", "#ffc845", "#2cc8ff", "#d6ecb6", "#9bb5a5", "#f8f2e4",
+      "#29483b", "#ff5c72", "#7ef2aa", "#ffe07d", "#68dbff", "#e9f7d4", "#b8d4c4", "#ffffff",
+    ],
+    colors: {
+      canvas: "#9c142b",
+      chrome: "#11201a",
+      surface: "#13221c",
+      raised: "#1c3329",
+      code: "#0a1410",
+      border: "#2b4d3e",
+      input: "#0e1a15",
+      muted: "#9bb5a5",
+      dim: "#658072",
+      accent: "#2cc8ff",
+      accent_foreground: "#0c1713",
+      done: "#4ce68a",
+      working: "#2cc8ff",
+      blocked: "#ffc845",
+      blue: "#2cc8ff",
     },
   },
 ];
@@ -1297,6 +1334,68 @@ export const BUILTIN_LAYOUTS: LayoutSpec[] = [
     },
     recipe: "Adaptasi dari Dylan0203/herdr-layout-eva: tata letak command-center NERV dengan palet ungu/oranye/hijau, tipografi Mincho + digit 7-segment, Signal Field interaktif, telemetri HOST, dan bingkai hazard untuk item blocked.",
   },
+  {
+    id: "pokedex",
+    title: "Pokédex MK-I",
+    author: "anthonymq · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Perangkat Kanto MK-I Pokédex bergaya anthonymq/pokemon-herdr: bodi merah delima, lensa sian berdenyut, kartu partner LCD hijau-krem per goal & asisten, leveling XP/evolusi piksel, serta radar tangkap makhluk liar.",
+    tags: ["pokedex", "retro", "pokemon", "dark", "pixel", "game"],
+    updated: "2026-12-09",
+    theme: "pokedex",
+    look: {
+      monoFont: '"PxPlus IBM VGA 8x16", "JetBrains Mono", ui-monospace, monospace',
+      uiFont: '"Pixelated MS Sans Serif", "JetBrains Mono", system-ui, sans-serif',
+      fontSize: 13,
+      radius: 8,
+      gap: 0,
+      surface: "sheet",
+    },
+    structure: {
+      sidebar: "left",
+      inspector: "right",
+      rail: true,
+      statusBar: true,
+      density: "comfortable",
+      stage: "pokedex",
+      pokedexHud: true,
+      pokedexHardMode: false,
+    },
+    options: {
+      show_deck: {
+        kind: "switch",
+        label: "Dek Kanto MK-I & Partner",
+        description: "Tampilkan dek atas bergambar lensa Pokédex & kartu partner LCD.",
+        default: true,
+        set: {
+          on: { structure: { stage: "pokedex" } },
+          off: { structure: { stage: "none" } },
+        },
+      },
+      device_bezel: {
+        kind: "switch",
+        label: "Sasis merah perangkat Kanto",
+        description: "Bingkai merah perangkat keras Pokédex & engsel mekanis di sidebar.",
+        default: true,
+        set: {
+          on: { structure: { pokedexHud: true } },
+          off: { structure: { pokedexHud: false } },
+        },
+      },
+      hard_mode: {
+        kind: "switch",
+        label: "Hard Mode (Siaga ketahanan)",
+        description: "Partner yang lama menunggu di NEEDS YOU menampilkan peringatan kritis.",
+        default: false,
+        set: {
+          on: { structure: { pokedexHardMode: true } },
+          off: { structure: { pokedexHardMode: false } },
+        },
+      },
+    },
+    recipe: "Adaptasi terinspirasi anthonymq/pokemon-herdr (Apache-2.0): sasis Kanto MK-I merah delima, kartu partner LCD krem #d6ecb6, sprite makhluk piksel prosedural berevolusi, sistem XP/level trainer, dan tangkap makhluk liar di rumput tinggi.",
+  },
 ];
 
 export const BUILTIN_MODS: ModSpec[] = [
@@ -1456,5 +1555,30 @@ export const BUILTIN_MODS: ModSpec[] = [
     tags: ["eva", "hud", "hazard", "kanji"],
     updated: "2026-12-09",
     recipe: "Mengaktifkan gaya HUD EVA pada panel & status bar tanpa mengganti layout aktif.",
+  },
+  {
+    id: "pokedex-deck",
+    title: "Pokédex MK-I Deck & Radar",
+    author: "anthonymq · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Pasang dek Kanto MK-I Pokédex di atas layout mana saja: lensa sian berdenyut, kartu partner LCD per agen, Trainer Card, dan mini-game tangkap di rumput tinggi.",
+    slot: "stage",
+    tags: ["pokedex", "retro", "pixel", "game", "widget"],
+    updated: "2026-12-09",
+    widget: "pokedex",
+    recipe: "Memasang panggung Pokédex MK-I (#officeStage, ctrl+shift+i untuk buka/tutup) ala anthonymq/pokemon-herdr.",
+  },
+  {
+    id: "pokedex-bezel",
+    title: "Pokédex Kanto Red Casing",
+    author: "anthonymq · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Pasang bingkai sasis merah delima & tombol mekanis abu-abu arang ala perangkat Kanto MK-I di atas layout mana saja.",
+    slot: "style",
+    tags: ["pokedex", "crimson", "retro", "chassis"],
+    updated: "2026-12-09",
+    recipe: "Menerapkan bingkai perangkat keras Kanto MK-I (#b81933) & tombol mekanis tanpa mengganti layout.",
   },
 ];
