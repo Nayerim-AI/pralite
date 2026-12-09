@@ -52,6 +52,8 @@ export interface LayoutStructureSpec {
   officeWeather?: boolean;
   stage?: "none" | "office" | "pixel-hq";
   pixelHqMusic?: boolean;
+  tabPills?: "default" | "pills" | "joined";
+  cardOpacity?: "solid" | "translucent";
 }
 
 export interface LayoutPatch {
@@ -513,6 +515,76 @@ export const BUILTIN_THEMES: ThemeSpec[] = [
       blue: "#89b4fa",
     },
   },
+  {
+    id: "slate-dark",
+    title: "Slate Dark",
+    author: "CodeyPacker · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Palet abu slate netral dari CodeyPacker Islands dengan aksen biru kobalt lembut dan keterbacaan tinggi.",
+    tags: ["dark", "slate", "islands", "minimal"],
+    updated: "2026-12-09",
+    background: "#2b2e36",
+    foreground: "#e6e8ec",
+    selection: "#3a3f4c",
+    cursor: "#8ab4f8",
+    ansi: [
+      "#343842", "#ee4447", "#18b47a", "#f5a524", "#8ab4f8", "#b894f6", "#4fd1c5", "#cdd2dc",
+      "#5c6272", "#ff6b6e", "#3dd69c", "#fbbf24", "#a8c7fa", "#d0b7ff", "#7de2d1", "#ffffff",
+    ],
+    colors: {
+      canvas: "#1e2026",
+      chrome: "#262930",
+      surface: "#2b2e36",
+      raised: "#343842",
+      code: "#21242b",
+      border: "#343842",
+      input: "#424754",
+      muted: "#a0a6b2",
+      dim: "#7a8090",
+      accent: "#8ab4f8",
+      accent_foreground: "#141820",
+      done: "#18b47a",
+      working: "#f5a524",
+      blocked: "#ee4447",
+      blue: "#8ab4f8",
+    },
+  },
+  {
+    id: "aurora-islands",
+    title: "Islands Violet",
+    author: "CodeyPacker · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Palet malam obsidian dengan aksen ungu elektrik terinspirasi pratinjau CodeyPacker Islands.",
+    tags: ["dark", "purple", "violet", "islands", "glow"],
+    updated: "2026-12-09",
+    background: "#12131c",
+    foreground: "#ebe8ff",
+    selection: "#3b2c63",
+    cursor: "#c084fc",
+    ansi: [
+      "#2d2a4a", "#f43f5e", "#34d399", "#fbbf24", "#60a5fa", "#c084fc", "#22d3ee", "#d8d4f2",
+      "#4c4775", "#fb7185", "#6ee7b7", "#fde047", "#93c5fd", "#d8b4fe", "#67e8f9", "#ffffff",
+    ],
+    colors: {
+      canvas: "#08080e",
+      chrome: "#11121c",
+      surface: "#151624",
+      raised: "#1e2033",
+      code: "#0e0f18",
+      border: "#2d2a4a",
+      input: "#3d3766",
+      muted: "#9d9ab8",
+      dim: "#6c698a",
+      accent: "#a855f7",
+      accent_foreground: "#ffffff",
+      done: "#34d399",
+      working: "#fbbf24",
+      blocked: "#f43f5e",
+      blue: "#818cf8",
+    },
+  },
 ];
 
 export const BUILTIN_LAYOUTS: LayoutSpec[] = [
@@ -636,13 +708,13 @@ export const BUILTIN_LAYOUTS: LayoutSpec[] = [
   {
     id: "islands",
     title: "Islands",
-    author: "herdr-gallery",
+    author: "CodeyPacker · herdr-gallery",
     kind: "community",
     source: "builtin",
-    description: "Setiap area menjadi pulau membulat mengambang di atas kanvas gelap dengan bayangan halus dan udara 12px.",
-    tags: ["dark", "cards", "islands", "floating"],
-    updated: "2026-12-07",
-    theme: "ink",
+    description: "Setiap panel mengambang sebagai kartu membulat 14px di atas kanvas dengan tab bar pill transparan, sudut bersih, dan pilihan palet Slate Dark atau Aurora Violet.",
+    tags: ["dark", "cards", "islands", "floating", "pills"],
+    updated: "2026-12-09",
+    theme: { light: "paper", dark: "slate-dark" },
     look: {
       monoFont: '"JetBrains Mono", ui-monospace, monospace',
       uiFont: '"Geist", system-ui, sans-serif',
@@ -657,8 +729,58 @@ export const BUILTIN_LAYOUTS: LayoutSpec[] = [
       rail: true,
       statusBar: true,
       density: "comfortable",
+      tabPills: "pills",
+      cardOpacity: "solid",
     },
     options: {
+      palette_mode: {
+        kind: "choice",
+        label: "Suasana & kanvas",
+        default: "slate",
+        choices: [
+          { value: "slate", label: "Slate Dark / Paper (Default)" },
+          { value: "aurora", label: "Aurora Violet (Preview)" },
+          { value: "ink", label: "Ink (Biru Malam)" },
+        ],
+        set: {
+          slate: { theme: { light: "paper", dark: "slate-dark" }, look: { backdrop: "" } },
+          aurora: {
+            theme: "aurora-islands",
+            look: {
+              backdrop: "radial-gradient(115% 85% at 88% -8%, rgba(168, 85, 247, 0.24), transparent 55%), radial-gradient(85% 75% at 10% 106%, rgba(129, 140, 248, 0.16), transparent 55%), #08080e",
+            },
+          },
+          ink: { theme: "ink", look: { backdrop: "" } },
+        },
+      },
+      tab_bar: {
+        kind: "choice",
+        label: "Gaya tab atas",
+        default: "pills",
+        choices: [
+          { value: "pills", label: "Pill terpisah" },
+          { value: "joined", label: "Pill gabung (divider)" },
+          { value: "default", label: "Bilah utuh" },
+        ],
+        set: {
+          pills: { structure: { tabPills: "pills" } },
+          joined: { structure: { tabPills: "joined" } },
+          default: { structure: { tabPills: "default" } },
+        },
+      },
+      card_opacity: {
+        kind: "choice",
+        label: "Opasitas kartu",
+        default: "solid",
+        choices: [
+          { value: "solid", label: "Solid (100%)" },
+          { value: "translucent", label: "Kaca transparan" },
+        ],
+        set: {
+          solid: { structure: { cardOpacity: "solid" } },
+          translucent: { structure: { cardOpacity: "translucent" } },
+        },
+      },
       island_gap: {
         kind: "choice",
         label: "Udara antar pulau",
@@ -684,7 +806,7 @@ export const BUILTIN_LAYOUTS: LayoutSpec[] = [
         },
       },
     },
-    recipe: "Terinspirasi Herdr Islands: sidebar, notebook, dan inspektur menjadi kartu terpisah dengan sudut 14px di atas --canvas.",
+    recipe: "Adaptasi MIT dari CodeyPacker/herdr-mods/islands: seluruh panel terpisah sebagai kartu 14px dengan header transparan ber-tab pill, pilihan palet Slate Dark/Paper atau Aurora Violet, serta mode pill gabung & kartu transparan.",
   },
   {
     id: "looseleaf",
@@ -1196,5 +1318,17 @@ export const BUILTIN_MODS: ModSpec[] = [
     updated: "2026-12-09",
     widget: "pixel-hq",
     recipe: "Memasang panggung Pixel HQ (#officeStage, ctrl+shift+i untuk buka/tutup) dengan renderer piksel prosedural MIT dari bnhan2710/pixel-hq.",
+  },
+  {
+    id: "islands-pills",
+    title: "Islands Pill Chrome",
+    author: "CodeyPacker · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Terapkan bilah atas transparan dengan tab berbentuk pill beraksen serta kartu kaki sidebar ala CodeyPacker/herdr-mods/islands di atas layout mana saja.",
+    slot: "style",
+    tags: ["islands", "pills", "chrome", "tabs"],
+    updated: "2026-12-09",
+    recipe: "Mengubah bilah atas menjadi kanvas transparan dengan tab pill & lencana brand mengambang ala CodeyPacker/herdr-mods/islands.",
   },
 ];

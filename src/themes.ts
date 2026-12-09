@@ -425,6 +425,8 @@ function validateLayoutPatch(raw: unknown, label: string): ValidationResult<Layo
     if (typeof s.officeWeather === "boolean") patch.structure.officeWeather = s.officeWeather;
     if (s.stage === "none" || s.stage === "office" || s.stage === "pixel-hq") patch.structure.stage = s.stage;
     if (typeof s.pixelHqMusic === "boolean") patch.structure.pixelHqMusic = s.pixelHqMusic;
+    if (s.tabPills === "default" || s.tabPills === "pills" || s.tabPills === "joined") patch.structure.tabPills = s.tabPills;
+    if (s.cardOpacity === "solid" || s.cardOpacity === "translucent") patch.structure.cardOpacity = s.cardOpacity;
   }
   return { ok: true, value: patch };
 }
@@ -749,6 +751,8 @@ function applyPatch(
     if (typeof patch.structure.officeWeather === "boolean") state.structure.officeWeather = patch.structure.officeWeather;
     if (patch.structure.stage !== undefined) state.structure.stage = patch.structure.stage;
     if (typeof patch.structure.pixelHqMusic === "boolean") state.structure.pixelHqMusic = patch.structure.pixelHqMusic;
+    if (patch.structure.tabPills !== undefined) state.structure.tabPills = patch.structure.tabPills;
+    if (patch.structure.cardOpacity !== undefined) state.structure.cardOpacity = patch.structure.cardOpacity;
   }
 }
 
@@ -805,6 +809,8 @@ export function resolveLook(catalog: GalleryCatalog, settings: LookSettings = {}
       officeWeather: layout.structure?.officeWeather ?? false,
       stage: layout.structure?.stage ?? (layout.structure?.office ? "office" : "none"),
       pixelHqMusic: layout.structure?.pixelHqMusic ?? false,
+      tabPills: layout.structure?.tabPills ?? "default",
+      cardOpacity: layout.structure?.cardOpacity ?? "solid",
     },
   };
 
