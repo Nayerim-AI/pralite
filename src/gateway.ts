@@ -242,6 +242,10 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     // ---- pantauan: beranda, chat asisten, item asisten, sistem
     const sp = url.searchParams;
     if (p === "/api/overview") return json(overview(h, { host: hostname, port: server.port }));
+    if (p === "/api/whatsnew") {
+      const { whatsNew } = await import("./whatsnew.ts");
+      return json(whatsNew({ since: sp.get("since"), limit: Math.min(Number(sp.get("limit") ?? 3) || 3, 20) }));
+    }
     if (p === "/api/chat/pulse") return json(chatPulse(h));
     if (p === "/api/chat/sessions") return json(chatSessions(h, { channel: sp.get("channel"), chat: sp.get("chat"), days: Number(sp.get("days") ?? 0) || undefined, limit: Number(sp.get("limit") ?? 200) }));
     if (p === "/api/chat/search") return json(chatSearch(h, sp.get("q") ?? ""));

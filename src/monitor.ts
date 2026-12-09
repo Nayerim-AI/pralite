@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { fireAt, Items, previewEvents, type Item } from "./assistant/items.ts";
 import { describeOffset, describeRepeat, parseAlerts } from "./recur.ts";
 import { channelsReport } from "./channels.ts";
-import { hasFts, kvGet, OUTBOX_SQL, type DB } from "./db.ts";
+import { ensureOutbox, hasFts, kvGet, type DB } from "./db.ts";
 import type { Harness } from "./harness.ts";
 import { writeAtomic } from "./memory.ts";
 import { canonicalModel, costUsd, priceFor } from "./pricing.ts";
@@ -32,14 +32,24 @@ function mustAsst(h: Harness): DB {
 
 const hasTable = (db: DB, name: string) => !!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
 const hasCol = (db: DB, table: string, col: string) => !!db.query(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(col);
-const ensureOutbox = (db: DB) => { if (!hasTable(db, "outbox")) db.exec(OUTBOX_SQL); };
 
-const channelOf = (s: { channel?: string | null; chat_id: string }) => s.channel ?? (s.chat_id === "cli" ? "cli" : s.chat_id === "web" ? "dashboard" : "telegram");
+const channelOf = (s: { channel?: string | null; chat_id: string }) =>
+  s.channel ?? (s.chat_id === "cli" ? "cli" : s.chat_id === "web" ? "dashboard" : s.chat_id.startsWith("dc:") ? "discord" : "telegram");
+
+/** chat_id yang boleh menerima pesan dari dashboard: Telegram (angka), terminal, dashboard, thread/DM Discord */
+export const CHAT_ID_RE = /^(-?\d+|cli|web|dc:\d+)$/;
 
 /** label chat: nama Telegram (disimpan bot), terminal, atau dashboard */
 export function chatLabel(db: DB, chatId: string): { name: string; username: string | null } {
   if (chatId === "cli") return { name: "terminal", username: null };
   if (chatId === "web") return { name: "dashboard", username: null };
+  if (chatId.startsWith("dc:")) {
+    try {
+      const v = JSON.parse(kvGet(db, `chat:${chatId}`) ?? "null");
+      if (v?.name) return { name: v.name, username: null };
+    } catch {}
+    return { name: `Discord ${chatId.slice(3)}`, username: null };
+  }
   try {
     const v = JSON.parse(kvGet(db, `chat:${chatId}`) ?? "null");
     if (v?.name || v?.username) return { name: v.name ?? `@${v.username}`, username: v.username ?? null };
@@ -141,12 +151,14 @@ export function chatTranscript(h: Harness, sessionId: string) {
       .all(s.chat_id, s.started_at - 60_000, next?.started_at ?? 8.64e15) as any[];
     for (const o of ob) {
       // ask yang sudah diproses sudah muncul sebagai pesan user biasa; tampilkan yang belum/gagal + semua "send"
-      if (o.mode === "ask" && o.status === "done") {
+      if (o.mode === "new" || o.mode === "notify") continue;
+      // yang sedang diproses juga sudah tercatat sebagai pesan user begitu run mulai → jangan tampil dobel
+      if (o.mode === "ask" && (o.status === "done" || o.status === "processing")) {
         const u = items.find((i) => i.kind === "user" && !i.via && i.text === o.text && i.at >= o.created_at - 5000);
-        if (u) u.via = "dashboard";
-        continue;
+        if (u) u.via = o.source ?? "dashboard";
+        if (u || o.status === "done") continue;
       }
-      items.push({ id: `ob${o.id}`, kind: "outbox", text: o.text, at: o.created_at, mode: o.mode, status: o.status, error: o.error });
+      items.push({ id: `ob${o.id}`, kind: "outbox", text: o.text, at: o.created_at, mode: o.mode, status: o.status, error: o.error, ...(o.source ? { via: o.source } : {}) });
     }
     items.sort((a, b) => a.at - b.at);
   }
@@ -158,8 +170,11 @@ export function chatTranscript(h: Harness, sessionId: string) {
     cost += c.cost || (price ? costUsd(price, { input: c.tin, output: c.tout, cacheRead: c.tcr, cacheWrite: c.tcw }) : 0);
   }
   const { system, ...rest } = s;
+  // asisten sedang memproses giliran di sesi ini (run jalan, atau pesan dashboard/Discord masih antre)
+  const run = db.query("SELECT status, heartbeat_at FROM runs WHERE id=?").get(s.run_id) as { status: string; heartbeat_at: number } | null;
+  const busy = (run?.status === "running" && Date.now() - (run.heartbeat_at ?? 0) < 60_000) || items.some((i) => i.kind === "outbox" && (i.status === "pending" || i.status === "processing"));
   return {
-    session: { ...rest, channel: channelOf(s), open: !s.closed_at, chat: chatLabel(db, s.chat_id), calls: calls.length, tokens, cost, systemChars: system?.length ?? 0 },
+    session: { ...rest, channel: channelOf(s), open: !s.closed_at, chat: chatLabel(db, s.chat_id), calls: calls.length, tokens, cost, systemChars: system?.length ?? 0, busy },
     items,
     neighbors: {
       prev: (db.query("SELECT id FROM chat_sessions WHERE chat_id=? AND started_at < ? ORDER BY started_at DESC LIMIT 1").get(s.chat_id, s.started_at) as any)?.id ?? null,
@@ -206,18 +221,18 @@ export function chatSearch(h: Harness, q: string, limit = 40) {
   });
 }
 
-/** pesan dari dashboard → outbox (diproses proses asisten) */
-export function chatSend(h: Harness, body: { chat_id?: string; mode?: string; text?: string }) {
+/** pesan dari dashboard (atau Discord, source="discord") → outbox (diproses proses asisten) */
+export function chatSend(h: Harness, body: { chat_id?: string; mode?: string; text?: string }, source?: "discord") {
   const db = mustAsst(h);
   const t = String(body.text ?? "").trim();
   const chat = String(body.chat_id ?? "").trim();
-  const mode = body.mode === "send" ? "send" : "ask";
+  const mode = body.mode === "send" ? "send" : body.mode === "new" ? "new" : "ask";
   if (!t) throw new Error("teks wajib");
   if (t.length > 8000) throw new Error("teks terlalu panjang (maks 8000)");
-  if (!/^(-?\d+|cli|web)$/.test(chat)) throw new Error("chat_id tidak valid");
+  if (!CHAT_ID_RE.test(chat)) throw new Error("chat_id tidak valid");
   if (mode === "send" && !/^-?\d+$/.test(chat)) throw new Error("kirim langsung hanya untuk chat Telegram");
   ensureOutbox(db);
-  const r = db.query("INSERT INTO outbox (chat_id, mode, text, status, created_at) VALUES (?,?,?,'pending',?)").run(chat, mode, t, Date.now());
+  const r = db.query("INSERT INTO outbox (chat_id, mode, text, status, created_at, source) VALUES (?,?,?,'pending',?,?)").run(chat, mode, t, Date.now(), source ?? null);
   return db.query("SELECT * FROM outbox WHERE id=?").get(Number(r.lastInsertRowid));
 }
 

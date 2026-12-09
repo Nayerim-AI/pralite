@@ -173,7 +173,7 @@ API juga menerima `Authorization: Bearer <token>`. Request yang mengubah data wa
 ## Discord
 
 1. Discord Developer Portal → New Application → **Bot** → Reset Token; aktifkan **Message Content Intent**.
-2. Undang bot (OAuth2 → URL Generator: scope `bot`, izin *Send Messages* + *Read Message History*).
+2. Undang bot (OAuth2 → URL Generator: scope `bot`, izin *Send Messages*, *Read Message History*, *Create Public Threads*, *Send Messages in Threads*).
 3. `bun src/cli.ts login discord --key <token-bot>` (atau env `DISCORD_BOT_TOKEN`).
 4. `pralite.config.json`:
    ```json
@@ -182,8 +182,12 @@ API juga menerima `Authorization: Bearer <token>`. Request yang mengubah data wa
    (Developer Mode → klik kanan nama → Copy User ID. Kalau belum diisi, bot membalas dengan ID Anda.)
 5. Jalankan `serve`. Notifikasi masuk ke channel: goal selesai/gagal/perlu review/budget habis/menunggu follow-up (beserta jamnya), follow-up jatuh tempo, run macet, dan lifecycle gateway (nyala/mau berhenti).
 
-Perintah (di channel itu atau DM ke bot, awali `!` atau mention bot):
-`!goal <judul> | <kriteria>` · `!status` · `!pause <id>` · `!resume <id>` · `!fu` · `!fu now <fu_id>` · `!help`
+Perintah (di channel itu, thread milik bot, atau DM ke bot, awali `!` atau mention bot):
+`!goal <judul> | <kriteria>` · `!chat [judul]` · `!new` · `!status` · `!pause [id]` · `!resume [id]` · `!fu` · `!fu now <fu_id>` · `!whatsnew` · `!help`
+
+**Thread tersambung ke sesi:**
+- **Thread goal** — tiap goal baru dapat thread sendiri. Progresnya (langkah selesai, follow-up, macet, status) masuk ke thread itu; status akhir juga diringkas di channel dengan tautan ke thread. Tulis biasa di thread = instruksi ke goal itu; `!pause`/`!resume`/`!status` tanpa ID berlaku untuk goal thread.
+- **Thread chat** — `!chat [judul]` membuat thread yang tersambung ke asisten pribadi (proses `pralite assistant`, sama seperti Telegram). Satu thread = satu chat dengan riwayat & memorinya sendiri, terlihat di halaman Chat dashboard (filter *Discord*) dan bisa dibalas dari sana. DM ke bot juga langsung jadi sesi asisten. `!new` memulai obrolan baru. Reminder dari chat Discord dikirim balik ke thread-nya; konfirmasi delegasi bertombol tetap lewat Telegram.
 
 ## Dashboard (ADE notebook)
 

@@ -154,13 +154,23 @@ CREATE TABLE IF NOT EXISTS outbox (
   error TEXT,
   created_at INTEGER NOT NULL,
   claimed_at INTEGER NOT NULL DEFAULT 0,
-  done_at INTEGER
+  done_at INTEGER,
+  source TEXT,                     -- asal pesan: NULL (dashboard) | discord
+  delivered_at INTEGER             -- balasan sudah diteruskan ke channel asal (Discord)
 );
 CREATE INDEX IF NOT EXISTS outbox_status ON outbox(status, id);
 `;
 
 /** DDL outbox untuk DB yang dibuka tanpa openDb (mis. DB asisten dibaca dari proses serve) */
 export const OUTBOX_SQL = SCHEMA.slice(SCHEMA.indexOf("CREATE TABLE IF NOT EXISTS outbox"));
+
+/** tabel outbox + kolom barunya (DB asisten bisa dibuat versi lama dan dibuka mentah oleh proses serve) */
+export function ensureOutbox(db: Database) {
+  db.exec(OUTBOX_SQL);
+  for (const sql of ["ALTER TABLE outbox ADD COLUMN source TEXT", "ALTER TABLE outbox ADD COLUMN delivered_at INTEGER"]) {
+    try { db.exec(sql); } catch {}
+  }
+}
 
 const FTS = "CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(content, role UNINDEXED, session_id UNINDEXED, at UNINDEXED)";
 
@@ -187,6 +197,9 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
     "ALTER TABLE items ADD COLUMN alerts_sent INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE items ADD COLUMN fire_at INTEGER",
     "ALTER TABLE items ADD COLUMN fired INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE outbox ADD COLUMN source TEXT",
+    "ALTER TABLE outbox ADD COLUMN delivered_at INTEGER",
+    "ALTER TABLE goals ADD COLUMN wake_at INTEGER",
   ]) {
     try { db.exec(sql); } catch {}
   }

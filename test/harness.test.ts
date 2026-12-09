@@ -23,7 +23,7 @@ function ws(over: any = {}): Config {
     authFile: join(d, "auth.json"),
     homeDir: join(d, "home"),
     provider: { order: ["mock"] } as any,
-    watcher: { heartbeatMs: 50, stallMs: 400, tickMs: 50, leaseMs: 1000, maxRetriesPerBead: 3 },
+    watcher: { heartbeatMs: 50, stallMs: 400, llmStallMs: 800, tickMs: 50, leaseMs: 1000, maxRetriesPerBead: 3 },
     ...over,
   });
 }

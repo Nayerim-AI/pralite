@@ -1,0 +1,319 @@
+// Chat dashboard interaktif, goal tahan gangguan provider, thread Discord ↔ sesi, tipografi Telegram.
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { untilAborted } from "../src/agent/loop.ts";
+import { loadConfig, type Config } from "../src/config.ts";
+import { providerBackoffMs } from "../src/goals.ts";
+import { Harness } from "../src/harness.ts";
+import { mdToTelegramHtml, splitMarkdown } from "../src/integrations/tg-format.ts";
+import { chatSend, chatSessions, chatTranscript } from "../src/monitor.ts";
+import { ProviderError, type ChatRequest, type ChatResponse, type Msg, type Provider } from "../src/providers/types.ts";
+
+const cleanup: (() => void)[] = [];
+afterEach(() => { for (const f of cleanup.splice(0).reverse()) try { f(); } catch {} });
+const tmp = () => {
+  const d = mkdtempSync(join(tmpdir(), "pralite-ia-"));
+  cleanup.push(() => rmSync(d, { recursive: true, force: true }));
+  return d;
+};
+let n = 0;
+const call = (name: string, args: object) => ({ id: `c${++n}`, name, args: JSON.stringify(args) });
+const res = (text: string, toolCalls: any[] = []): ChatResponse => ({ text, toolCalls, usage: { input: 10, output: 5 } });
+
+function wsCfg(over: any = {}): Config {
+  const home = tmp();
+  return loadConfig(tmp(), {
+    homeDir: home,
+    authFile: join(home, "auth.json"),
+    provider: { order: ["mock"] } as any,
+    watcher: { heartbeatMs: 50, stallMs: 5000, llmStallMs: 5000, tickMs: 50, leaseMs: 1000, maxRetriesPerBead: 3 },
+    ...over,
+  });
+}
+
+/** goal satu langkah: plan → work → review; `failWork` kali pertama kerja gagal karena provider */
+class GoalMock implements Provider {
+  name = "mock";
+  model = "mock-1";
+  failWork: ProviderError[] = [];
+  available() { return true; }
+  async chat(req: ChatRequest): Promise<ChatResponse> {
+    const mode = /Mode: (\w+)/.exec(req.system)?.[1];
+    const ms = req.messages;
+    const tools = ms.filter((m) => m.role === "tool") as Extract<Msg, { role: "tool" }>[];
+    if (!req.tools.length) return res("ringkasan");
+    if (mode === "plan") return tools.length ? res("rencana siap") : res("", [call("bead_create", { title: "Tulis A", description: "buat a.txt" })]);
+    if (mode === "work") {
+      const err = this.failWork.shift();
+      if (err) throw err;
+      const id = /## BEAD AKTIF (\S+)/.exec(req.system)![1];
+      if (tools.some((t) => t.name === "bead_close")) return res("selesai");
+      return res("", [call("bead_close", { id, reason: "a.txt dibuat" })]);
+    }
+    if (mode === "review") return res("", [call("goal_complete", { met: true, reason: "beres" })]);
+    return res("ok");
+  }
+}
+
+describe("tipografi Telegram", () => {
+  test("markdown → HTML Telegram: tebal, kode, daftar, judul, tautan, tabel; snake_case aman", () => {
+    const html = mdToTelegramHtml([
+      "## Ringkasan",
+      "Ini **penting** dan `bun test` <ok> & *miring*.",
+      "- satu",
+      "  - dua",
+      "1. langkah",
+      "- [x] beres",
+      "file_name_ini tetap, 2*3*4 juga",
+      "[docs](https://example.com/a?b=1&c=2)",
+      "> kutipan",
+      "| a | bb |",
+      "|---|----|",
+      "| 1 | 22 |",
+      "```ts",
+      "const x = a < b && c;",
+      "```",
+    ].join("\n"));
+    expect(html).toContain("<b>Ringkasan</b>");
+    expect(html).toContain("Ini <b>penting</b> dan <code>bun test</code> &lt;ok&gt; &amp; <i>miring</i>.");
+    expect(html).toContain("• satu\n   • dua");
+    expect(html).toContain("1. langkah");
+    expect(html).toContain("☑ beres");
+    expect(html).toContain("file_name_ini tetap, 2*3*4 juga");
+    expect(html).toContain('<a href="https://example.com/a?b=1&amp;c=2">docs</a>');
+    expect(html).toContain("<blockquote>kutipan</blockquote>");
+    expect(html).toContain("<pre>a  bb\n─  ──\n1  22</pre>");
+    expect(html).toContain('<pre><code class="language-ts">const x = a &lt; b &amp;&amp; c;</code></pre>');
+  });
+
+  test("pesan panjang dipecah di batas baris, blok kode ditutup & dibuka lagi", () => {
+    const body = Array.from({ length: 40 }, (_, i) => `baris ${i}`).join("\n");
+    const parts = splitMarkdown(`awal\n\`\`\`\n${body}\n\`\`\`\nakhir`, 120);
+    expect(parts.length).toBeGreaterThan(2);
+    for (const p of parts) {
+      expect(p.length).toBeLessThanOrEqual(130);
+      expect((p.match(/```/g) ?? []).length % 2).toBe(0);
+    }
+    expect(parts.join("\n")).toContain("baris 39");
+  });
+
+  test("dikirim dengan parse_mode HTML; kalau ditolak Telegram, diulang sebagai teks polos", async () => {
+    const { sendTelegramMessage } = await import("../src/integrations/telegram.ts");
+    const bodies: any[] = [];
+    let reject = true;
+    const fetcher = (async (_url: string, init: any) => {
+      const b = JSON.parse(init.body);
+      bodies.push(b);
+      if (b.parse_mode && reject) return new Response(JSON.stringify({ ok: false, description: "Bad Request: can't parse entities" }), { status: 400 });
+      return new Response(JSON.stringify({ ok: true, result: {} }));
+    }) as any;
+    await sendTelegramMessage("T", "42", "**halo**", undefined, fetcher);
+    expect(bodies[0]).toMatchObject({ chat_id: "42", text: "<b>halo</b>", parse_mode: "HTML" });
+    expect(bodies[1].parse_mode).toBeUndefined();
+    expect(bodies[1].text).toBe("**halo**");
+    reject = false;
+    bodies.length = 0;
+    await sendTelegramMessage("T", "42", "biasa", undefined, fetcher);
+    expect(bodies).toHaveLength(1);
+  });
+});
+
+describe("goal tahan gangguan provider", () => {
+  test("kena limit → waiting + wake_at, run tidak dihitung gagal; dibangunkan → selesai", async () => {
+    const mock = new GoalMock();
+    mock.failWork.push(new ProviderError("ChatGPT HTTP 429: usage limit", "limit", "mock"));
+    const h = new Harness(wsCfg(), { providers: { mock } });
+    cleanup.push(() => { h.stop(); h.db.close(); });
+    const g = h.goals.create({ title: "Buat A" });
+    await h.goals.start(g.id);
+    let cur = h.goals.get(g.id)!;
+    expect(cur.status).toBe("waiting");
+    expect(cur.wake_at).toBeGreaterThan(Date.now() + 5 * 60_000);
+    expect(cur.last_error).toMatch(/batas pemakaian.*dicoba lagi otomatis/);
+    const run = h.db.query("SELECT status FROM runs WHERE goal_id=? AND kind='work'").get(g.id) as any;
+    expect(run.status).toBe("interrupted");
+    expect(h.bus.recent(100).some((e) => e.type === "goal.provider_wait")).toBe(true);
+
+    expect(h.goals.wakeDue(Date.now())).toBe(0); // belum waktunya
+    h.db.query("UPDATE goals SET wake_at=? WHERE id=?").run(Date.now() - 1, g.id);
+    expect(h.goals.wakeDue()).toBe(1);
+    for (let i = 0; i < 100 && h.goals.get(g.id)!.status !== "done"; i++) await Bun.sleep(20);
+    cur = h.goals.get(g.id)!;
+    expect(cur.status).toBe("done");
+    expect(cur.wake_at).toBeNull();
+    const runs = h.db.query("SELECT status, attempt FROM runs WHERE goal_id=? AND kind='work'").all(g.id) as any[];
+    expect(runs).toHaveLength(1); // run yang sama dilanjutkan, bukan diulang dari nol
+    expect(runs[0]).toMatchObject({ status: "done", attempt: 2 });
+  });
+
+  test("belum login → paused dengan pesan jelas", async () => {
+    const mock = new GoalMock();
+    mock.failWork.push(new ProviderError("ChatGPT belum login (pralite login chatgpt)", "auth", "mock"));
+    const h = new Harness(wsCfg(), { providers: { mock } });
+    cleanup.push(() => { h.stop(); h.db.close(); });
+    const g = h.goals.create({ title: "Buat A" });
+    await h.goals.start(g.id);
+    const cur = h.goals.get(g.id)!;
+    expect(cur.status).toBe("paused");
+    expect(cur.last_error).toMatch(/login dulu, lalu klik lanjutkan/);
+  });
+
+  test("jeda bertingkat: limit lebih lama dari gangguan sesaat, ada batas atas", () => {
+    expect(providerBackoffMs("transient", 0)).toBe(60_000);
+    expect(providerBackoffMs("limit", 0)).toBe(600_000);
+    expect(providerBackoffMs("limit", 10)).toBe(2 * 3600_000);
+    expect(providerBackoffMs("transient", 10)).toBe(30 * 60_000);
+  });
+
+  test("provider/tool yang mengabaikan abort tidak menggantung run", async () => {
+    const ctl = new AbortController();
+    const never = new Promise<string>(() => {});
+    const p = untilAborted(never, ctl.signal);
+    ctl.abort("stall");
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    expect(await untilAborted(Promise.resolve(5), new AbortController().signal)).toBe(5);
+  });
+});
+
+async function setupAssistant(over: any = {}, reply?: (req: ChatRequest) => Promise<ChatResponse> | ChatResponse) {
+  const home = tmp();
+  const cfg = loadConfig(tmp(), { homeDir: home, authFile: join(home, "auth.json"), provider: { order: ["mock"] } as any, ...over });
+  const h = new Harness(cfg, { providers: { mock: { name: "mock", model: "m", available: () => true, chat: async () => res("ok") } } });
+  cleanup.push(() => { h.stop(); h.db.close(); });
+  const { Assistant } = await import("../src/assistant/assistant.ts");
+  const p: Provider = { name: "mock", model: "m", available: () => true, chat: async (req) => (reply ? reply(req) : res("siap bos")) };
+  const a = Assistant.load({ homeDir: home, provider: { order: ["mock"] } as any, telegram: { allowUsers: ["42"], allowChats: [] }, assistant: { hostWorkers: false } as any }, { providers: { mock: p } as any });
+  cleanup.push(() => a.close());
+  return { h, a };
+}
+
+describe("chat dashboard interaktif", () => {
+  test("sesi baru langsung terlihat & ditandai sibuk selama asisten memproses", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { h, a } = await setupAssistant({}, async () => { await gate; return res("udah kepikiran"); });
+    chatSend(h, { chat_id: "web", text: "halo dari web" });
+    a.processOutbox();
+    for (let i = 0; i < 50 && !chatSessions(h).sessions.length; i++) await Bun.sleep(10);
+    const s = chatSessions(h).sessions[0];
+    expect(s).toMatchObject({ chat_id: "web", channel: "dashboard" });
+    const t = chatTranscript(h, s.id);
+    expect(t.session.busy).toBe(true);
+    // pesan yang sedang diproses tampil sekali saja (sebagai pesan user), bukan dobel dengan kartu outbox
+    expect(t.items.filter((i) => i.text === "halo dari web")).toHaveLength(1);
+    release();
+    for (let i = 0; i < 100 && chatTranscript(h, s.id).session.busy; i++) await Bun.sleep(10);
+    const t2 = chatTranscript(h, s.id);
+    expect(t2.session.busy).toBe(false);
+    expect(t2.items.map((i) => i.text)).toEqual(["halo dari web", "udah kepikiran"]);
+    expect(t2.items[0].via).toBe("dashboard");
+  });
+});
+
+describe("thread Discord ↔ sesi", () => {
+  function fakeDiscord() {
+    const calls: { method: string; path: string; body: any }[] = [];
+    let id = 100;
+    const fetcher = (async (url: string, init: any) => {
+      const path = url.replace("https://discord.com/api/v10", "");
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      calls.push({ method: init.method, path, body });
+      if (path.endsWith("/typing")) return new Response(null, { status: 204 });
+      return new Response(JSON.stringify({ id: String(++id) }));
+    }) as any;
+    return { calls, fetcher };
+  }
+
+  test("!chat membuat thread yang tersambung ke sesi asisten; balasan dikirim balik ke thread", async () => {
+    const { h, a } = await setupAssistant({ discord: { allowUsers: ["7"], notify: true, channelId: "c1" } }, () => res("**siap**, dicatat"));
+    const { Discord } = await import("../src/integrations/discord.ts");
+    const f = fakeDiscord();
+    const d = new Discord(h, "x", f.fetcher);
+    expect(await d.handle("chat ide proyek", "7", { channelId: "c1", messageId: "m1" })).toBeUndefined();
+    const mk = f.calls.find((c) => c.path === "/channels/c1/messages/m1/threads")!;
+    expect(mk.body.name).toBe("💬 ide proyek");
+    const thread = "101";
+    expect(d.threadLink(thread)).toEqual({ kind: "chat" });
+
+    // teks biasa di thread → outbox asisten (chat dc:<thread>)
+    expect(await d.plain("ingetin jam 3", { id: "7" }, { channelId: thread, link: { kind: "chat" } })).toBeUndefined();
+    expect(await d.plain("halo", { id: "99" }, { channelId: thread, link: { kind: "chat" } })).toBeUndefined(); // bukan allowUsers: diam
+    a.processOutbox();
+    for (let i = 0; i < 100 && !(a.h.db.query("SELECT 1 FROM outbox WHERE status='done'").get()); i++) await Bun.sleep(10);
+    await d.pollReplies();
+    const sent = f.calls.filter((c) => c.path === `/channels/${thread}/messages`).map((c) => c.body.content);
+    expect(sent.at(-1)).toBe("**siap**, dicatat");
+    await d.pollReplies(); // tidak terkirim dua kali
+    expect(f.calls.filter((c) => c.path === `/channels/${thread}/messages`).map((c) => c.body.content).filter((x) => x === "**siap**, dicatat")).toHaveLength(1);
+
+    // sesi tercatat sebagai channel discord dengan nama thread
+    const s = chatSessions(h).sessions.find((x) => x.chat_id === `dc:${thread}`)!;
+    expect(s.channel).toBe("discord");
+    expect(s.chat.name).toBe("# 💬 ide proyek");
+
+    // dari dashboard ke sesi Discord: pesannya ikut ditampilkan di thread sebelum balasan
+    chatSend(h, { chat_id: `dc:${thread}`, text: "tambah satu lagi" });
+    a.processOutbox();
+    for (let i = 0; i < 100 && (a.h.db.query("SELECT COUNT(*) n FROM outbox WHERE status='done'").get() as any).n < 2; i++) await Bun.sleep(10);
+    await d.pollReplies();
+    const after = f.calls.filter((c) => c.path === `/channels/${thread}/messages`).map((c) => c.body.content);
+    expect(after.slice(-2)).toEqual(["💻 dari dashboard: tambah satu lagi", "**siap**, dicatat"]);
+  });
+
+  test("goal baru mendapat thread; teks biasa di thread = instruksi; status akhir diringkas di channel", async () => {
+    const { h } = await setupAssistant({ discord: { allowUsers: ["7"], notify: true, channelId: "c1" } });
+    const { Discord } = await import("../src/integrations/discord.ts");
+    const f = fakeDiscord();
+    const d = new Discord(h, "x", f.fetcher);
+    (d as any).off = h.bus.on((e) => void (d as any).notify(e));
+    const g = h.goals.create({ title: "Riset vendor CCTV", criteria: "ada tabel perbandingan", status: "paused" });
+    for (let i = 0; i < 50 && !d.goalThread(g.id); i++) await Bun.sleep(10);
+    const thread = d.goalThread(g.id)!;
+    expect(thread).toBeTruthy();
+    expect(f.calls.some((c) => c.path.startsWith("/channels/c1/messages/") && c.path.endsWith("/threads") && c.body.name === "🎯 Riset vendor CCTV")).toBe(true);
+    expect(d.threadLink(thread)).toEqual({ kind: "goal", goal: g.id });
+
+    const r = await d.plain("fokus ke merek lokal", { id: "7" }, { channelId: thread, link: { kind: "goal", goal: g.id } });
+    expect(r).toMatch(/langkah baru/);
+    expect(await d.handle("pause", "7", { channelId: thread, link: { kind: "goal", goal: g.id } })).toContain(g.id);
+    expect(await d.handle("status", "7", { channelId: thread, link: { kind: "goal", goal: g.id } })).toContain("Riset vendor CCTV");
+
+    h.goals.setStatus(g.id, "needs_review", { last_error: "butuh keputusan" });
+    for (let i = 0; i < 50 && !f.calls.some((c) => c.path === "/channels/c1/messages" && String(c.body.content).includes(`<#${thread}>`)); i++) await Bun.sleep(10);
+    const inThread = f.calls.filter((c) => c.path === `/channels/${thread}/messages`).map((c) => c.body.content);
+    expect(inThread.some((t) => t.includes("perlu review") && t.includes("butuh keputusan"))).toBe(true);
+    expect(f.calls.some((c) => c.path === "/channels/c1/messages" && String(c.body.content).includes(`detail di <#${thread}>`))).toBe(true);
+    d.stop();
+  });
+
+  test("reminder dari chat Discord dititipkan di outbox untuk bot Discord", async () => {
+    const { a } = await setupAssistant();
+    await a.out("dc:55", "⏰ minum obat", [[{ text: "✓", data: "x" }]]);
+    const row = a.h.db.query("SELECT mode, status, reply, delivered_at FROM outbox WHERE chat_id='dc:55'").get() as any;
+    expect(row).toMatchObject({ mode: "notify", status: "done", reply: "⏰ minum obat", delivered_at: null });
+  });
+});
+
+describe("yang baru (catatan rilis)", () => {
+  test("CHANGELOG dipecah per versi; sejak versi lama; teks ringkas", async () => {
+    const { parseChangelog, whatsNew, whatsNewText, compareVersion, loadReleases } = await import("../src/whatsnew.ts");
+    const md = [
+      "# Changelog", "", "## [Belum dirilis]", "", "- rahasia dapur", "",
+      "## [0.12.0] — 2026-12-10", "", "### Ditambahkan", "- **chat** interaktif", "",
+      "## [0.11.0] — 2026-12-09", "", "- sistem sendiri", "",
+      "## [0.10.0] — 2026-12-08", "", "- effort", "",
+      "[Belum dirilis]: https://github.com/x/y/compare/v0.12.0...HEAD", "[0.12.0]: https://github.com/x/y/compare/v0.11.0...v0.12.0",
+    ].join("\n");
+    const rel = parseChangelog(md);
+    expect(rel.map((r) => [r.version, r.date])).toEqual([["0.12.0", "2026-12-10"], ["0.11.0", "2026-12-09"], ["0.10.0", "2026-12-08"]]);
+    expect(rel[2].body).toBe("- effort");
+    expect(whatsNew({ since: "0.10.0", current: "0.12.0", releases: rel }).releases.map((r) => r.version)).toEqual(["0.12.0", "0.11.0"]);
+    expect(whatsNew({ current: "0.11.0", releases: rel, limit: 1 }).releases.map((r) => r.version)).toEqual(["0.11.0"]);
+    expect(whatsNewText(rel.slice(0, 1))).toContain("🆕 **Pralite 0.12.0** (2026-12-10)");
+    expect(compareVersion("0.10.0", "0.9.9")).toBeGreaterThan(0);
+    // CHANGELOG repo sendiri terbaca dan punya versi yang sedang berjalan (atau lebih lama)
+    expect(loadReleases().length).toBeGreaterThan(5);
+  });
+});

@@ -3,18 +3,28 @@
  *
  * - Notifikasi ke `discord.channelId`: goal selesai / gagal / perlu review / budget habis /
  *   menunggu follow-up (beserta jam follow-up), follow-up jatuh tempo, run macet.
- * - Perintah (di channel itu atau DM ke bot), awali `!` atau mention bot:
+ * - **Thread per goal**: tiap goal baru mendapat thread sendiri di channel itu. Progres goal (langkah selesai,
+ *   follow-up, macet, status) masuk ke thread; status akhir juga diringkas di channel. Teks biasa di thread
+ *   goal = instruksi ke goal itu (sama seperti `!i`); `!pause` / `!resume` tanpa ID berlaku untuk goal thread.
+ * - **Thread chat = sesi asisten**: `!chat [judul]` membuat thread yang tersambung ke sesi asisten pribadi
+ *   (proses `pralite assistant`, sama seperti Telegram). Tiap thread = satu chat (`dc:<thread>`), riwayat &
+ *   memorinya utuh dan terlihat di halaman Chat dashboard. DM ke bot juga langsung jadi sesi asisten.
+ *   Pesan diteruskan lewat outbox DB asisten; balasannya dikirim balik ke thread oleh proses ini.
+ * - Perintah (di channel itu, thread milik bot, atau DM), awali `!` atau mention bot:
  *     !goal <judul> [| kriteria selesai]    !status    !pause <id>    !resume <id>
- *     !fu                                   !fu now <fu_id>           !help
- * - Hanya user di `discord.allowUsers` yang boleh memberi perintah: perintah = akses agen
+ *     !chat [judul]    !new    !fu    !fu now <fu_id>    !help
+ * - Hanya user di `discord.allowUsers` yang boleh memberi perintah/ngobrol: perintah = akses agen
  *   (yang bisa menjalankan shell di mesin ini).
  *
  * Setup bot: Discord Developer Portal → New Application → Bot → Reset Token, aktifkan
- * "Message Content Intent", undang bot ke server (scope bot, izin Send Messages + Read Message History).
+ * "Message Content Intent", undang bot ke server (scope bot, izin Send Messages, Read Message History,
+ * Create Public Threads, Send Messages in Threads).
  */
 import type { HarnessEvent } from "../events.ts";
 import { setChannelState } from "../channels.ts";
+import { ensureOutbox, kvGet, kvSet, type DB } from "../db.ts";
 import type { Harness } from "../harness.ts";
+import { assistantDb, chatSend } from "../monitor.ts";
 import { VERSION } from "../version.ts";
 
 const API = "https://discord.com/api/v10";
@@ -33,18 +43,37 @@ const STATUS_TEXT: Record<string, string> = {
   needs_review: "🟠 perlu review",
   budget_exhausted: "💸 budget habis",
   cancelled: "🚫 dibatalkan",
-  waiting: "⏳ menunggu follow-up",
+  waiting: "⏳ menunggu",
 };
+/** status akhir yang juga diringkas di channel utama (bukan hanya di thread goal) */
+const FINAL = new Set(["done", "failed", "needs_review", "budget_exhausted", "cancelled"]);
+const TYPING_EVERY_MS = 8000;
+/** balasan outbox yang lebih tua dari ini tidak dikirim lagi (mis. setelah bot lama mati) */
+const STALE_REPLY_MS = 6 * 3600_000;
 
 const when = (ms: number) => `<t:${Math.floor(ms / 1000)}:f> (<t:${Math.floor(ms / 1000)}:R>)`;
+
+export type ThreadLink = { kind: "goal"; goal: string } | { kind: "chat" };
+export interface MsgCtx {
+  channelId: string;
+  messageId?: string;
+  dm?: boolean;
+  link?: ThreadLink;
+}
 
 export class Discord {
   private ws?: WebSocket;
   private hb?: ReturnType<typeof setInterval>;
+  private poller?: ReturnType<typeof setInterval>;
   private seq: number | null = null;
   private stopped = false;
   private botId?: string;
   private off?: () => void;
+  /** thread goal yang sedang dibuat → event goal berikutnya menunggu thread-nya siap */
+  private goalThreads = new Map<string, Promise<string | undefined>>();
+  private typingAt = new Map<string, number>();
+  private outboxReady = new WeakSet<DB>();
+  private polling = false;
 
   constructor(
     private h: Harness,
@@ -55,11 +84,13 @@ export class Discord {
   start() {
     this.connect();
     if (this.h.cfg.discord.notify && this.h.cfg.discord.channelId) this.off = this.h.bus.on((e) => void this.notify(e));
+    this.poller = setInterval(() => void this.pollReplies(), 1500);
   }
 
   stop() {
     this.stopped = true;
     this.off?.();
+    clearInterval(this.poller);
     setChannelState(this.h.db, "discord", { status: "stopped" });
     clearInterval(this.hb);
     this.ws?.close(1000);
@@ -107,41 +138,191 @@ export class Discord {
   }
 
   // ---------- REST ----------
-  async send(channelId: string, content: string, replyTo?: string) {
+  private async api(method: string, path: string, body?: unknown): Promise<any> {
+    const r = await this.fetcher(`${API}${path}`, {
+      method,
+      headers: { authorization: `Bot ${this.token}`, "content-type": "application/json", "user-agent": `DiscordBot (https://github.com/Nayerim-AI/pralite, ${VERSION})` },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (!r.ok) {
+      const err = `HTTP ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`;
+      this.h.bus.emit("discord.error", {}, { error: err, path });
+      throw new Error(`Discord ${err}`);
+    }
+    return r.status === 204 ? null : r.json().catch(() => null);
+  }
+
+  /** kirim pesan (dipecah per 1900 karakter); kembalikan ID pesan pertama */
+  async send(channelId: string, content: string, replyTo?: string): Promise<string | undefined> {
+    let first: string | undefined;
     for (let i = 0; i < content.length || i === 0; i += 1900) {
-      const r = await this.fetcher(`${API}/channels/${channelId}/messages`, {
-        method: "POST",
-        headers: { authorization: `Bot ${this.token}`, "content-type": "application/json", "user-agent": `DiscordBot (https://github.com/Nayerim-AI/pralite, ${VERSION})` },
-        body: JSON.stringify({
-          content: content.slice(i, i + 1900),
-          allowed_mentions: { parse: [] },
-          ...(replyTo && i === 0 ? { message_reference: { message_id: replyTo, fail_if_not_exists: false } } : {}),
-        }),
-      });
-      if (!r.ok) this.h.bus.emit("discord.error", {}, { error: `HTTP ${r.status}: ${(await r.text()).slice(0, 200)}` });
+      const m = await this.api("POST", `/channels/${channelId}/messages`, {
+        content: content.slice(i, i + 1900),
+        allowed_mentions: { parse: [] },
+        ...(replyTo && i === 0 ? { message_reference: { message_id: replyTo, fail_if_not_exists: false } } : {}),
+      }).catch(() => null);
+      first ??= m?.id;
+    }
+    return first;
+  }
+
+  /** thread publik dari sebuah pesan (atau berdiri sendiri kalau tanpa pesan) → ID thread */
+  async createThread(channelId: string, name: string, fromMessageId?: string): Promise<string> {
+    const clean = name.replace(/\s+/g, " ").trim().slice(0, 95) || "pralite";
+    const t = fromMessageId
+      ? await this.api("POST", `/channels/${channelId}/messages/${fromMessageId}/threads`, { name: clean, auto_archive_duration: 1440 })
+      : await this.api("POST", `/channels/${channelId}/threads`, { name: clean, auto_archive_duration: 1440, type: 11 });
+    return String(t.id);
+  }
+
+  private typing(channelId: string) {
+    const last = this.typingAt.get(channelId) ?? 0;
+    if (Date.now() - last < TYPING_EVERY_MS) return;
+    this.typingAt.set(channelId, Date.now());
+    void this.api("POST", `/channels/${channelId}/typing`).catch(() => {});
+  }
+
+  // ---------- thread ↔ sesi ----------
+  threadLink(channelId: string): ThreadLink | undefined {
+    try {
+      return JSON.parse(kvGet(this.h.db, `discord:thread:${channelId}`) ?? "null") ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  linkThread(threadId: string, link: ThreadLink) {
+    kvSet(this.h.db, `discord:thread:${threadId}`, JSON.stringify(link));
+    if (link.kind === "goal") kvSet(this.h.db, `discord:goal:${link.goal}`, threadId);
+  }
+  goalThread(goalId: string): string | undefined {
+    return kvGet(this.h.db, `discord:goal:${goalId}`) ?? undefined;
+  }
+
+  /** buat thread untuk goal baru (sekali), dari pesan pengumuman di channel */
+  private openGoalThread(goalId: string): Promise<string | undefined> {
+    const existing = this.goalThreads.get(goalId);
+    if (existing) return existing;
+    const p = (async () => {
+      const known = this.goalThread(goalId);
+      if (known) return known;
+      const ch = this.h.cfg.discord.channelId;
+      const g = this.h.goals.get(goalId);
+      if (!ch || !g) return undefined;
+      const origin = g.origin === "assistant" ? " · dari asisten" : "";
+      const msgId = await this.send(ch, `🚀 Goal baru — **${g.title.slice(0, 120)}** (\`${g.id}\` · ${g.profile ?? "coder"}${origin})`);
+      if (!msgId) return undefined;
+      const thread = await this.createThread(ch, `🎯 ${g.title}`, msgId).catch(() => undefined);
+      if (!thread) return undefined;
+      this.linkThread(thread, { kind: "goal", goal: goalId });
+      await this.send(
+        thread,
+        [
+          `**Kriteria selesai**\n${g.criteria.slice(0, 1200)}`,
+          "",
+          "Progres goal ini dikabarkan di thread ini. Tulis biasa di sini untuk memberi instruksi ke agen; `!pause` / `!resume` / `!status` juga berlaku untuk goal ini.",
+        ].join("\n"),
+      );
+      return thread;
+    })().catch(() => undefined);
+    this.goalThreads.set(goalId, p);
+    return p;
+  }
+
+  /** teruskan pesan ke sesi asisten (outbox DB asisten); balasan dikirim oleh pollReplies */
+  private toAssistant(channelId: string, text: string, label: string, mode: "ask" | "new" = "ask"): string | undefined {
+    const db = assistantDb(this.h);
+    if (!db) return "⚠ Asisten belum pernah dijalankan di mesin ini — jalankan `pralite assistant` dulu.";
+    this.ensureOutboxOnce(db);
+    const chat = `dc:${channelId}`;
+    chatSend(this.h, { chat_id: chat, mode, text: text || "/new" }, "discord");
+    try {
+      // nama thread dicatat saat !chat; jangan ditimpa label generik
+      if (!kvGet(db, `chat:${chat}`)) kvSet(db, `chat:${chat}`, JSON.stringify({ name: label, username: null, type: "discord" }));
+    } catch {}
+    this.typing(channelId);
+    return undefined;
+  }
+
+  private ensureOutboxOnce(db: DB) {
+    if (this.outboxReady.has(db)) return;
+    try { ensureOutbox(db); } catch {}
+    this.outboxReady.add(db);
+  }
+
+  /** balasan asisten untuk chat Discord (dc:*) yang belum diteruskan → kirim ke thread/DM asalnya */
+  async pollReplies() {
+    if (this.polling) return;
+    const db = assistantDb(this.h);
+    if (!db) return;
+    this.polling = true;
+    try {
+      this.ensureOutboxOnce(db);
+      const rows = db
+        .query("SELECT id, chat_id, mode, text, status, reply, error, source, done_at FROM outbox WHERE chat_id LIKE 'dc:%' AND delivered_at IS NULL ORDER BY id LIMIT 20")
+        .all() as { id: number; chat_id: string; mode: string; text: string; status: string; reply: string | null; error: string | null; source: string | null; done_at: number | null }[];
+      for (const r of rows) {
+        const channel = r.chat_id.slice(3);
+        if (r.status === "pending" || r.status === "processing") {
+          this.typing(channel);
+          continue;
+        }
+        // klaim dulu supaya dua proses serve tidak mengirim dobel
+        if (db.query("UPDATE outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL").run(Date.now(), r.id).changes !== 1) continue;
+        if (Date.now() - (r.done_at ?? 0) > STALE_REPLY_MS) continue;
+        if (r.source !== "discord" && r.mode === "ask") await this.send(channel, `💻 dari dashboard: ${r.text}`);
+        const msg = r.status === "done" ? (r.reply ?? "") : `⚠ Asisten gagal memproses: ${r.error ?? "?"}`;
+        if (msg.trim()) await this.send(channel, msg);
+      }
+    } catch (e: any) {
+      this.h.bus.emit("discord.error", {}, { error: `outbox: ${e?.message ?? e}` });
+    } finally {
+      this.polling = false;
     }
   }
 
+  // ---------- pesan masuk ----------
   private async onMessage(d: any) {
     if (d.author?.bot) return;
     const dm = !d.guild_id;
     const ch = this.h.cfg.discord.channelId;
-    if (!dm && ch && d.channel_id !== ch) return;
-    let text: string = d.content ?? "";
+    const link = this.threadLink(d.channel_id);
+    if (!dm && ch && d.channel_id !== ch && !link) return;
+    let text: string = (d.content ?? "").trim();
     const mention = this.botId && new RegExp(`^<@!?${this.botId}>\\s*`);
     if (mention && mention.test(text)) text = text.replace(mention, "!");
-    if (!text.startsWith("!")) return;
-    const reply = await this.handle(text.slice(1).trim(), d.author.id).catch((e) => `⚠ ${e?.message ?? e}`);
+    const ctx: MsgCtx = { channelId: d.channel_id, messageId: d.id, dm, link };
+    let reply: string | undefined;
+    if (text.startsWith("!")) reply = await this.handle(text.slice(1).trim(), d.author.id, ctx).catch((e) => `⚠ ${e?.message ?? e}`);
+    else if (text && (link || dm)) reply = await this.plain(text, d.author, ctx).catch((e) => `⚠ ${e?.message ?? e}`);
     if (reply) await this.send(d.channel_id, reply, d.id);
   }
 
+  /** teks biasa di thread milik bot / DM: instruksi goal, atau pesan ke asisten */
+  async plain(text: string, author: { id: string; username?: string; global_name?: string }, ctx: MsgCtx): Promise<string | undefined> {
+    if (!this.h.cfg.discord.allowUsers.includes(author.id)) return ctx.dm ? `⛔ Belum diizinkan. Tambahkan ID Anda (\`${author.id}\`) ke \`discord.allowUsers\`.` : undefined;
+    if (ctx.link?.kind === "goal") {
+      const r = this.h.goals.instruct(ctx.link.goal, text);
+      return r.mode === "inject" ? "📨 diteruskan ke agen yang sedang jalan" : `📨 jadi langkah baru \`${r.bead}\`, goal dilanjutkan`;
+    }
+    const label = ctx.dm ? `DM ${author.global_name ?? author.username ?? author.id}` : `# ${this.threadName(ctx.channelId)}`;
+    return this.toAssistant(ctx.channelId, text, label);
+  }
+
+  private threadNames = new Map<string, string>();
+  private threadName(id: string) {
+    return this.threadNames.get(id) ?? `thread ${id}`;
+  }
+
   /** Jalankan satu perintah (tanpa awalan `!`). Dipisah supaya bisa dites. */
-  async handle(cmdline: string, userId: string): Promise<string | undefined> {
+  async handle(cmdline: string, userId: string, ctx?: MsgCtx): Promise<string | undefined> {
     const h = this.h;
     if (!h.cfg.discord.allowUsers.includes(userId))
       return `⛔ Belum diizinkan. Tambahkan ID Anda (\`${userId}\`) ke \`discord.allowUsers\` di pralite.config.json lalu restart.`;
     const [cmd = "help", ...args] = cmdline.split(/\s+/);
     const rest = cmdline.slice(cmd.length).trim();
+    const threadGoal = ctx?.link?.kind === "goal" ? ctx.link.goal : undefined;
+    /** ID goal dari argumen, atau goal milik thread ini */
+    const goalArg = (a?: string) => (a && h.goals.get(a) ? a : threadGoal ?? a ?? "");
 
     switch (cmd.toLowerCase()) {
       case "goal": {
@@ -150,27 +331,56 @@ export class Discord {
         const [title, criteria] = rest.slice(pm ? pm[0].length : 0).split("|").map((s) => s.trim());
         const g = h.goals.create({ title, criteria: criteria || undefined, profile: pm?.[1] });
         void h.goals.start(g.id);
-        return `🚀 Goal \`${g.id}\` (${g.profile}) dibuat dan mulai dikerjakan: **${title}**`;
+        const threaded = h.cfg.discord.notify && h.cfg.discord.channelId;
+        return `🚀 Goal \`${g.id}\` (${g.profile}) dibuat dan mulai dikerjakan: **${title}**${threaded ? " — progresnya di thread goal ini" : ""}`;
+      }
+      case "chat": {
+        if (ctx?.dm) return "Di DM cukup tulis langsung — percakapan di sini sudah tersambung ke asisten. `!new` untuk mulai obrolan baru.";
+        if (ctx?.link?.kind === "chat") return "Thread ini sudah tersambung ke asisten — tulis saja di sini.";
+        if (ctx?.link?.kind === "goal") return "Ini thread goal. Buat thread chat dari channel utama dengan `!chat [judul]`.";
+        if (!ctx?.channelId) return "Pakai `!chat [judul]` di channel Pralite.";
+        const name = `💬 ${rest || `chat ${new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "short" })}`}`;
+        const thread = await this.createThread(ctx.channelId, name, ctx.messageId);
+        this.linkThread(thread, { kind: "chat" });
+        this.threadNames.set(thread, name);
+        const db = assistantDb(h);
+        if (db) try { kvSet(db, `chat:dc:${thread}`, JSON.stringify({ name: `# ${name}`, username: null, type: "discord" })); } catch {}
+        await this.send(
+          thread,
+          db
+            ? "💬 Thread ini tersambung ke asisten pribadi — sesi & memorinya sama seperti di Telegram, dan terlihat di halaman Chat dashboard. Tulis saja di sini. `!new` = mulai obrolan baru."
+            : "💬 Thread dibuat, tapi asisten belum pernah dijalankan di mesin ini — jalankan `pralite assistant` dulu.",
+        );
+        return undefined;
+      }
+      case "new": {
+        if (!ctx || !(ctx.dm || ctx.link?.kind === "chat")) return "`!new` berlaku di thread chat atau DM.";
+        return this.toAssistant(ctx.channelId, "", ctx.dm ? "DM" : `# ${this.threadName(ctx.channelId)}`, "new");
       }
       case "status": {
-        const goals = h.goals.list().slice(0, 10);
+        const goals = threadGoal ? [h.goals.get(threadGoal)!].filter(Boolean) : h.goals.list().slice(0, 10);
         if (!goals.length) return "Belum ada goal.";
         return goals
           .map((g) => {
             const p = h.beads.progress(g.epic_id);
             const fu = g.status === "waiting" ? h.followups.pending(g.id)[0] : undefined;
-            return `\`${g.id}\` **${g.title.slice(0, 60)}** — ${STATUS_TEXT[g.status] ?? g.status} · ${p.closed}/${p.total} bead${p.blocked ? ` (${p.blocked} blocked)` : ""} · ${g.used_tokens.toLocaleString("id-ID")} token${fu ? `\n   ↳ follow-up \`${fu.id}\` ${when(fu.due_at)}` : ""}`;
+            const t = !threadGoal ? this.goalThread(g.id) : undefined;
+            return `\`${g.id}\` **${g.title.slice(0, 60)}** — ${STATUS_TEXT[g.status] ?? g.status} · ${p.closed}/${p.total} bead${p.blocked ? ` (${p.blocked} blocked)` : ""} · ${g.used_tokens.toLocaleString("id-ID")} token${t ? ` · <#${t}>` : ""}${fu ? `\n   ↳ follow-up \`${fu.id}\` ${when(fu.due_at)}` : g.wake_at && g.status === "waiting" ? `\n   ↳ dicoba lagi ${when(g.wake_at)}` : ""}`;
           })
           .join("\n");
       }
-      case "pause":
-        if (!h.goals.get(args[0] ?? "")) return "goal tidak ditemukan";
-        h.goals.pause(args[0]);
-        return `⏸ \`${args[0]}\` dijeda`;
-      case "resume":
-        if (!h.goals.get(args[0] ?? "")) return "goal tidak ditemukan";
-        void h.goals.resume(args[0]);
-        return `▶ \`${args[0]}\` dilanjutkan`;
+      case "pause": {
+        const id = goalArg(args[0]);
+        if (!h.goals.get(id)) return "goal tidak ditemukan";
+        h.goals.pause(id);
+        return `⏸ \`${id}\` dijeda`;
+      }
+      case "resume": {
+        const id = goalArg(args[0]);
+        if (!h.goals.get(id)) return "goal tidak ditemukan";
+        void h.goals.resume(id);
+        return `▶ \`${id}\` dilanjutkan`;
+      }
       case "model": {
         const { parsePick } = await import("../providers/index.ts");
         if (args[0] === "goal" && args[1]) {
@@ -187,10 +397,16 @@ export class Discord {
       }
       case "instruksi":
       case "i": {
-        const [id, ...t] = args;
-        if (!id || !t.length) return "Pakai: `!i <goal_id> <instruksi>`";
+        let [id, ...t] = args;
+        if (threadGoal && !h.goals.get(id ?? "")) { t = args; id = threadGoal; }
+        if (!id || !t.length) return "Pakai: `!i <goal_id> <instruksi>` (di thread goal cukup tulis biasa)";
         const r = h.goals.instruct(id, t.join(" "));
         return r.mode === "inject" ? "📨 instruksi dikirim ke run yang sedang jalan" : `📨 instruksi jadi bead \`${r.bead}\`, goal dilanjutkan`;
+      }
+      case "whatsnew":
+      case "baru": {
+        const { whatsNew, whatsNewText } = await import("../whatsnew.ts");
+        return whatsNewText(whatsNew({ limit: 1 }).releases, 1800);
       }
       case "fu":
       case "followup": {
@@ -207,16 +423,20 @@ export class Discord {
       default:
         return [
           "**Perintah Pralite**",
-          "`!goal [@profile] <judul> | <kriteria>` — buat & jalankan goal (profile: coder, researcher, ops, …)",
-          "`!status` — status semua goal",
-          "`!pause <id>` / `!resume <id>`",
+          "`!goal [@profile] <judul> | <kriteria>` — buat & jalankan goal (profile: coder, researcher, ops, …); progresnya di thread goal",
+          "`!chat [judul]` — thread baru yang tersambung ke asisten pribadi (DM ke bot juga bisa langsung)",
+          "`!new` — di thread chat/DM: mulai obrolan baru",
+          "`!status` — status semua goal (di thread goal: goal itu saja)",
+          "`!pause [id]` / `!resume [id]` — ID boleh dikosongkan di thread goal",
           "`!fu` — follow-up pending · `!fu now <fu_id>` — jalankan sekarang",
-          "`!i <goal_id> <instruksi>` — beri arahan ke goal",
+          "`!i <goal_id> <instruksi>` — beri arahan ke goal (di thread goal cukup tulis biasa)",
           "`!model` — daftar · `!model <provider/model>` · `!model goal <id> <provider/model|default>`",
+          "`!whatsnew` — yang baru di versi Pralite ini",
         ].join("\n");
     }
   }
 
+  // ---------- notifikasi ----------
   /** Pesan notifikasi untuk satu event, atau undefined kalau tidak perlu dikirim. */
   format(e: HarnessEvent): string | undefined {
     const h = this.h;
@@ -229,17 +449,43 @@ export class Discord {
       if (d.last_error) msg += `\n⚠ ${String(d.last_error).slice(0, 500)}`;
       if (d.status === "waiting" && g) {
         const fu = h.followups.pending(g.id)[0];
-        msg += fu ? `\nDilanjutkan ${when(fu.due_at)} · \`!fu now ${fu.id}\` untuk sekarang` : "\nTidak ada bead yang bisa dikerjakan (cek kanban: ada yang blocked?)";
+        msg += fu
+          ? `\nDilanjutkan ${when(fu.due_at)} · \`!fu now ${fu.id}\` untuk sekarang`
+          : g.wake_at
+            ? `\nDicoba lagi otomatis ${when(g.wake_at)} · \`!resume\` untuk sekarang`
+            : "\nTidak ada bead yang bisa dikerjakan (cek kanban: ada yang blocked?)";
       }
       return msg;
     }
     if (e.type === "followup.fired") return `⏰ Follow-up jatuh tempo${name ? ` — ${name}` : ""}: ${String(d.note ?? "").slice(0, 300)}`;
     if (e.type === "run.stall_detected") return `🐌 Run \`${e.run_id}\` macet, dilanjutkan ulang otomatis${name ? ` — ${name}` : ""}`;
+    if (e.type === "bead.gave_up") return `🧱 Langkah \`${e.bead_id}\` gagal ${d.failures}x dan ditahan — perlu arahan${name ? ` — ${name}` : ""}`;
+    if (e.type === "tool.end" && d.name === "bead_close" && d.ok && e.goal_id) {
+      const b = e.bead_id ? h.beads.get(e.bead_id) : undefined;
+      if (b?.status !== "closed") return undefined;
+      return `✔️ Langkah selesai: **${b.title.slice(0, 120)}**${b.close_reason ? `\n${b.close_reason.slice(0, 500)}` : ""}`;
+    }
   }
 
   private async notify(e: HarnessEvent) {
     const ch = this.h.cfg.discord.channelId;
-    const msg = ch && this.format(e);
-    if (msg) await this.send(ch, msg).catch(() => {});
+    if (!ch) return;
+    try {
+      if (e.type === "goal.created" && e.goal_id) return void (await this.openGoalThread(e.goal_id));
+      const msg = this.format(e);
+      if (!msg) return;
+      const thread = e.goal_id ? await (this.goalThreads.get(e.goal_id) ?? Promise.resolve(this.goalThread(e.goal_id))) : undefined;
+      if (!thread) {
+        // goal tanpa thread (dibuat sebelum fitur ini / gagal buat thread): langkah kecil tidak perlu ramai di channel
+        if (e.type === "tool.end") return;
+        return void (await this.send(ch, msg));
+      }
+      await this.send(thread, msg);
+      const d: any = e.data ?? {};
+      if (e.type === "goal.status" && FINAL.has(d.status)) {
+        const g = this.h.goals.get(e.goal_id!);
+        await this.send(ch, `${STATUS_TEXT[d.status]} — **${(g?.title ?? e.goal_id!).slice(0, 80)}** · detail di <#${thread}>`);
+      }
+    } catch {}
   }
 }

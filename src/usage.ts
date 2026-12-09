@@ -47,7 +47,8 @@ export function usageSources(h: Harness): UsageSource[] {
     let db = cache.get(f);
     if (!db) {
       try {
-        db = new Database(f, { create: false });
+        // readwrite eksplisit: di Windows { create: false } saja ditolak SQLite ("bad parameter or other API misuse")
+        db = new Database(f, { readwrite: true, create: false });
         db.exec("PRAGMA busy_timeout=3000;");
         cache.set(f, db);
       } catch {
