@@ -6,11 +6,13 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.8.2] — 2026-12-09
+
 ### Diubah
-- Kartu konfirmasi delegasi di Telegram memisahkan judul, workspace dan worker, kriteria, perintah cek, serta peringatan akses shell agar mudah dipindai.
+- Kartu konfirmasi delegasi di Telegram memisahkan judul, workspace dan worker, kriteria, perintah cek, serta peringatan akses shell agar mudah dipindai. (#40)
 
 ### Diperbaiki
-- Indikator “sedang mengetik” di Telegram tetap tampil saat asisten menyiapkan balasan yang lama, tanpa mengirim pesan status tambahan.
+- Indikator “sedang mengetik” di Telegram diperbarui selama asisten menyiapkan balasan, tanpa mengirim pesan status tambahan. (#40)
 
 ## [0.8.1] — 2026-12-08
 
@@ -247,7 +249,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.8.1...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/Nayerim-AI/pralite/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/Nayerim-AI/pralite/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Nayerim-AI/pralite/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Nayerim-AI/pralite/compare/v0.6.3...v0.7.0
