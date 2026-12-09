@@ -50,8 +50,11 @@ export interface LayoutStructureSpec {
   defaultView?: "hasil" | "proses";
   office?: boolean;
   officeWeather?: boolean;
-  stage?: "none" | "office" | "pixel-hq";
+  stage?: "none" | "office" | "pixel-hq" | "eva";
   pixelHqMusic?: boolean;
+  evaMotion?: boolean;
+  evaTopo?: boolean;
+  evaHud?: boolean;
   tabPills?: "default" | "pills" | "joined";
   cardOpacity?: "solid" | "translucent";
 }
@@ -583,6 +586,41 @@ export const BUILTIN_THEMES: ThemeSpec[] = [
       working: "#fbbf24",
       blocked: "#f43f5e",
       blue: "#818cf8",
+    },
+  },
+  {
+    id: "eva",
+    title: "NERV Command / EVA",
+    author: "Dylan0203 · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Palet pusat komando akhir 90-an dari herdr-layout-eva: ungu tua & obsidian dengan sorotan oranye instrumen, hijau telemetry, dan merah peringatan.",
+    tags: ["dark", "eva", "hud", "orange", "purple"],
+    updated: "2026-12-09",
+    background: "#0a0a0a",
+    foreground: "#e8e4f0",
+    selection: "#3b2560",
+    cursor: "#ff6a00",
+    ansi: [
+      "#141019", "#e0002a", "#8fd14f", "#ffb000", "#5b8cff", "#9a6bd6", "#3fd0c9", "#d8d2e4",
+      "#4a4258", "#ff3355", "#b4ef7a", "#ffd060", "#8fb0ff", "#c39cf0", "#7fe8e2", "#ffffff",
+    ],
+    colors: {
+      canvas: "#07060b",
+      chrome: "#0f0a18",
+      surface: "#110c1a",
+      raised: "#1b1328",
+      code: "#0a080f",
+      border: "#3a2a55",
+      input: "#4a3670",
+      muted: "#b8aed0",
+      dim: "#7d7590",
+      accent: "#ff6a00",
+      accent_foreground: "#0a0a0a",
+      done: "#8fd14f",
+      working: "#8fd14f",
+      blocked: "#e0002a",
+      blue: "#5b8cff",
     },
   },
 ];
@@ -1196,6 +1234,69 @@ export const BUILTIN_LAYOUTS: LayoutSpec[] = [
     },
     recipe: "Adaptasi MIT dari bnhan2710/pixel-hq: markas malam engineering Catppuccin dengan pet piksel prosedural (crab, bot, penguin, agy, herald, sheep), skyline kota, tumpukan kertas konteks, dan bar HP/SP.",
   },
+  {
+    id: "eva",
+    title: "EVA Command HUD",
+    author: "Dylan0203 · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Pusat komando akhir 90-an bergaya Dylan0203/herdr-layout-eva: dek atas 中央管制, gelombang Signal Field oranye/ungu, telemetri HOST, penghitung 7-segment ACTIVE/HOLD/STANDBY, bingkai peringatan hazard, dan peta kontur topografi.",
+    tags: ["eva", "hud", "dark", "command", "orange", "purple"],
+    updated: "2026-12-09",
+    theme: "eva",
+    look: {
+      monoFont: '"JetBrains Mono", ui-monospace, monospace',
+      uiFont: '"Shippori Mincho", "Hiragino Mincho ProN", "Noto Serif JP", Georgia, serif',
+      fontSize: 13,
+      radius: 0,
+      gap: 0,
+      surface: "console",
+    },
+    structure: {
+      sidebar: "left",
+      inspector: "right",
+      rail: true,
+      statusBar: true,
+      density: "comfortable",
+      stage: "eva",
+      evaMotion: true,
+      evaTopo: true,
+      evaHud: true,
+    },
+    options: {
+      show_deck: {
+        kind: "switch",
+        label: "Command Deck 中央管制",
+        description: "Tampilkan dek komando animasi di atas workspace.",
+        default: true,
+        set: {
+          on: { structure: { stage: "eva" } },
+          off: { structure: { stage: "none" } },
+        },
+      },
+      hud_motion: {
+        kind: "switch",
+        label: "Animasi Signal Field & peringatan",
+        description: "Matikan untuk menghentikan seluruh animasi gelombang & kedip peringatan.",
+        default: true,
+        set: {
+          on: { structure: { evaMotion: true } },
+          off: { structure: { evaMotion: false } },
+        },
+      },
+      topo_backdrop: {
+        kind: "switch",
+        label: "Peta kontur topografi",
+        description: "Latar kontur topografi ungu tipis di belakang panel transparan.",
+        default: true,
+        set: {
+          on: { structure: { evaTopo: true } },
+          off: { structure: { evaTopo: false } },
+        },
+      },
+    },
+    recipe: "Adaptasi dari Dylan0203/herdr-layout-eva: tata letak command-center NERV dengan palet ungu/oranye/hijau, tipografi Mincho + digit 7-segment, Signal Field interaktif, telemetri HOST, dan bingkai hazard untuk item blocked.",
+  },
 ];
 
 export const BUILTIN_MODS: ModSpec[] = [
@@ -1330,5 +1431,30 @@ export const BUILTIN_MODS: ModSpec[] = [
     tags: ["islands", "pills", "chrome", "tabs"],
     updated: "2026-12-09",
     recipe: "Mengubah bilah atas menjadi kanvas transparan dengan tab pill & lencana brand mengambang ala CodeyPacker/herdr-mods/islands.",
+  },
+  {
+    id: "eva-deck",
+    title: "EVA Command Deck 中央管制",
+    author: "Dylan0203 · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Pasang dek komando EVA (中央管制, Signal Field oranye/ungu, telemetri HOST, triad 7-segment ACTIVE/HOLD/STANDBY) di atas layout mana saja.",
+    slot: "stage",
+    tags: ["eva", "hud", "command", "widget", "telemetry"],
+    updated: "2026-12-09",
+    widget: "eva",
+    recipe: "Memasang panggung Command Deck EVA (#officeStage, ctrl+shift+i untuk buka/tutup) ala Dylan0203/herdr-layout-eva.",
+  },
+  {
+    id: "eva-hud",
+    title: "EVA NERV Frame & Hazard Strip",
+    author: "Dylan0203 · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Terapkan estetika panel EVA (banner oranye miring, sorotan ungu + garis oranye sidebar, bingkai hazard 警告, lencana kanji 稼働/完了/待機) ke layout mana saja.",
+    slot: "style",
+    tags: ["eva", "hud", "hazard", "kanji"],
+    updated: "2026-12-09",
+    recipe: "Mengaktifkan gaya HUD EVA pada panel & status bar tanpa mengganti layout aktif.",
   },
 ];
