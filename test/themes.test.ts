@@ -138,6 +138,27 @@ describe("theme & layout engine", () => {
     expect(isl.structure.tabPills).toBe("joined");
     expect(isl.structure.cardOpacity).toBe("translucent");
     expect(isl.enabledMods.map((m) => m.id)).toEqual(["islands-pills"]);
+
+    const eva = resolveLook(cat, {
+      layout: "eva",
+      appearance: "dark",
+      layoutOptions: { eva: { hud_motion: false, topo_backdrop: true, show_deck: true } },
+    });
+    expect(eva.warnings).toEqual([]);
+    expect(eva.structure.stage).toBe("eva");
+    expect(eva.structure.evaHud).toBe(true);
+    expect(eva.structure.evaMotion).toBe(false);
+    expect(eva.structure.evaTopo).toBe(true);
+    expect(eva.variants.dark.themeId).toBe("eva");
+    expect(eva.variants.dark.vars["--accent"]).toBe("#ff6a00");
+
+    const evaDeckMod = resolveLook(cat, {
+      layout: "pralite",
+      enabledMods: ["eva-deck", "eva-hud"],
+    });
+    expect(evaDeckMod.warnings).toEqual([]);
+    expect(evaDeckMod.enabledMods.map((m) => m.id)).toEqual(["eva-deck", "eva-hud"]);
+    expect(evaDeckMod.enabledMods[0]?.widget).toBe("eva");
   });
 
   test("file JSON rusak atau warna berbahaya tidak menjatuhkan catalog, fallback tetap aman", () => {
