@@ -423,6 +423,8 @@ function validateLayoutPatch(raw: unknown, label: string): ValidationResult<Layo
     if (s.defaultView === "hasil" || s.defaultView === "proses") patch.structure.defaultView = s.defaultView;
     if (typeof s.office === "boolean") patch.structure.office = s.office;
     if (typeof s.officeWeather === "boolean") patch.structure.officeWeather = s.officeWeather;
+    if (s.stage === "none" || s.stage === "office" || s.stage === "pixel-hq") patch.structure.stage = s.stage;
+    if (typeof s.pixelHqMusic === "boolean") patch.structure.pixelHqMusic = s.pixelHqMusic;
   }
   return { ok: true, value: patch };
 }
@@ -745,6 +747,8 @@ function applyPatch(
     if (patch.structure.defaultView !== undefined) state.structure.defaultView = patch.structure.defaultView;
     if (typeof patch.structure.office === "boolean") state.structure.office = patch.structure.office;
     if (typeof patch.structure.officeWeather === "boolean") state.structure.officeWeather = patch.structure.officeWeather;
+    if (patch.structure.stage !== undefined) state.structure.stage = patch.structure.stage;
+    if (typeof patch.structure.pixelHqMusic === "boolean") state.structure.pixelHqMusic = patch.structure.pixelHqMusic;
   }
 }
 
@@ -799,6 +803,8 @@ export function resolveLook(catalog: GalleryCatalog, settings: LookSettings = {}
       defaultView: layout.structure?.defaultView ?? "hasil",
       office: layout.structure?.office ?? false,
       officeWeather: layout.structure?.officeWeather ?? false,
+      stage: layout.structure?.stage ?? (layout.structure?.office ? "office" : "none"),
+      pixelHqMusic: layout.structure?.pixelHqMusic ?? false,
     },
   };
 

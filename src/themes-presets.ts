@@ -50,6 +50,8 @@ export interface LayoutStructureSpec {
   defaultView?: "hasil" | "proses";
   office?: boolean;
   officeWeather?: boolean;
+  stage?: "none" | "office" | "pixel-hq";
+  pixelHqMusic?: boolean;
 }
 
 export interface LayoutPatch {
@@ -474,6 +476,41 @@ export const BUILTIN_THEMES: ThemeSpec[] = [
       working: "#d9822b",
       blocked: "#d94f4f",
       blue: "#3d8be0",
+    },
+  },
+  {
+    id: "pixel-hq",
+    title: "Pixel HQ Night",
+    author: "bnhan2710 · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Palet Catppuccin gelap bergaya kantor malam engineering dari Pixel HQ dengan aksen biru safir, merah muda pastel, dan dinding slate.",
+    tags: ["dark", "pixel-hq", "catppuccin", "night", "office"],
+    updated: "2026-12-09",
+    background: "#1e1e2e",
+    foreground: "#cdd6f4",
+    selection: "#585b70",
+    cursor: "#89b4fa",
+    ansi: [
+      "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
+      "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8",
+    ],
+    colors: {
+      canvas: "#11111b",
+      chrome: "#181825",
+      surface: "#1e1e2e",
+      raised: "#252639",
+      code: "#141524",
+      border: "#313244",
+      input: "#45475a",
+      muted: "#a6adc8",
+      dim: "#6c7086",
+      accent: "#89b4fa",
+      accent_foreground: "#11111b",
+      done: "#a6e3a1",
+      working: "#f9e2af",
+      blocked: "#f38ba8",
+      blue: "#89b4fa",
     },
   },
 ];
@@ -946,6 +983,7 @@ export const BUILTIN_LAYOUTS: LayoutSpec[] = [
       rail: true,
       statusBar: true,
       density: "comfortable",
+      stage: "office",
       office: true,
       officeWeather: false,
     },
@@ -977,6 +1015,64 @@ export const BUILTIN_LAYOUTS: LayoutSpec[] = [
       },
     },
     recipe: "Adaptasi MIT dari DustyPolk/herdr-office: strip pixel-art office interaktif di atas ruang kerja dengan palet hangat dan animasi status agen real-time.",
+  },
+  {
+    id: "pixel-hq",
+    title: "Pixel HQ",
+    author: "bnhan2710 · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Kantor malam engineering bergaya bnhan2710/pixel-hq: skyline jendela waktu nyata, server rack berkedip, tumpukan kertas konteks, bar HP/SP, dan pet piksel prosedural.",
+    tags: ["pixel-hq", "office", "pixel", "dark", "night", "agents"],
+    updated: "2026-12-09",
+    theme: "pixel-hq",
+    look: {
+      monoFont: '"JetBrains Mono", ui-monospace, monospace',
+      uiFont: '"JetBrains Mono", "Inter", system-ui, sans-serif',
+      fontSize: 13,
+      radius: 0,
+      gap: 0,
+      surface: "console",
+    },
+    structure: {
+      sidebar: "left",
+      inspector: "right",
+      rail: true,
+      statusBar: true,
+      density: "comfortable",
+      stage: "pixel-hq",
+      office: false,
+      officeWeather: false,
+      pixelHqMusic: true,
+    },
+    options: {
+      palette_mode: {
+        kind: "choice",
+        label: "Suasana Pixel HQ",
+        default: "night",
+        choices: [
+          { value: "night", label: "Malam HQ (Default)" },
+          { value: "mocha", label: "Catppuccin Lavender" },
+          { value: "auto", label: "Auto (Cream Siang / HQ Malam)" },
+        ],
+        set: {
+          night: { theme: "pixel-hq" },
+          mocha: { theme: "catppuccin-mocha" },
+          auto: { theme: { light: "office-cream", dark: "pixel-hq" } },
+        },
+      },
+      music_corner: {
+        kind: "switch",
+        label: "Boombox di sudut server",
+        description: "Nyalakan animasi kaset boombox & not musik melayang di sudut server rack.",
+        default: true,
+        set: {
+          on: { structure: { pixelHqMusic: true } },
+          off: { structure: { pixelHqMusic: false } },
+        },
+      },
+    },
+    recipe: "Adaptasi MIT dari bnhan2710/pixel-hq: markas malam engineering Catppuccin dengan pet piksel prosedural (crab, bot, penguin, agy, herald, sheep), skyline kota, tumpukan kertas konteks, dan bar HP/SP.",
   },
 ];
 
@@ -1087,5 +1183,18 @@ export const BUILTIN_MODS: ModSpec[] = [
     updated: "2026-12-08",
     widget: "office",
     recipe: "Memasang strip #officeStage (ctrl+shift+i untuk buka/tutup) di atas workspace menggunakan sprite pixel MIT dari DustyPolk/herdr-office.",
+  },
+  {
+    id: "pixel-hq",
+    title: "Pixel HQ Company",
+    author: "bnhan2710 · pralite",
+    kind: "community",
+    source: "builtin",
+    description: "Tambahkan markas malam engineering bnhan2710/pixel-hq ke layout mana saja: pet piksel di meja, tumpukan kertas konteks, bar HP/SP, skyline waktu nyata, dan server rack berkedip.",
+    slot: "stage",
+    tags: ["pixel-hq", "office", "pixel", "agents", "widget"],
+    updated: "2026-12-09",
+    widget: "pixel-hq",
+    recipe: "Memasang panggung Pixel HQ (#officeStage, ctrl+shift+i untuk buka/tutup) dengan renderer piksel prosedural MIT dari bnhan2710/pixel-hq.",
   },
 ];
