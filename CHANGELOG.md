@@ -7,11 +7,14 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ## [Belum dirilis]
 
 ### Ditambahkan
-- **Pralite mengenali sistemnya sendiri**: prompt worker dan asisten kini memuat blok `# SISTEM PRALITE` yang dibuat otomatis. Isinya lokasi kode Pralite yang sedang berjalan beserta versi dan branch/tag-nya, sifat workspace (folder proyek atau folder data Pralite saja, bukan repo kode), lokasi state, aturan restart semua proses setelah update, dan peringatan kalau kode di disk sudah berbeda dari yang dimuat proses.
+- **Pralite mengenali sistemnya sendiri**: prompt worker dan asisten kini memuat blok `# SISTEM PRALITE` yang dibuat otomatis. Isinya lokasi kode Pralite yang sedang berjalan beserta versi dan branch/tag-nya, sifat workspace (folder proyek atau folder data Pralite saja, bukan repo kode), lokasi state, aturan restart semua proses setelah update, dan peringatan kalau kode di disk sudah berbeda dari yang dimuat proses. (#48)
 
 ### Diperbaiki
-- Asisten tidak lagi menebak path di kriteria delegasi. Path hanya ditulis kalau pasti; kalau tidak, target disebut dengan nama. Worker dan reviewer mengikuti maksud kriteria yang jelas meski path di teksnya keliru, jadi goal tidak berhenti di "perlu review" hanya karena path. Sebelumnya, goal "pull tag terbaru Pralite" tertahan karena kriteria menyebut folder workspace sebagai repo.
-- Dokumentasi deploy systemd di README: kode dan workspace dipisah, dan setelah update semua unit `pralite*` direstart.
+- Asisten tidak lagi menebak path di kriteria delegasi. Path hanya ditulis kalau pasti; kalau tidak, target disebut dengan nama. Worker dan reviewer mengikuti maksud kriteria yang jelas meski path di teksnya keliru, jadi goal tidak berhenti di "perlu review" hanya karena path. Sebelumnya, goal "pull tag terbaru Pralite" tertahan karena kriteria menyebut folder workspace sebagai repo. (#48)
+- Dokumentasi deploy systemd di README: kode dan workspace dipisah, dan setelah update semua unit `pralite*` direstart. (#48)
+
+### Keamanan
+- `pralite serve` tidak lagi mencetak URL berisi `?token=` kalau stdout bukan terminal (systemd, docker, redirect ke file). Sebelumnya token akses gateway ikut tersimpan di journalctl. Di terminal interaktif URL bertoken tetap ditampilkan; di log hanya path file token. **Kalau Pralite sudah pernah jalan di systemd, anggap token lama sudah terekspos:** hapus `<workspace>/.pralite/gateway-token` lalu restart supaya token baru dibuat. (#49)
 
 ## [0.10.0] — 2026-12-09
 
