@@ -649,9 +649,18 @@ describe("delegasi asisten → worker", () => {
     expect(g1).toMatchObject({ profile: "researcher", origin: "assistant", status: "active" });
     expect(w.cfg.homeDir).toBe(home);
 
-    const r2 = await a.delegate("42", { workspace: "proyek", title: "benerin bug login", profile: "coder", check_cmd: "bun test" });
+    const criteria = "• Login berhasil dengan kredensial valid.\n• Pesan jelas jika kata sandi salah.";
+    const r2 = await a.delegate("42", { workspace: "proyek", title: "benerin bug login", profile: "coder", criteria, check_cmd: "bun test" });
     expect(r2.status).toBe("pending_confirm");
     const confirm = sent.find((m) => m.text.includes("Konfirmasi delegasi"))!;
+    expect(confirm.text.split("\n\n")).toEqual([
+      "🔐 Konfirmasi delegasi",
+      "benerin bug login",
+      "Workspace: proyekx\nWorker: coder",
+      `Kriteria selesai\n${criteria}`,
+      "Perintah cek\nbun test",
+      "⚠️ Worker ini bisa menjalankan perintah shell.",
+    ]);
     expect(confirm.buttons[0].map((b: any) => b.data)).toEqual([`dlg:ok:${r2.id}`, `dlg:no:${r2.id}`]);
     expect(w.goals.list()).toHaveLength(1);
     expect(await a.action("42", `dlg:ok:${r2.id}`)).toMatch(/dikirim ke coder/);
@@ -727,6 +736,8 @@ describe("delegasi asisten → worker", () => {
     addWorkspace(a.cfg, tmp(), "vps");
     expect(await a.chat("42", "matiin kanban dev")).toBe("");
     expect(sent.filter((m) => m.text.includes("Konfirmasi delegasi"))).toHaveLength(1);
+    const card = sent.find((m) => m.text.includes("Konfirmasi delegasi"))!;
+    expect(card.text).not.toMatch(/Kriteria selesai|Perintah cek/);
     expect(sent.some((m) => m.text.includes("tekan tombol"))).toBe(false);
     // giliran berikutnya tanpa kartu → balasan normal
     expect(await a.chat("42", "halo")).toBe("halo juga");

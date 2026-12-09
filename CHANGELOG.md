@@ -6,6 +6,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Diubah
+- Kartu konfirmasi delegasi di Telegram memisahkan judul, workspace dan worker, kriteria, perintah cek, serta peringatan akses shell agar mudah dipindai.
+
 ## [0.8.1] — 2026-12-08
 
 ### Diperbaiki
