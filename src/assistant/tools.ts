@@ -251,9 +251,12 @@ const delegateTools: Tool[] = [
     sideEffect: true,
     async run(a, ctx: Ctx) {
       const r = await ctx.assistant.delegate(ctx.chatId, a);
+      const elsewhere = !!ctx.chatId && !/^-?\d+$/.test(ctx.chatId);
       return JSON.stringify(
         r.status === "pending_confirm"
-          ? { ...r, note: "Kartu konfirmasi (judul, kriteria, tombol Jalankan/Batal) sudah dikirim ke user dan itulah balasanmu — jangan ulangi isinya atau minta user menekan tombol. Belum berjalan sampai user menekan tombol." }
+          ? elsewhere
+            ? { ...r, note: "Butuh konfirmasi tombol. Kartu konfirmasi dikirim ke chat Telegram pemilik (tombol tidak tersedia di chat ini). Sampaikan singkat: tekan tombol konfirmasinya di Telegram. Belum berjalan sampai dikonfirmasi." }
+            : { ...r, note: "Kartu konfirmasi (judul, kriteria, tombol Jalankan/Batal) sudah dikirim ke user dan itulah balasanmu — jangan ulangi isinya atau minta user menekan tombol. Belum berjalan sampai user menekan tombol." }
           : { ...r, note: "goal dibuat dan mulai dikerjakan; user akan dikabari otomatis." },
       );
     },

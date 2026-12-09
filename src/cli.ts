@@ -19,6 +19,7 @@ import type { MemoryTarget } from "./memory.ts";
 const HELP = `pralite ${VERSION} — agent harness ringan
 
   pralite version                           tampilkan versi
+  pralite whatsnew [versi]                  yang baru di versi ini (atau sejak <versi>)
 
   pralite serve [--port 18790] [--host H]   gateway + dashboard + watcher + scheduler (+ bot Discord)
                                             --host selain 127.0.0.1 otomatis pakai token
@@ -95,6 +96,10 @@ const [cmd, sub, ...rest] = a;
 
 async function main() {
   if (o.version || cmd === "version") return console.log(`pralite ${VERSION}`);
+  if (cmd === "whatsnew") {
+    const { whatsNew, whatsNewText } = await import("./whatsnew.ts");
+    return console.log(whatsNewText(whatsNew({ since: sub, limit: sub ? 20 : 1 }).releases, 20_000));
+  }
   if (!cmd || o.help) return console.log(HELP);
 
   if (cmd === "login") {

@@ -97,7 +97,8 @@ export interface Config {
     /** jumlah pesan terakhir yang selalu disimpan utuh saat compaction */
     keepRecent: number;
   };
-  watcher: { heartbeatMs: number; stallMs: number; tickMs: number; leaseMs: number; maxRetriesPerBead: number };
+  /** llmStallMs: batas macet selama menunggu jawaban model (effort tinggi bisa berpikir lama) */
+  watcher: { heartbeatMs: number; stallMs: number; llmStallMs?: number; tickMs: number; leaseMs: number; maxRetriesPerBead: number };
   heartbeat: { everyMin: number };
   goal: {
     maxStepsPerRun: number;
@@ -156,7 +157,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
     stubBatchTokens: 6_000,
     keepRecent: 8,
   },
-  watcher: { heartbeatMs: 5_000, stallMs: 180_000, tickMs: 5_000, leaseMs: 30_000, maxRetriesPerBead: 3 },
+  watcher: { heartbeatMs: 5_000, stallMs: 180_000, llmStallMs: 900_000, tickMs: 5_000, leaseMs: 30_000, maxRetriesPerBead: 3 },
   heartbeat: { everyMin: 0 },
   goal: { maxStepsPerRun: 40, maxEvaluations: 3, defaultBudgetTokens: 2_000_000, defaultProfile: "coder", reviewProfile: "reviewer" },
   tools: { shell: true, shellTimeoutMs: 120_000, sandbox: "none", sandboxImage: "oven/bun:1", sandboxNetwork: true },

@@ -16,31 +16,37 @@ import type { Assistant, Button, Notifier } from "../assistant/assistant.ts";
 import { setChannelState } from "../channels.ts";
 import { kvGet, kvSet } from "../db.ts";
 import { usageReport, usageText } from "../usage.ts";
+import { mdToTelegramHtml, splitMarkdown } from "./tg-format.ts";
 
-const MAX = 4000;
+/** batas aman per potongan markdown (HTML hasil konversi tetap di bawah 4096 karakter teks) */
+const MAX = 3500;
 const TYPING_REFRESH_MS = 4000;
 
 /**
  * Kirim satu pesan Telegram langsung tanpa polling — dipakai proses `serve` untuk notif
  * lifecycle gateway, yang tidak menjalankan loop `getUpdates` (loop hanya milik asisten).
+ *
+ * Markdown dirender jadi HTML Telegram (tebal, kode, daftar, tabel) seperti di dashboard. Kalau Telegram
+ * menolak HTML-nya (entitas tidak valid), potongan itu dikirim ulang sebagai teks polos — pesan tidak hilang.
  */
 export async function sendTelegramMessage(token: string, chatId: string, text: string, buttons?: Button[][], fetcher: typeof fetch = fetch): Promise<void> {
-  const parts: string[] = [];
-  for (let i = 0; i < text.length || i === 0; i += MAX) parts.push(text.slice(i, i + MAX));
+  const parts = splitMarkdown(text, MAX);
   for (let i = 0; i < parts.length; i++) {
     const last = i === parts.length - 1;
-    const r = await fetcher(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: parts[i] || "…",
-        disable_web_page_preview: true,
-        ...(last && buttons?.length ? { reply_markup: { inline_keyboard: buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) } } : {}),
-      }),
-    });
-    const j: any = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) throw new Error(`Telegram sendMessage: HTTP ${r.status} ${j.description ?? ""}`.trim());
+    const base = {
+      chat_id: chatId,
+      disable_web_page_preview: true,
+      ...(last && buttons?.length ? { reply_markup: { inline_keyboard: buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) } } : {}),
+    };
+    const post = async (body: object) => {
+      const r = await fetcher(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...base, ...body }) });
+      const j: any = await r.json().catch(() => ({}));
+      return { ok: r.ok && j.ok !== false, status: r.status, description: String(j.description ?? "") };
+    };
+    const html = mdToTelegramHtml(parts[i]);
+    let res = await post({ text: html || "…", parse_mode: "HTML" });
+    if (!res.ok && res.status === 400) res = await post({ text: parts[i] || "…" });
+    if (!res.ok) throw new Error(`Telegram sendMessage: HTTP ${res.status} ${res.description}`.trim());
   }
 }
 
@@ -198,6 +204,7 @@ export class Telegram implements Notifier {
           "",
           "/today — agenda hari ini · /todo — todo someday · /new — mulai obrolan baru",
           "/usage [hari] — pemakaian token & biaya model (default 1 hari, mis. /usage 7)",
+          "/whatsnew — yang baru di versi Pralite ini",
         ].join("\n");
       case "new":
         await a.newSession(chatId);
@@ -211,6 +218,11 @@ export class Telegram implements Notifier {
       case "usage": {
         const days = Number(/\d+/.exec(arg)?.[0] ?? 1);
         return usageText(usageReport(a.h, { days }));
+      }
+      case "whatsnew":
+      case "baru": {
+        const { whatsNew, whatsNewText } = await import("../whatsnew.ts");
+        return whatsNewText(whatsNew({ limit: 1 }).releases);
       }
       case "todo": {
         const list = a.items.todos();

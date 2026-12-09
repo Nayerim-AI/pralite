@@ -44,12 +44,23 @@ export interface Goal {
   origin: string | null;
   used_cost_usd: number;
   budget_usd: number | null;
+  /** goal waiting yang dibangunkan otomatis pada waktu ini (mis. setelah provider kena limit) */
+  wake_at?: number | null;
   created_at: string;
   updated_at: string;
 }
 
+/** jeda sebelum mencoba lagi setelah provider gagal: limit (kuota) lebih lama dari gangguan sesaat */
+export function providerBackoffMs(kind: "limit" | "transient", attempt: number) {
+  const base = kind === "limit" ? 10 * 60_000 : 60_000;
+  const cap = kind === "limit" ? 2 * 3600_000 : 30 * 60_000;
+  return Math.min(cap, base * 2 ** Math.max(0, attempt));
+}
+
 export class Goals {
   private loops = new Map<string, Promise<void>>();
+  /** berapa kali berturut-turut goal ditunda karena provider (direset saat ada run yang berhasil) */
+  private providerWaits = new Map<string, number>();
   constructor(private h: Harness) {}
 
   create(input: {
@@ -89,8 +100,8 @@ export class Goals {
 
   setStatus(id: string, status: GoalStatus, extra: { result?: string; last_error?: string | null } = {}) {
     this.h.db
-      .query("UPDATE goals SET status=?, result=COALESCE(?,result), last_error=?, updated_at=? WHERE id=?")
-      .run(status, extra.result ?? null, extra.last_error ?? null, now(), id);
+      .query("UPDATE goals SET status=?, result=COALESCE(?,result), last_error=?, updated_at=?, wake_at=CASE WHEN ?='waiting' THEN wake_at ELSE NULL END WHERE id=?")
+      .run(status, extra.result ?? null, extra.last_error ?? null, now(), status, id);
     this.h.bus.emit("goal.status", { goal_id: id }, { status, ...extra });
   }
 
@@ -240,7 +251,13 @@ export class Goals {
       if (!kids.length) {
         const r = await this.plan(g);
         if (this.stop(g, r)) return;
-        if (!h.beads.children(g.epic_id).length) return this.setStatus(id, "needs_review", { last_error: "planner tidak membuat bead apa pun" });
+        if (!h.beads.children(g.epic_id).length) {
+          const stalls = (h.db.query("SELECT COUNT(*) n FROM runs WHERE goal_id=? AND kind='plan' AND status='stalled'").get(id) as any).n;
+          if (r.status === "stalled" && stalls < h.cfg.watcher.maxRetriesPerBead) continue; // dilanjutkan dari checkpoint
+          return this.setStatus(id, "needs_review", {
+            last_error: r.status === "done" ? "planner selesai tanpa membuat langkah (bead) apa pun — perjelas goal/kriteria lalu klik lanjutkan" : `planner ${r.status === "stalled" ? "macet" : "gagal"}: ${r.error ?? "-"}`,
+          });
+        }
         continue;
       }
 
@@ -257,6 +274,7 @@ export class Goals {
       if (kids.every((b) => b.status === "closed") || (sideOnly && !h.followups.pending(id).length)) {
         const done = await this.evaluate(g);
         if (done === "stop") return;
+        if (done === "retry") continue;
         if (done) {
           h.beads.close(g.epic_id, "goal tercapai");
           return this.setStatus(id, "done", { result: done });
@@ -277,14 +295,44 @@ export class Goals {
     return !!b.dependencies?.some((d) => d.type === "discovered-from" && d.depends_on_id.startsWith(`${epicId}.`));
   }
 
-  /** true kalau loop harus berhenti karena run diabort / provider tidak tersedia */
+  /**
+   * true kalau loop harus berhenti: run diabort user, atau provider bermasalah.
+   * - belum login / ditolak (auth) → paused, perlu tindakan user
+   * - kena limit / gangguan sesaat → waiting + dibangunkan otomatis (wake_at); run-nya ditandai interrupted
+   *   supaya tidak dihitung sebagai kegagalan bead dan dilanjutkan dari titik terakhir
+   */
   private stop(g: Goal, r: RunResult): boolean {
     if (r.status === "aborted") return true; // pause / stop dari user
-    if (r.status === "failed" && /login|provider|HTTP 40[13]/i.test(r.error ?? "")) {
-      this.setStatus(g.id, "paused", { last_error: r.error });
+    if (r.status === "done") this.providerWaits.delete(g.id);
+    if (r.status !== "failed") return false;
+    const kind = r.errorKind ?? (/belum login|login dulu|Tidak ada provider|HTTP 40[13]/i.test(r.error ?? "") ? "auth" : undefined);
+    if (kind === "auth") {
+      this.setStatus(g.id, "paused", { last_error: `provider belum login / ditolak: ${r.error} — login dulu, lalu klik lanjutkan` });
+      return true;
+    }
+    if (kind === "limit" || kind === "transient") {
+      const n = this.providerWaits.get(g.id) ?? 0;
+      this.providerWaits.set(g.id, n + 1);
+      const at = Date.now() + providerBackoffMs(kind, n);
+      this.h.db.query("UPDATE runs SET status='interrupted' WHERE id=? AND status='failed'").run(r.runId);
+      this.h.db.query("UPDATE goals SET wake_at=? WHERE id=?").run(at, g.id);
+      const why = kind === "limit" ? "provider kena batas pemakaian" : "provider sedang bermasalah";
+      this.setStatus(g.id, "waiting", { last_error: `${why}: ${(r.error ?? "").slice(0, 300)} — dicoba lagi otomatis ${isoLocal(at, this.h.cfg.timezone).slice(11, 16)}` });
+      this.h.bus.emit("goal.provider_wait", { goal_id: g.id, run_id: r.runId }, { kind, wake_at: at, error: r.error });
       return true;
     }
     return false;
+  }
+
+  /** goal waiting yang waktu bangunnya sudah lewat → aktif lagi (dipanggil watcher) */
+  wakeDue(at = Date.now()) {
+    const due = this.h.db.query("SELECT id FROM goals WHERE status='waiting' AND wake_at IS NOT NULL AND wake_at <= ?").all(at) as { id: string }[];
+    for (const g of due) {
+      this.setStatus(g.id, "active");
+      this.h.bus.emit("goal.woke", { goal_id: g.id }, { reason: "wake_at" });
+      void this.start(g.id);
+    }
+    return due.length;
   }
 
   private resumable(goalId: string, beadId: string | null, kind: string): string | undefined {
@@ -350,8 +398,8 @@ export class Goals {
     return r;
   }
 
-  /** return: ringkasan kalau goal tercapai, false kalau belum, "stop" kalau harus berhenti */
-  private async evaluate(g: Goal): Promise<string | false | "stop"> {
+  /** return: ringkasan kalau goal tercapai, false kalau belum, "stop" kalau harus berhenti, "retry" kalau evaluasi perlu diulang */
+  private async evaluate(g: Goal): Promise<string | false | "stop" | "retry"> {
     const h = this.h;
     let check = "";
     let checkOk = true;
@@ -380,12 +428,31 @@ export class Goals {
       maxSteps: 20,
     });
     if (this.stop(g, r)) return "stop";
+    // evaluasi yang macet/gagal bukan berarti kriteria belum terpenuhi: jangan bikin bead "kekurangan" dari pesan error
+    if (r.status === "stalled") {
+      const stalls = (h.db.query("SELECT COUNT(*) n FROM runs WHERE goal_id=? AND kind='review' AND status='stalled'").get(g.id) as any).n;
+      if (stalls < h.cfg.watcher.maxRetriesPerBead) return "retry";
+    }
+    if (r.status !== "done") {
+      this.setStatus(g.id, "needs_review", { last_error: `pemeriksaan hasil ${r.status === "stalled" ? "macet berulang" : "gagal"}: ${r.error ?? "-"} — klik lanjutkan untuk mencoba lagi` });
+      return "stop";
+    }
+    if (!r.verdict) {
+      // reviewer berhenti tanpa keputusan → minta sekali lagi secara eksplisit
+      const n = await runAgent(h, {
+        kind: "review", toolset: "review", goalId: g.id, epicId: g.epic_id, ...this.prompt("review", g, undefined, reviewer),
+        resumeRunId: r.runId, maxSteps: 6,
+        prompt: "[harness] Kamu belum memberi keputusan. Panggil goal_complete sekarang: met=true (setelah hasil akhir ditulis) atau met=false (setelah bead kekurangan dibuat).",
+      });
+      if (this.stop(g, n)) return "stop";
+      if (n.verdict) r.verdict = n.verdict;
+    }
     const met = !!r.verdict?.met && checkOk;
     if (met) return r.verdict!.reason;
     if (h.beads.children(g.epic_id).length === before)
       h.beads.create({
         title: checkOk ? "Lengkapi kekurangan goal" : `Perbaiki sampai cek lulus: ${g.check_cmd}`,
-        description: r.verdict?.reason ?? r.error ?? check.slice(0, 1500),
+        description: r.verdict?.reason ?? (r.text.trim() || check.slice(0, 1500) || "reviewer tidak memberi keputusan — periksa ulang kriteria goal"),
         parent: g.epic_id,
         priority: 1,
       });

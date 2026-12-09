@@ -30,6 +30,8 @@ export class Harness {
   readonly watcher: Watcher;
   readonly scheduler: Scheduler;
   readonly aborts = new Map<string, AbortController>();
+  /** run yang sedang menunggu jawaban LLM → mulai menunggu (watcher memberi batas macet lebih longgar) */
+  readonly llmInflight = new Map<string, number>();
   /** instruksi user yang menunggu dibaca run goal yang sedang jalan */
   readonly inbox = new Map<string, string[]>();
   readonly hooks: { beforeTool: Hook[]; afterTool: Hook[] } = { beforeTool: [], afterTool: [] };

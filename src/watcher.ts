@@ -6,6 +6,7 @@
  *    · run milik proses mati (heartbeat basi) → "interrupted"
  *    · goal "active" yang tidak dipegang proses mana pun (lease habis) → dilanjutkan di sini
  *    · goal waiting/needs_review yang sekarang punya bead ready → diaktifkan lagi
+ *    · goal waiting dengan wake_at yang sudah lewat (provider kena limit) → diaktifkan lagi
  * - fs.watch .beads/: perubahan dari luar (bd, editor, git pull, kanban) → reload + wake.
  */
 import { watch, type FSWatcher } from "node:fs";
@@ -70,6 +71,9 @@ export class Watcher {
     // 1. macet: tidak ada progres terlalu lama
     for (const r of h.db.query("SELECT id, goal_id, bead_id, progress_at FROM runs WHERE status='running' AND progress_at < ?").all(t - h.cfg.watcher.stallMs) as any[]) {
       const ctl = h.aborts.get(r.id);
+      // sedang menunggu model (mis. effort xhigh berpikir lama): pakai batas llmStallMs, bukan stallMs
+      const waitingLlm = h.llmInflight.get(r.id);
+      if (waitingLlm && t - waitingLlm < (h.cfg.watcher.llmStallMs ?? 900_000)) continue;
       if (ctl && !ctl.signal.aborted) {
         h.bus.emit("run.stall_detected", { run_id: r.id, goal_id: r.goal_id, bead_id: r.bead_id }, { idleMs: t - r.progress_at });
         ctl.abort("stall");
@@ -77,6 +81,8 @@ export class Watcher {
     }
     // 2. proses lain mati
     this.recover();
+    // 3a. goal yang ditunda (provider kena limit / gangguan) dan waktunya sudah tiba → bangunkan
+    h.goals.wakeDue(t);
     // 3. goal aktif tanpa pemilik → lanjutkan
     for (const g of h.db.query("SELECT id FROM goals WHERE status='active' AND (owner IS NULL OR lease_until < ?)").all(t) as any[]) {
       if (!h.goals.isRunningHere(g.id)) {
