@@ -1345,8 +1345,8 @@ export const BUILTIN_LAYOUTS: LayoutSpec[] = [
     updated: "2026-12-09",
     theme: "pokedex",
     look: {
-      monoFont: '"PxPlus IBM VGA 8x16", "JetBrains Mono", ui-monospace, monospace',
-      uiFont: '"Pixelated MS Sans Serif", "JetBrains Mono", system-ui, sans-serif',
+      monoFont: '"JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, Menlo, Consolas, monospace',
+      uiFont: 'ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif',
       fontSize: 13,
       radius: 8,
       gap: 0,
