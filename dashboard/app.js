@@ -4,6 +4,7 @@ import { createInspectorController } from "./inspector.js";
 import { createOfficeController } from "./office/office.js";
 import { createPixelHqController } from "./pixel-hq/pixel-hq.js";
 import { createEvaController } from "./eva/eva.js";
+import { createPokedexController } from "./pokedex/pokedex.js";
 import { createUsageController } from "./usage.js";
 import { createPages } from "./pages.js";
 import { $, esc, fmt, md, modelOptions, short } from "./util.js";
@@ -132,6 +133,7 @@ function applyResolvedLook(payload) {
     : (r.structure.inspector === "hidden" ? "hidden" : preferredDock);
   const hasIslandsPillsMod = (r.enabledMods ?? []).some((m) => m.id === "islands-pills");
   const hasEvaHudMod = (r.enabledMods ?? []).some((m) => m.id === "eva-hud");
+  const hasPokedexBezelMod = (r.enabledMods ?? []).some((m) => m.id === "pokedex-bezel");
   const rawTabPills = r.structure.tabPills || "default";
   const attrs = {
     layout: r.layoutId,
@@ -147,6 +149,7 @@ function applyResolvedLook(payload) {
     evahud: r.structure.evaHud || hasEvaHudMod ? "1" : "0",
     evatopo: r.structure.evaTopo ? "1" : "0",
     evamotion: (evaMotionOverride ?? r.structure.evaMotion ?? true) ? "1" : "0",
+    pokedexhud: r.structure.pokedexHud || hasPokedexBezelMod ? "1" : "0",
   };
   for (const [k, v] of Object.entries(attrs)) root.dataset[k] = v;
   document.body.classList.toggle("noinsp", inspEffective === "hidden");
@@ -182,11 +185,13 @@ let officeExtra = { channels: null, delegations: null, fsInfo: null };
 let officeExtraAt = 0;
 
 function resolveStageKind(resolved) {
-  const stageMods = (resolved?.enabledMods ?? []).filter((m) => m.slot === "stage" || m.widget === "office" || m.widget === "pixel-hq" || m.widget === "eva");
+  const stageMods = (resolved?.enabledMods ?? []).filter((m) =>
+    m.slot === "stage" || m.widget === "office" || m.widget === "pixel-hq" || m.widget === "eva" || m.widget === "pokedex");
   if (stageMods.length) {
     const pick = stageMods[stageMods.length - 1];
     return pick.widget || pick.id;
   }
+  if (resolved?.structure?.stage === "pokedex") return "pokedex";
   if (resolved?.structure?.stage === "eva") return "eva";
   if (resolved?.structure?.stage === "pixel-hq") return "pixel-hq";
   if (resolved?.structure?.stage === "office" || resolved?.structure?.office) return "office";
@@ -240,15 +245,22 @@ function syncOfficeState(resolved) {
     isCollapsed: officeCollapsed,
     motion: evaMotionOverride ?? resolved.structure?.evaMotion ?? true,
   });
+  pokedexCtrl.setConfig({
+    enabled: stageKind === "pokedex",
+    isCollapsed: officeCollapsed,
+    hardMode: Boolean(resolved.structure?.pokedexHardMode),
+  });
   const btn = $("#officeToggle");
   if (btn) {
     btn.classList.toggle("hidden", !enabled);
-    btn.textContent = stageKind === "eva" ? "eva deck" : stageKind === "pixel-hq" ? "pixel hq" : "kantor";
-    btn.title = stageKind === "eva"
-      ? "buka/tutup EVA Command Deck  (ctrl+shift+i)"
-      : stageKind === "pixel-hq"
-        ? "buka/tutup Pixel HQ  (ctrl+shift+i)"
-        : "buka/tutup Pixel Office  (ctrl+shift+i)";
+    btn.textContent = stageKind === "pokedex" ? "pokédex" : stageKind === "eva" ? "eva deck" : stageKind === "pixel-hq" ? "pixel hq" : "kantor";
+    btn.title = stageKind === "pokedex"
+      ? "buka/tutup Pokédex MK-I  (ctrl+shift+i)"
+      : stageKind === "eva"
+        ? "buka/tutup EVA Command Deck  (ctrl+shift+i)"
+        : stageKind === "pixel-hq"
+          ? "buka/tutup Pixel HQ  (ctrl+shift+i)"
+          : "buka/tutup Pixel Office  (ctrl+shift+i)";
     btn.setAttribute("aria-pressed", String(shown));
   }
   if (shown) refreshOfficeExtra(true);
@@ -256,7 +268,7 @@ function syncOfficeState(resolved) {
 
 function toggleOffice(force) {
   if (!office.isEnabled()) {
-    showLookToast("Aktifkan Layout/Mod 'EVA HUD', 'Pixel HQ', atau 'Pixel Office' di Galeri");
+    showLookToast("Aktifkan Layout/Mod 'Pokédex', 'EVA HUD', 'Pixel HQ', atau 'Pixel Office' di Galeri");
     return;
   }
   officeCollapsed = force === undefined ? !officeCollapsed : !force;
@@ -302,14 +314,20 @@ const evaCtrl = createEvaController({
   ...stageCallbacks,
 });
 
+const pokedexCtrl = createPokedexController({
+  container: $("#pokedexHost"),
+  ...stageCallbacks,
+});
+
 const office = {
   update: (data) => {
     if (pixelHqCtrl.isShown()) pixelHqCtrl.update(data);
     if (officeCtrl.isShown()) officeCtrl.update(data);
     if (evaCtrl.isShown()) evaCtrl.update(data);
+    if (pokedexCtrl.isShown()) pokedexCtrl.update(data);
   },
-  isShown: () => officeCtrl.isShown() || pixelHqCtrl.isShown() || evaCtrl.isShown(),
-  isEnabled: () => officeCtrl.isEnabled() || pixelHqCtrl.isEnabled() || evaCtrl.isEnabled(),
+  isShown: () => officeCtrl.isShown() || pixelHqCtrl.isShown() || evaCtrl.isShown() || pokedexCtrl.isShown(),
+  isEnabled: () => officeCtrl.isEnabled() || pixelHqCtrl.isEnabled() || evaCtrl.isEnabled() || pokedexCtrl.isEnabled(),
 };
 
 const gallery = createGalleryController({

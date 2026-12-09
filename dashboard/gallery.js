@@ -56,14 +56,25 @@ function renderLayoutPreview(layout, catalog, preferredApp) {
   const sideBlock = side === "hidden" ? "" : `<div class="mini-pane" style="${sideStyle}${side === "right" ? "order:2;" : ""}"><div class="mini-line" style="width:72%;background:${p.accent}"></div><div class="mini-line" style="width:88%;background:${p.muted}"></div><div class="mini-line" style="width:64%;background:${p.muted}"></div><div class="mini-line" style="width:76%;background:${p.muted}"></div></div>`;
   const inspBlock = insp === "hidden" ? "" : `<div class="mini-pane" style="${sideStyle}${insp === "bottom" ? "grid-column:1 / -1;height:24px;" : "order:3;"}"><div class="mini-line" style="width:45%;background:${p.blue}"></div><div class="mini-line" style="width:80%;background:${p.muted}"></div><div class="mini-line" style="width:65%;background:${p.muted}"></div></div>`;
   const nbBlock = `<div class="mini-pane" style="${paneStyle}order:1;"><div class="mini-line" style="width:55%;height:5px;background:${p.text}"></div><div class="mini-card" style="background:${p.s1};border:1px solid ${p.line};border-radius:${Math.max(2, r - 2)}px;"><div class="mini-line" style="width:40%;background:${p.done}"></div><div class="mini-line" style="width:90%;background:${p.muted}"></div></div><div class="mini-card" style="background:${p.s1};border:1px solid ${p.line};border-radius:${Math.max(2, r - 2)}px;"><div class="mini-line" style="width:32%;background:${p.amber}"></div><div class="mini-line" style="width:78%;background:${p.muted}"></div></div></div>`;
-  const stageKind = st.stage === "eva" || layout.id === "eva"
-    ? "eva"
-    : st.stage === "pixel-hq" || layout.id === "pixel-hq"
-      ? "pixel-hq"
-      : (st.stage === "office" || st.office || layout.id === "office")
-        ? "office"
-        : "";
-  const officeStrip = stageKind === "eva"
+  const stageKind = st.stage === "pokedex" || layout.id === "pokedex"
+    ? "pokedex"
+    : st.stage === "eva" || layout.id === "eva"
+      ? "eva"
+      : st.stage === "pixel-hq" || layout.id === "pixel-hq"
+        ? "pixel-hq"
+        : (st.stage === "office" || st.office || layout.id === "office")
+          ? "office"
+          : "";
+  const officeStrip = stageKind === "pokedex"
+    ? `<div style="position:relative;overflow:hidden;border:1px solid #4d0815;background:linear-gradient(180deg, #b81933, #9c142b);display:flex;align-items:center;gap:5px;padding:3px 6px;">
+        <span style="width:12px;height:12px;border-radius:50%;background:#2cc8ff;border:2px solid #f8f2e4;flex:none;"></span>
+        <span style="flex:1;height:18px;background:#0c1713;border:1px solid #2b4d3e;border-radius:3px;display:flex;align-items:center;gap:3px;padding:0 3px;">
+          <span style="flex:1;height:11px;background:#d6ecb6;border-radius:2px;"></span>
+          <span style="flex:1;height:11px;background:#d6ecb6;border-radius:2px;"></span>
+          <span style="flex:1;height:11px;background:#ffe9c2;border-radius:2px;"></span>
+        </span>
+      </div>`
+    : stageKind === "eva"
     ? `<div style="position:relative;overflow:hidden;border:1px solid #6b3fa0;border-top:2px solid #e0002a;background:#0f0a18;display:flex;align-items:center;justify-content:space-between;padding:2px 6px;gap:4px;">
         <span style="font-size:8px;font-weight:900;color:#f2f2f2;letter-spacing:.04em;">中央</span>
         <span style="flex:1;height:14px;border-top:1px solid #4a3670;border-bottom:1px solid #4a3670;background:linear-gradient(90deg, rgba(255,106,0,.38), rgba(154,107,214,.42), rgba(255,106,0,.35));"></span>
@@ -161,7 +172,20 @@ function renderModPreview(mod, enabled) {
                 <span style="background:#ff6a00;color:#0a0a0a;font-size:8px;font-weight:700;padding:1px 5px;">OP // HUD</span>
                 <span style="background:#6b3fa0;color:#e6dcf5;font-size:8px;padding:1px 5px;border-left:2px solid #ff6a00;">稼働</span>
               </div>`
-            : "";
+            : mod.id === "pokedex-deck"
+              ? `<div style="height:26px;margin-bottom:6px;background:linear-gradient(180deg, #b81933, #9c142b);border:1px solid #4d0815;display:flex;align-items:center;gap:5px;padding:0 6px;">
+                  <span style="width:11px;height:11px;border-radius:50%;background:#2cc8ff;border:1.5px solid #f8f2e4;flex:none;"></span>
+                  <span style="flex:1;height:15px;background:#0c1713;border:1px solid #2b4d3e;border-radius:3px;display:flex;align-items:center;gap:3px;padding:0 3px;">
+                    <span style="flex:1;height:9px;background:#d6ecb6;border-radius:1px;"></span>
+                    <span style="flex:1;height:9px;background:#d6ecb6;border-radius:1px;"></span>
+                  </span>
+                </div>`
+              : mod.id === "pokedex-bezel"
+                ? `<div style="height:26px;margin-bottom:6px;background:#9c142b;border:1px solid #4d0815;display:flex;align-items:center;gap:5px;padding:0 6px;">
+                    <span style="background:#252a30;color:#f8f2e4;border:1px solid #14171b;font-size:8px;padding:1px 5px;border-radius:3px;">MK-I</span>
+                    <span style="background:#d6ecb6;color:#173026;font-size:8px;font-weight:700;padding:1px 5px;border-radius:3px;">KANTO DEX</span>
+                  </div>`
+                : "";
   return `<div class="mini-mod">
     ${miniStrip}
     <div class="mini-mod-slot">slot: ${esc(mod.slot)} ${enabled ? "· terpasang" : ""}</div>
