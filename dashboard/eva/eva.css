@@ -1,0 +1,528 @@
+/* Pralite EVA MAGI Command Deck & NERV HUD — adapted from Dylan0203/herdr-layout-eva */
+
+@font-face {
+  font-family: "Shippori Mincho";
+  src: url("./fonts/ShipporiMincho-Bold.ttf") format("truetype");
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+.eva-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #0f0a18;
+  color: #e8e4f0;
+  font-family: "JetBrains Mono", "Cascadia Code", ui-monospace, Menlo, monospace;
+}
+
+.eva-host.hidden {
+  display: none !important;
+}
+
+.office-stage[data-stage="eva"] {
+  height: var(--eva-h, 148px);
+  min-height: 118px;
+  max-height: 320px;
+  background: #0f0a18;
+  border-bottom: 2px solid #6b3fa0;
+}
+
+.eva-deck {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 680px;
+  display: flex;
+  flex-direction: column;
+  background: rgba(15, 10, 24, 0.94);
+  overflow: hidden;
+  user-select: none;
+}
+
+/* Top Warning Strip */
+.eva-strip {
+  flex: 0 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  background: #160e24;
+  border-bottom: 1px solid #e0002a;
+  color: #e0002a;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.eva-strip.is-alert {
+  background: #e0002a;
+  color: #0a0a0a;
+}
+
+html[data-evamotion="1"] .eva-strip.is-alert .eva-strip-alert {
+  animation: eva-blink 0.85s ease-in-out infinite alternate;
+}
+
+.eva-strip-ws {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eva-strip-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.eva-strip-btn {
+  background: transparent;
+  border: 1px solid currentColor;
+  color: inherit;
+  min-height: 15px;
+  height: 15px;
+  padding: 0 6px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.eva-strip-btn:hover {
+  background: rgba(255, 106, 0, 0.2);
+}
+
+/* Main Command Deck Body */
+.eva-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 6px 16px;
+}
+
+/* Left Mincho Kanji Title Block */
+.eva-title-block {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 205px;
+}
+
+.eva-title-cap {
+  font-size: 9px;
+  color: #ff6a00;
+  letter-spacing: 0.09em;
+  margin-bottom: 1px;
+}
+
+.eva-title-kanji {
+  font-family: "Shippori Mincho", "Hiragino Mincho ProN", "Noto Serif JP", Georgia, serif;
+  font-weight: 900;
+  font-size: 36px;
+  line-height: 1.05;
+  color: #f2f2f2;
+  letter-spacing: 0.06em;
+}
+
+.eva-title-sub {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #8fd14f;
+  letter-spacing: 0.08em;
+}
+
+.eva-title-bar {
+  width: 28px;
+  height: 4px;
+  background: #8fd14f;
+  flex: none;
+}
+
+/* Center Sine Interference Signal Field */
+.eva-signal-panel {
+  flex: 1 1 260px;
+  min-width: 220px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 2px 0;
+}
+
+.eva-signal-hdr,
+.eva-signal-ftr {
+  display: flex;
+  justify-content: space-between;
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+  color: #b8aed0;
+  line-height: 1;
+}
+
+.eva-signal-ftr {
+  color: #7d7590;
+}
+
+.eva-signal-box {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 44px;
+  margin: 3px 0;
+  border-top: 1px solid #4a3670;
+  border-bottom: 1px solid #4a3670;
+  overflow: hidden;
+  cursor: pointer;
+  background: radial-gradient(ellipse at center, rgba(107, 63, 160, 0.14), transparent 70%);
+}
+
+.eva-signal-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.eva-wave-a,
+.eva-wave-b {
+  will-change: transform;
+}
+
+html[data-evamotion="1"] .eva-signal-box:not(.is-held) .eva-wave-a {
+  animation: eva-pan-a 24s ease-in-out infinite alternate;
+}
+
+html[data-evamotion="1"] .eva-signal-box:not(.is-held) .eva-wave-b {
+  animation: eva-pan-b 32s ease-in-out infinite alternate;
+}
+
+/* Host Telemetry Block */
+.eva-host-panel {
+  flex: 0 0 252px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 4px 0 14px;
+  border-left: 1px solid #4a3670;
+}
+
+.eva-panel-cap {
+  font-size: 9px;
+  font-weight: 700;
+  color: #ff6a00;
+  letter-spacing: 0.08em;
+}
+
+.eva-trow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 16px;
+  font-size: 10px;
+}
+
+.eva-tkanji {
+  width: 28px;
+  flex: none;
+  font-family: "Shippori Mincho", "Hiragino Mincho ProN", Georgia, serif;
+  font-weight: 700;
+  font-size: 11.5px;
+  color: #f2f2f2;
+}
+
+.eva-tcode {
+  width: 30px;
+  flex: none;
+  font-size: 8.5px;
+  color: #b8aed0;
+}
+
+.eva-gauge {
+  display: inline-flex;
+  gap: 2px;
+  flex: none;
+}
+
+.eva-gauge i {
+  width: 5px;
+  height: 8px;
+  border: 1px solid #4a3670;
+  display: block;
+}
+
+.eva-gauge i.on {
+  border-color: transparent;
+  background: var(--g-col, #8fd14f);
+}
+
+.eva-tval {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  margin-left: auto;
+}
+
+/* Distributed Control Triad */
+.eva-triad-panel {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 8px;
+}
+
+.eva-triad {
+  position: relative;
+  width: 248px;
+  height: 92px;
+}
+
+.eva-triad-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.eva-triad-cell {
+  position: absolute;
+  width: 112px;
+  height: 41px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  background: #0f0a18;
+  border: 1.5px solid var(--t-col, #8fd14f);
+  color: var(--t-col, #8fd14f);
+  cursor: pointer;
+}
+
+.eva-triad-cell:hover {
+  background: #1b1328;
+}
+
+.eva-triad-cell.is-active { left: 0; top: 0; --t-col: #8fd14f; }
+.eva-triad-cell.is-hold { right: 0; top: 0; --t-col: #e0002a; }
+.eva-triad-cell.is-hold.is-empty { --t-col: #7d7590; }
+.eva-triad-cell.is-standby { left: 68px; bottom: 0; --t-col: #ff6a00; }
+
+.eva-triad-lbl {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+/* Hazard Slash Footer on Command Deck */
+.eva-hazard-foot {
+  flex: 0 0 5px;
+  width: 100%;
+  background: repeating-linear-gradient(-45deg, rgba(107, 63, 160, 0.6) 0 6px, transparent 6px 14px);
+}
+
+/* Switch Banner Toast */
+.eva-switch-banner {
+  position: fixed;
+  top: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 165;
+  pointer-events: none;
+  background: #0f0a18;
+  border: 1px solid #ff6a00;
+  padding: 4px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.72);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.eva-switch-banner.is-visible {
+  opacity: 1;
+}
+
+.eva-switch-stripe {
+  width: 100%;
+  height: 3px;
+  background: repeating-linear-gradient(-45deg, #ff6a00 0 5px, #0a0a0a 5px 10px);
+}
+
+.eva-switch-main {
+  font-size: 11px;
+  font-weight: 700;
+  color: #e8e4f0;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+/* ==================== EVA NERV HUD Workspace Framing ==================== */
+
+html[data-evatopo="1"] body {
+  background-color: #07060b;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='280' height='280' viewBox='0 0 280 280'%3E%3Cg fill='none' stroke='%236b3fa0' stroke-opacity='0.14' stroke-width='1'%3E%3Cpath d='M-20 40 Q 60 10 140 50 T 300 40'/%3E%3Cpath d='M-20 90 Q 75 55 150 95 T 300 85'/%3E%3Cpath d='M-20 145 Q 90 110 175 150 T 300 138'/%3E%3Cpath d='M-20 205 Q 70 175 160 212 T 300 198'/%3E%3Cpath d='M-20 255 Q 80 230 165 262 T 300 250'/%3E%3Ccircle cx='210' cy='85' r='34'/%3E%3Ccircle cx='210' cy='85' r='58'/%3E%3Ccircle cx='64' cy='210' r='28'/%3E%3Ccircle cx='64' cy='210' r='48'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+html[data-evahud="1"] .top {
+  background: #0f0a18;
+  border-bottom: 1px solid #3a2a55;
+  border-top: 2px solid #ff6a00;
+}
+
+html[data-evahud="1"] .top .brand {
+  font-family: "Shippori Mincho", Georgia, serif;
+  font-weight: 800;
+  color: #f2f2f2;
+  letter-spacing: 0.08em;
+}
+
+html[data-evahud="1"] .top .pages a {
+  border-radius: 0;
+  text-transform: uppercase;
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+}
+
+html[data-evahud="1"] .top .pages a[aria-current="page"] {
+  background: #ff6a00;
+  color: #0a0a0a;
+  border-color: #ff6a00;
+  font-weight: 700;
+}
+
+html[data-evahud="1"] .side {
+  background: rgba(15, 10, 24, 0.92);
+  border-right: 1px solid #3a2a55;
+}
+
+html[data-evahud="1"] .side .lbl {
+  color: #f2f2f2;
+  font-family: "Shippori Mincho", Georgia, serif;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  border-bottom: 1px solid #3a2a55;
+  padding-bottom: 3px;
+}
+
+html[data-evahud="1"] .sessions button {
+  border-radius: 0;
+  border-left: 3px solid transparent;
+}
+
+html[data-evahud="1"] .sessions button[aria-current="true"] {
+  background: #6b3fa0;
+  color: #e6dcf5;
+  border-left-color: #ff6a00;
+}
+
+html[data-evahud="1"] .sessions button:has(.g.needs_review),
+html[data-evahud="1"] .sessions button:has(.g.failed),
+html[data-evahud="1"] .sessions button:has(.g.blocked) {
+  border: 1px solid #ff6a00;
+  background: repeating-linear-gradient(-45deg, rgba(255, 106, 0, 0.14) 0 5px, rgba(10, 10, 10, 0.9) 5px 10px);
+}
+
+html[data-evahud="1"][data-evamotion="1"] .sessions button:has(.g.needs_review),
+html[data-evahud="1"][data-evamotion="1"] .sessions button:has(.g.failed) {
+  animation: eva-blink 0.95s ease-in-out infinite alternate;
+}
+
+html[data-evahud="1"] .nb,
+html[data-evahud="1"] .page,
+html[data-evahud="1"] .insp {
+  background: rgba(10, 10, 10, 0.84);
+  border-color: #3a2a55;
+}
+
+html[data-evahud="1"] .gh h1::before {
+  content: "OP // ";
+  color: #ff6a00;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+}
+
+html[data-evahud="1"] .gh {
+  border-left: 4px solid #ff6a00;
+  padding-left: 10px;
+}
+
+html[data-evahud="1"] .insp-head {
+  background: #ff6a00;
+  color: #0a0a0a;
+  border-bottom: 1px solid #3a2a55;
+}
+
+html[data-evahud="1"] .insp-head .insp-ws-name,
+html[data-evahud="1"] .insp-head .insp-ws-path {
+  color: #0a0a0a;
+}
+
+html[data-evahud="1"] .insp-head .insp-branch {
+  background: #0a0a0a;
+  color: #ff6a00;
+  border-color: #0a0a0a;
+}
+
+html[data-evahud="1"] .status {
+  background: #0f0a18;
+  border-top: 1px solid rgba(255, 106, 0, 0.55);
+  color: #b8aed0;
+}
+
+html[data-evahud="1"] .status #slModel {
+  border: 1px solid #6b3fa0;
+  padding: 1px 7px;
+  color: #e8e4f0;
+}
+
+html[data-evahud="1"] .status #slRuns {
+  border: 1px solid #8fd14f;
+  background: #0a0a0a;
+  color: #8fd14f;
+  padding: 1px 7px;
+  font-weight: 700;
+}
+
+@media (max-width: 1180px) {
+  .eva-host-panel { display: none; }
+}
+@media (max-width: 900px) {
+  .eva-title-block { display: none; }
+}
+@media (max-width: 680px) {
+  .eva-signal-panel { display: none; }
+}
+
+@keyframes eva-blink {
+  from { opacity: 0.48; }
+  to { opacity: 1; }
+}
+
+@keyframes eva-pan-a {
+  from { transform: translateX(-18%); }
+  to { transform: translateX(0%); }
+}
+
+@keyframes eva-pan-b {
+  from { transform: translateX(0%); }
+  to { transform: translateX(-18%); }
+}

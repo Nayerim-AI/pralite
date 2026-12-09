@@ -56,28 +56,39 @@ function renderLayoutPreview(layout, catalog, preferredApp) {
   const sideBlock = side === "hidden" ? "" : `<div class="mini-pane" style="${sideStyle}${side === "right" ? "order:2;" : ""}"><div class="mini-line" style="width:72%;background:${p.accent}"></div><div class="mini-line" style="width:88%;background:${p.muted}"></div><div class="mini-line" style="width:64%;background:${p.muted}"></div><div class="mini-line" style="width:76%;background:${p.muted}"></div></div>`;
   const inspBlock = insp === "hidden" ? "" : `<div class="mini-pane" style="${sideStyle}${insp === "bottom" ? "grid-column:1 / -1;height:24px;" : "order:3;"}"><div class="mini-line" style="width:45%;background:${p.blue}"></div><div class="mini-line" style="width:80%;background:${p.muted}"></div><div class="mini-line" style="width:65%;background:${p.muted}"></div></div>`;
   const nbBlock = `<div class="mini-pane" style="${paneStyle}order:1;"><div class="mini-line" style="width:55%;height:5px;background:${p.text}"></div><div class="mini-card" style="background:${p.s1};border:1px solid ${p.line};border-radius:${Math.max(2, r - 2)}px;"><div class="mini-line" style="width:40%;background:${p.done}"></div><div class="mini-line" style="width:90%;background:${p.muted}"></div></div><div class="mini-card" style="background:${p.s1};border:1px solid ${p.line};border-radius:${Math.max(2, r - 2)}px;"><div class="mini-line" style="width:32%;background:${p.amber}"></div><div class="mini-line" style="width:78%;background:${p.muted}"></div></div></div>`;
-  const stageKind = st.stage === "pixel-hq" || layout.id === "pixel-hq"
-    ? "pixel-hq"
-    : (st.stage === "office" || st.office || layout.id === "office")
-      ? "office"
-      : "";
-  const officeStrip = stageKind === "pixel-hq"
-    ? `<div style="position:relative;overflow:hidden;border:1px solid ${p.line};border-radius:${Math.min(r, 3)}px;background:linear-gradient(to bottom, #262a42 46%, #171a2c 46%, #171a2c 50%, #242843 50%);display:flex;align-items:flex-end;justify-content:space-around;padding:3px 6px;">
-        <span style="width:15px;height:12px;background:#0e1226;border:2px solid #0c0e1c;align-self:flex-start;box-shadow:inset 4px -4px 0 #e0b94a;"></span>
-        <span style="width:13px;height:11px;background:#D97757;border-bottom:3px solid #646a8c;"></span>
-        <span style="width:13px;height:11px;background:#5B6CF0;border-bottom:3px solid #646a8c;"></span>
-        <span style="width:15px;height:12px;background:#0e1226;border:2px solid #0c0e1c;align-self:flex-start;box-shadow:inset -4px -3px 0 #89b4fa;"></span>
-        <span style="width:10px;height:18px;background:#1a1f3d;border:1px solid #3a4180;"></span>
+  const stageKind = st.stage === "eva" || layout.id === "eva"
+    ? "eva"
+    : st.stage === "pixel-hq" || layout.id === "pixel-hq"
+      ? "pixel-hq"
+      : (st.stage === "office" || st.office || layout.id === "office")
+        ? "office"
+        : "";
+  const officeStrip = stageKind === "eva"
+    ? `<div style="position:relative;overflow:hidden;border:1px solid #6b3fa0;border-top:2px solid #e0002a;background:#0f0a18;display:flex;align-items:center;justify-content:space-between;padding:2px 6px;gap:4px;">
+        <span style="font-size:8px;font-weight:900;color:#f2f2f2;letter-spacing:.04em;">中央</span>
+        <span style="flex:1;height:14px;border-top:1px solid #4a3670;border-bottom:1px solid #4a3670;background:linear-gradient(90deg, rgba(255,106,0,.38), rgba(154,107,214,.42), rgba(255,106,0,.35));"></span>
+        <span style="display:flex;gap:3px;">
+          <span style="width:12px;height:10px;border:1px solid #8fd14f;background:#0f0a18;"></span>
+          <span style="width:12px;height:10px;border:1px solid #ff6a00;background:#0f0a18;"></span>
+        </span>
       </div>`
-    : stageKind === "office"
-      ? `<div style="position:relative;overflow:hidden;border:1px solid ${p.line};border-radius:${Math.min(r, 5)}px;background:linear-gradient(to bottom, #f8ecdb 64%, #b8906e 64%, #b8906e 68%, #dcae7e 68%);display:flex;align-items:flex-end;justify-content:space-around;padding:3px 6px;">
-          <span style="width:16px;height:14px;background:#9cc3e6;border:2px solid #fffaf2;border-radius:2px;align-self:flex-start;"></span>
-          <span style="width:14px;height:10px;background:#7fd1b9;border:1px solid #5b4a5e;border-radius:2px;"></span>
-          <span style="width:14px;height:10px;background:#f2b866;border:1px solid #5b4a5e;border-radius:2px;"></span>
-          <span style="width:16px;height:14px;background:#9cc3e6;border:2px solid #fffaf2;border-radius:2px;align-self:flex-start;"></span>
-          <span style="width:14px;height:10px;background:#9b8fd6;border:1px solid #5b4a5e;border-radius:2px;"></span>
+    : stageKind === "pixel-hq"
+      ? `<div style="position:relative;overflow:hidden;border:1px solid ${p.line};border-radius:${Math.min(r, 3)}px;background:linear-gradient(to bottom, #262a42 46%, #171a2c 46%, #171a2c 50%, #242843 50%);display:flex;align-items:flex-end;justify-content:space-around;padding:3px 6px;">
+          <span style="width:15px;height:12px;background:#0e1226;border:2px solid #0c0e1c;align-self:flex-start;box-shadow:inset 4px -4px 0 #e0b94a;"></span>
+          <span style="width:13px;height:11px;background:#D97757;border-bottom:3px solid #646a8c;"></span>
+          <span style="width:13px;height:11px;background:#5B6CF0;border-bottom:3px solid #646a8c;"></span>
+          <span style="width:15px;height:12px;background:#0e1226;border:2px solid #0c0e1c;align-self:flex-start;box-shadow:inset -4px -3px 0 #89b4fa;"></span>
+          <span style="width:10px;height:18px;background:#1a1f3d;border:1px solid #3a4180;"></span>
         </div>`
-      : "";
+      : stageKind === "office"
+        ? `<div style="position:relative;overflow:hidden;border:1px solid ${p.line};border-radius:${Math.min(r, 5)}px;background:linear-gradient(to bottom, #f8ecdb 64%, #b8906e 64%, #b8906e 68%, #dcae7e 68%);display:flex;align-items:flex-end;justify-content:space-around;padding:3px 6px;">
+            <span style="width:16px;height:14px;background:#9cc3e6;border:2px solid #fffaf2;border-radius:2px;align-self:flex-start;"></span>
+            <span style="width:14px;height:10px;background:#7fd1b9;border:1px solid #5b4a5e;border-radius:2px;"></span>
+            <span style="width:14px;height:10px;background:#f2b866;border:1px solid #5b4a5e;border-radius:2px;"></span>
+            <span style="width:16px;height:14px;background:#9cc3e6;border:2px solid #fffaf2;border-radius:2px;align-self:flex-start;"></span>
+            <span style="width:14px;height:10px;background:#9b8fd6;border:1px solid #5b4a5e;border-radius:2px;"></span>
+          </div>`
+        : "";
 
   const isPillBar = st.tabPills === "pills" || st.tabPills === "joined" || layout.id === "islands";
   const topBar = isPillBar
@@ -139,7 +150,18 @@ function renderModPreview(mod, enabled) {
             <span style="height:14px;padding:0 5px;border-radius:4px;background:var(--s1);border:1px solid var(--accent);font-size:8px;line-height:12px;color:var(--accent);">goal</span>
             <span style="height:14px;padding:0 5px;border-radius:4px;background:var(--s1);border:1px solid var(--line);font-size:8px;line-height:12px;color:var(--muted);">chat</span>
           </div>`
-        : "";
+        : mod.id === "eva-deck"
+          ? `<div style="height:26px;margin-bottom:6px;background:#0f0a18;border:1px solid #6b3fa0;border-top:2px solid #e0002a;display:flex;align-items:center;gap:6px;padding:0 6px;">
+              <span style="font-size:9px;font-weight:900;color:#f2f2f2;">中央管制</span>
+              <span style="flex:1;height:10px;border-top:1px solid #4a3670;border-bottom:1px solid #4a3670;background:linear-gradient(90deg, #ff6a0066, #9a6bd666, #ff6a0066);"></span>
+              <span style="width:12px;height:12px;border:1px solid #8fd14f;background:#0a0a0a;"></span>
+            </div>`
+          : mod.id === "eva-hud"
+            ? `<div style="height:26px;margin-bottom:6px;background:#0a0a0a;border:1px solid #3a2a55;border-top:2px solid #ff6a00;display:flex;align-items:center;gap:4px;padding:0 6px;">
+                <span style="background:#ff6a00;color:#0a0a0a;font-size:8px;font-weight:700;padding:1px 5px;">OP // HUD</span>
+                <span style="background:#6b3fa0;color:#e6dcf5;font-size:8px;padding:1px 5px;border-left:2px solid #ff6a00;">稼働</span>
+              </div>`
+            : "";
   return `<div class="mini-mod">
     ${miniStrip}
     <div class="mini-mod-slot">slot: ${esc(mod.slot)} ${enabled ? "· terpasang" : ""}</div>

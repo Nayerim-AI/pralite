@@ -3,6 +3,7 @@ import { createGalleryController } from "./gallery.js";
 import { createInspectorController } from "./inspector.js";
 import { createOfficeController } from "./office/office.js";
 import { createPixelHqController } from "./pixel-hq/pixel-hq.js";
+import { createEvaController } from "./eva/eva.js";
 import { createUsageController } from "./usage.js";
 import { createPages } from "./pages.js";
 import { $, esc, fmt, md, modelOptions, short } from "./util.js";
@@ -130,6 +131,7 @@ function applyResolvedLook(payload) {
     : panelUserOverride === "0" ? "hidden"
     : (r.structure.inspector === "hidden" ? "hidden" : preferredDock);
   const hasIslandsPillsMod = (r.enabledMods ?? []).some((m) => m.id === "islands-pills");
+  const hasEvaHudMod = (r.enabledMods ?? []).some((m) => m.id === "eva-hud");
   const rawTabPills = r.structure.tabPills || "default";
   const attrs = {
     layout: r.layoutId,
@@ -142,6 +144,9 @@ function applyResolvedLook(payload) {
     statusbar: r.structure.statusBar ? "1" : "0",
     tabpills: hasIslandsPillsMod && rawTabPills === "default" ? "pills" : rawTabPills,
     cardopacity: r.structure.cardOpacity || "solid",
+    evahud: r.structure.evaHud || hasEvaHudMod ? "1" : "0",
+    evatopo: r.structure.evaTopo ? "1" : "0",
+    evamotion: (evaMotionOverride ?? r.structure.evaMotion ?? true) ? "1" : "0",
   };
   for (const [k, v] of Object.entries(attrs)) root.dataset[k] = v;
   document.body.classList.toggle("noinsp", inspEffective === "hidden");
@@ -172,15 +177,17 @@ function applyResolvedLook(payload) {
 
 let officeCollapsed = localStorage.getItem("pralite.office.collapsed") === "1";
 let lastStageKind = "";
+let evaMotionOverride = null;
 let officeExtra = { channels: null, delegations: null, fsInfo: null };
 let officeExtraAt = 0;
 
 function resolveStageKind(resolved) {
-  const stageMods = (resolved?.enabledMods ?? []).filter((m) => m.slot === "stage" || m.widget === "office" || m.widget === "pixel-hq");
+  const stageMods = (resolved?.enabledMods ?? []).filter((m) => m.slot === "stage" || m.widget === "office" || m.widget === "pixel-hq" || m.widget === "eva");
   if (stageMods.length) {
     const pick = stageMods[stageMods.length - 1];
     return pick.widget || pick.id;
   }
+  if (resolved?.structure?.stage === "eva") return "eva";
   if (resolved?.structure?.stage === "pixel-hq") return "pixel-hq";
   if (resolved?.structure?.stage === "office" || resolved?.structure?.office) return "office";
   return "";
@@ -228,13 +235,20 @@ function syncOfficeState(resolved) {
     isCollapsed: officeCollapsed,
     music: resolved.structure?.pixelHqMusic ?? true,
   });
+  evaCtrl.setConfig({
+    enabled: stageKind === "eva",
+    isCollapsed: officeCollapsed,
+    motion: evaMotionOverride ?? resolved.structure?.evaMotion ?? true,
+  });
   const btn = $("#officeToggle");
   if (btn) {
     btn.classList.toggle("hidden", !enabled);
-    btn.textContent = stageKind === "pixel-hq" ? "pixel hq" : "kantor";
-    btn.title = stageKind === "pixel-hq"
-      ? "buka/tutup Pixel HQ  (ctrl+shift+i)"
-      : "buka/tutup Pixel Office  (ctrl+shift+i)";
+    btn.textContent = stageKind === "eva" ? "eva deck" : stageKind === "pixel-hq" ? "pixel hq" : "kantor";
+    btn.title = stageKind === "eva"
+      ? "buka/tutup EVA Command Deck  (ctrl+shift+i)"
+      : stageKind === "pixel-hq"
+        ? "buka/tutup Pixel HQ  (ctrl+shift+i)"
+        : "buka/tutup Pixel Office  (ctrl+shift+i)";
     btn.setAttribute("aria-pressed", String(shown));
   }
   if (shown) refreshOfficeExtra(true);
@@ -242,7 +256,7 @@ function syncOfficeState(resolved) {
 
 function toggleOffice(force) {
   if (!office.isEnabled()) {
-    showLookToast("Aktifkan Layout/Mod 'Pixel HQ' atau 'Pixel Office' di Galeri");
+    showLookToast("Aktifkan Layout/Mod 'EVA HUD', 'Pixel HQ', atau 'Pixel Office' di Galeri");
     return;
   }
   officeCollapsed = force === undefined ? !officeCollapsed : !force;
@@ -270,6 +284,7 @@ const stageCallbacks = {
     setTab("memori");
   },
   onToggleVisible: (next) => toggleOffice(next),
+  onToggleMotion: (next) => { evaMotionOverride = next; },
 };
 
 const officeCtrl = createOfficeController({
@@ -282,13 +297,19 @@ const pixelHqCtrl = createPixelHqController({
   ...stageCallbacks,
 });
 
+const evaCtrl = createEvaController({
+  container: $("#evaHost"),
+  ...stageCallbacks,
+});
+
 const office = {
   update: (data) => {
     if (pixelHqCtrl.isShown()) pixelHqCtrl.update(data);
     if (officeCtrl.isShown()) officeCtrl.update(data);
+    if (evaCtrl.isShown()) evaCtrl.update(data);
   },
-  isShown: () => officeCtrl.isShown() || pixelHqCtrl.isShown(),
-  isEnabled: () => officeCtrl.isEnabled() || pixelHqCtrl.isEnabled(),
+  isShown: () => officeCtrl.isShown() || pixelHqCtrl.isShown() || evaCtrl.isShown(),
+  isEnabled: () => officeCtrl.isEnabled() || pixelHqCtrl.isEnabled() || evaCtrl.isEnabled(),
 };
 
 const gallery = createGalleryController({
