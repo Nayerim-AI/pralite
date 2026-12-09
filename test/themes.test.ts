@@ -315,6 +315,11 @@ describe("gateway look API, watcher sync, dan izin tool agen", () => {
       h.syncSettings();
       expect(h.bus.recent(20).some((e) => e.type === "look.changed")).toBe(true);
 
+      // Static HTML/JS/CSS dashboard disajikan no-store agar reload setelah update selalu segar
+      const pdxCss = await fetch(`${base}/pokedex/pokedex.css`);
+      expect(pdxCss.status).toBe(200);
+      expect(pdxCss.headers.get("cache-control")).toContain("no-store");
+
       // Reset escape hatch
       const rst = await (await fetch(`${base}/api/look`, {
         method: "POST",
