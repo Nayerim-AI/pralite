@@ -3,7 +3,7 @@
 Agent harness ringan (TypeScript + Bun) terinspirasi Hermes Agent & OpenClaw:
 goals, watcher, follow-up, `.beads` bawaan + kanban, memori agen berbatas, dan dashboard monitoring.
 
-Versi sekarang: **0.10.0** — lihat [CHANGELOG.md](CHANGELOG.md). Cek versi terpasang: `bun src/cli.ts version`.
+Versi sekarang: **0.11.0** — lihat [CHANGELOG.md](CHANGELOG.md). Cek versi terpasang: `bun src/cli.ts version`.
 
 ## Mulai
 
@@ -145,6 +145,19 @@ bun src/cli.ts chat "jam 10 ingetin standup"       # coba dari terminal tanpa Te
 - Perintah: `/today`, `/todo`, `/usage [hari]`, `/new`, `/help`.
 
 **Sebelum jalan di VPS:** set `tools.sandbox` ke `bwrap` (atau `docker`) di config worker, jalankan sebagai user Unix tanpa sudo, dan biarkan dashboard di `127.0.0.1` (akses lewat SSH tunnel / Tailscale).
+
+## Menjalankan di server (systemd)
+
+Pisahkan **kode** Pralite dari **workspace**. Kode = hasil clone repo ini (mis. `~/Projects/pralite`). Workspace = folder kerja agen yang menyimpan state Pralite (`.pralite/` DB & token, `.beads/`, `hasil/`). Untuk asisten ops di VPS, workspace boleh berupa folder kosong dengan nama yang jelas (mis. `~/pralite-ops`), dan tidak perlu `git init`.
+
+Biasanya ada dua proses, masing-masing satu unit systemd: `pralite serve -w <workspace>` (dashboard) dan `pralite assistant` (Telegram, sekaligus meng-host worker goal delegasi). Kode dibaca saat proses start, jadi **setelah update kode, restart semua unit**:
+
+```bash
+git -C ~/Projects/pralite pull --ff-only && bun install --cwd ~/Projects/pralite
+systemctl restart 'pralite*'
+```
+
+Agen mendapat blok `# SISTEM PRALITE` di prompt: lokasi kode yang sedang berjalan, versi/branch, sifat workspace (folder proyek atau folder data saja), dan peringatan kalau kode di disk sudah berbeda dari yang dimuat proses (perlu restart). Dengan begitu agen tidak perlu menebak path.
 
 ## Akses dari jaringan (token)
 

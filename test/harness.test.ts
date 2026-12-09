@@ -190,6 +190,25 @@ describe("goals", () => {
     expect(h.memory.entries("project").length).toBe(2);
   });
 
+  test("sisa bead hanya temuan sampingan yang blocked → tetap dievaluasi & done; blocked biasa → needs_review", async () => {
+    const { h } = make(ws());
+    const g = h.goals.create({ title: "Cek A (read-only)", criteria: "a.txt ada" });
+    const a = h.beads.create({ title: "Tulis file A", parent: g.epic_id });
+    const side = h.beads.create({ title: "Rotasi token (butuh restart, dilarang goal)", parent: g.epic_id, discovered_from: a.id });
+    h.beads.update(side.id, { status: "blocked", note: "butuh izin restart" });
+    await h.goals.start(g.id);
+    expect(h.goals.get(g.id)!.status).toBe("done");
+    expect(h.beads.get(side.id)!.status).toBe("blocked");
+
+    const g2 = h.goals.create({ title: "Cek A lagi", criteria: "a.txt ada" });
+    const a2 = h.beads.create({ title: "Tulis file A", parent: g2.epic_id });
+    const q = h.beads.create({ title: "Konfirmasi ke user", parent: g2.epic_id });
+    h.beads.update(q.id, { status: "blocked", note: "menunggu jawaban" });
+    await h.goals.start(g2.id);
+    expect(h.beads.get(a2.id)!.status).toBe("closed");
+    expect(h.goals.get(g2.id)!.status).toBe("needs_review");
+  });
+
   test("check_cmd gagal → bead perbaikan dibuat, tidak langsung done", async () => {
     const { h } = make(ws({ goal: { maxStepsPerRun: 20, maxEvaluations: 1, defaultBudgetTokens: 1e6 } }));
     const g = h.goals.create({ title: "x", check_cmd: "exit 3" });

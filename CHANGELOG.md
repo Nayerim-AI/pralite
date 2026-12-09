@@ -9,6 +9,22 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ### Ditambahkan
 - **Notifikasi lifecycle gateway ala Hermes**: `pralite serve` dan `pralite assistant` kini mengirim notif Telegram/Discord saat nyala, mau berhenti (SIGINT/SIGTERM), dan saat terdeteksi mati mendadak pada startup berikutnya — isi informatif (waktu lokal, versi, host/PID, workspace/profile, lama berjalan sesi sebelumnya, durasi mati; berhenti bersih vs mati mendadak dibedakan dari state `lifecycle:*` di kv). Penerima mengikuti setting existing: Telegram ke semua `telegram.allowUsers`, Discord ke `discord.channelId` mengikuti `discord.notify`; Telegram bisa dimatikan dengan `telegram.notifyLifecycle: false` (default aktif bila channel terkonfigurasi). Pengiriman best-effort berbatas 3 detik saat shutdown supaya tidak menahan `systemctl stop`/restart.
 
+## [0.11.0] — 2026-12-09
+
+### Ditambahkan
+- **Pralite mengenali sistemnya sendiri**: prompt worker dan asisten kini memuat blok `# SISTEM PRALITE` yang dibuat otomatis. Isinya lokasi kode Pralite yang sedang berjalan beserta versi dan branch/tag-nya, sifat workspace (folder proyek atau folder data Pralite saja, bukan repo kode), lokasi state, aturan restart semua proses setelah update, dan peringatan kalau kode di disk sudah berbeda dari yang dimuat proses. (#48)
+
+### Diperbaiki
+- Asisten tidak lagi menebak path di kriteria delegasi. Path hanya ditulis kalau pasti; kalau tidak, target disebut dengan nama. Worker dan reviewer mengikuti maksud kriteria yang jelas meski path di teksnya keliru, jadi goal tidak berhenti di "perlu review" hanya karena path. Sebelumnya, goal "pull tag terbaru Pralite" tertahan karena kriteria menyebut folder workspace sebagai repo. (#48)
+- Dokumentasi deploy systemd di README: kode dan workspace dipisah, dan setelah update semua unit `pralite*` direstart. (#48)
+- Goal tidak lagi berhenti di "perlu review" hanya karena **temuan sampingan** worker. Temuan sampingan adalah bead yang dibuat dengan `discovered_from` bead lain lalu blocked, mis. butuh restart padahal goal-nya read-only. Kalau sisa bead tinggal temuan seperti ini, kriteria goal tetap dievaluasi dan temuannya masuk laporan sebagai tindak lanjut. Bead yang blocked karena memang menunggu keputusan user tetap menahan goal seperti sebelumnya. (#50)
+
+### Keamanan
+- `pralite serve` tidak lagi mencetak URL berisi `?token=` kalau stdout bukan terminal (systemd, docker, redirect ke file). Sebelumnya token akses gateway ikut tersimpan di journalctl. Di terminal interaktif URL bertoken tetap ditampilkan; di log hanya path file token. **Kalau Pralite sudah pernah jalan di systemd, anggap token lama sudah terekspos:** hapus `<workspace>/.pralite/gateway-token` lalu restart supaya token baru dibuat. (#49)
+
+### Perlu diperhatikan saat upgrade
+- Restart **semua** proses Pralite (`serve` dan `assistant`), mis. `systemctl restart 'pralite*'`. Worker goal delegasi di-host oleh proses `assistant`, jadi kalau hanya `serve` yang direstart, worker tetap memakai kode lama.
+- Kalau `serve` pernah jalan di systemd/docker dengan token gateway, rotasi tokennya: hapus `<workspace>/.pralite/gateway-token`, lalu restart.
 
 ## [0.10.0] — 2026-12-09
 
@@ -263,7 +279,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.10.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/Nayerim-AI/pralite/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Nayerim-AI/pralite/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Nayerim-AI/pralite/compare/v0.8.2...v0.9.0
 [0.8.2]: https://github.com/Nayerim-AI/pralite/compare/v0.8.1...v0.8.2
