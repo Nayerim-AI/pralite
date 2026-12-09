@@ -175,12 +175,14 @@ export class Discord {
   }
 
   /** kirim pesan (dipecah per 1900 karakter); kembalikan ID pesan pertama */
-  async send(channelId: string, content: string, replyTo?: string): Promise<string | undefined> {
+  async send(channelId: string, content: string, replyTo?: string, buttons?: { text: string; data: string }[][]): Promise<string | undefined> {
     let first: string | undefined;
     for (let i = 0; i < content.length || i === 0; i += 1900) {
+      const last = i + 1900 >= content.length;
       const m = await this.api("POST", `/channels/${channelId}/messages`, {
         content: content.slice(i, i + 1900),
         allowed_mentions: { parse: [] },
+        ...(last && buttons?.length ? { components: buttons.slice(0, 5).map((row) => ({ type: 1, components: row.slice(0, 5).map((b) => ({ type: 2, style: /:no:|batal/i.test(b.data) ? 4 : 3, label: b.text.slice(0, 80), custom_id: b.data.slice(0, 100) })) })) } : {}),
         ...(replyTo && i === 0 ? { message_reference: { message_id: replyTo, fail_if_not_exists: false } } : {}),
       }).catch(() => null);
       first ??= m?.id;
@@ -280,8 +282,8 @@ export class Discord {
     try {
       this.ensureOutboxOnce(db);
       const rows = db
-        .query("SELECT id, chat_id, mode, text, status, reply, error, source, done_at FROM outbox WHERE chat_id LIKE 'dc:%' AND delivered_at IS NULL ORDER BY id LIMIT 20")
-        .all() as { id: number; chat_id: string; mode: string; text: string; status: string; reply: string | null; error: string | null; source: string | null; done_at: number | null }[];
+        .query("SELECT id, chat_id, mode, text, status, reply, error, source, done_at, buttons FROM outbox WHERE chat_id LIKE 'dc:%' AND delivered_at IS NULL ORDER BY id LIMIT 20")
+        .all() as { id: number; chat_id: string; mode: string; text: string; status: string; reply: string | null; error: string | null; source: string | null; done_at: number | null; buttons: string | null }[];
       for (const r of rows) {
         const channel = r.chat_id.slice(3);
         if (r.status === "pending" || r.status === "processing") {
@@ -293,7 +295,9 @@ export class Discord {
         if (Date.now() - (r.done_at ?? 0) > STALE_REPLY_MS) continue;
         if (r.source !== "discord" && r.mode === "ask") await this.send(channel, `💻 dari dashboard: ${r.text}`);
         const msg = r.status === "done" ? (r.reply ?? "") : `⚠ Asisten gagal memproses: ${r.error ?? "?"}`;
-        if (msg.trim()) await this.send(channel, msg);
+        let buttons;
+        try { buttons = r.buttons ? JSON.parse(r.buttons) : undefined; } catch {}
+        if (msg.trim()) await this.send(channel, msg, undefined, buttons);
       }
     } catch (e: any) {
       this.h.bus.emit("discord.error", {}, { error: `outbox: ${e?.message ?? e}` });
@@ -337,8 +341,28 @@ export class Discord {
     }
   }
 
+  /** tombol komponen (kartu konfirmasi delegasi): dlg:ok:<id> | dlg:no:<id> → outbox mode action */
+  async onButton(d: any) {
+    const userId = String(d.member?.user?.id ?? d.user?.id ?? "");
+    const id: string = d.data?.custom_id ?? "";
+    const callback = `/interactions/${d.id}/${d.token}/callback`;
+    if (!this.h.cfg.discord.allowUsers.includes(userId) || !/^dlg:(ok|no):/.test(id))
+      return void (await this.api("POST", callback, { type: 4, data: { content: "⛔ Tombol ini hanya untuk pemilik Pralite.", flags: 64 } }).catch(() => {}));
+    const ok = id.startsWith("dlg:ok:");
+    const content = `${d.message?.content ?? ""}
+
+${ok ? "✅ dikonfirmasi" : "❌ dibatalkan"} oleh <@${userId}>`.slice(0, 1990);
+    // ganti kartu: tombol hilang supaya tidak ditekan dua kali
+    await this.api("POST", callback, { type: 7, data: { content, components: [], allowed_mentions: { parse: [] } } }).catch(() => {});
+    const db = assistantDb(this.h);
+    if (!db) return;
+    this.ensureOutboxOnce(db);
+    chatSend(this.h, { chat_id: `dc:${d.channel_id}`, mode: "action", text: id }, "discord");
+  }
+
   /** INTERACTION_CREATE: jawab dulu "sedang diproses" (batas 3 detik Discord), lalu isi jawabannya */
   async onInteraction(d: any) {
+    if (d.type === 3) return this.onButton(d);
     if (d.type !== 2 || !d.data?.name) return;
     const userId = String(d.member?.user?.id ?? d.user?.id ?? "");
     const dm = !d.guild_id;

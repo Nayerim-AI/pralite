@@ -212,6 +212,76 @@ describe("chat dashboard interaktif", () => {
   });
 });
 
+describe("chat dashboard: sesi baru, konfirmasi di chat, semua goal", () => {
+  const wait = async (ok: () => boolean) => { for (let i = 0; i < 200 && !ok(); i++) await Bun.sleep(10); };
+
+  test("tombol chat baru membuka sesi baru (sesi lama ditutup dulu, berurutan)", async () => {
+    const { h, a } = await setupAssistant();
+    chatSend(h, { chat_id: "web", text: "halo" });
+    a.processOutbox();
+    await wait(() => (a.h.db.query("SELECT status FROM outbox WHERE id=1").get() as any)?.status === "done");
+    chatSend(h, { chat_id: "web", text: "topik lain", fresh: true });
+    const modes = (a.h.db.query("SELECT mode FROM outbox ORDER BY id").all() as any[]).map((r) => r.mode);
+    expect(modes).toEqual(["ask", "new", "ask"]);
+    a.processOutbox();
+    await wait(() => (a.h.db.query("SELECT COUNT(*) n FROM outbox WHERE status='done'").get() as any).n === 3);
+    const ses = a.h.db.query("SELECT id, closed_at, close_reason FROM chat_sessions WHERE chat_id='web' ORDER BY started_at").all() as any[];
+    expect(ses).toHaveLength(2);
+    expect(ses[0].close_reason).toBe("/new");
+    expect(ses[1].closed_at).toBeNull();
+    expect(chatTranscript(h, ses[1].id).items.map((i) => i.text)).toContain("topik lain");
+    expect(() => chatSend(h, { chat_id: "web", mode: "action", text: "rm -rf /" })).toThrow("aksi");
+  });
+
+  test("delegasi dari dashboard: kartu bertombol di chat itu (bukan Telegram), tombol menjalankan goal", async () => {
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    let turn = 0;
+    const { h, a } = await setupAssistant({}, (req) =>
+      req.messages.some((m) => m.role === "tool") ? res("menunggu tombol konfirmasi di bawah") : ++turn === 1 ? res("", [call("delegate", { workspace: "ws", title: "Deploy app", criteria: "• bisa diakses", profile: "coder" })]) : res("ok"),
+    );
+    addWorkspace(a.cfg, h.cfg.workspace, "ws");
+    const sent: string[] = [];
+    (a as any).notifier = { send: async (c: string, t: string) => { sent.push(`${c}:${t}`); } };
+    chatSend(h, { chat_id: "web", text: "tolong deploy" });
+    a.processOutbox();
+    await wait(() => (a.h.db.query("SELECT status FROM outbox WHERE id=1").get() as any)?.status === "done");
+    expect(sent).toEqual([]); // tidak lari ke Telegram
+    const ses = chatSessions(h).sessions[0];
+    const t = chatTranscript(h, ses.id);
+    expect(t.confirm).toHaveLength(1);
+    expect(t.confirm[0]).toMatchObject({ title: "Deploy app", profile: "coder", workspace: "ws" });
+    chatSend(h, { chat_id: "web", mode: "action", text: `dlg:ok:${t.confirm[0].id}` });
+    a.processOutbox();
+    await wait(() => (a.h.db.query("SELECT status FROM outbox WHERE id=2").get() as any)?.status === "done");
+    const d = a.delegation(t.confirm[0].id)!;
+    expect(d.status).toBe("created");
+    const t2 = chatTranscript(h, ses.id);
+    expect(t2.confirm).toHaveLength(0);
+    expect(t2.items.find((i) => i.kind === "action")!.text).toMatch(/^✅ Jalankan → 🚀 dikirim ke coder/);
+  });
+
+  test("goal_list melihat goal di semua workspace (termasuk dari dashboard); goal_instruct membangunkan goal", async () => {
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const { h, a } = await setupAssistant();
+    addWorkspace(a.cfg, h.cfg.workspace, "ws");
+    const g = h.goals.create({ title: "Aplikasi 19jt kerja", criteria: "• jalan" });
+    h.goals.setStatus(g.id, "needs_review", { last_error: "semua bead tersisa blocked" });
+    const list = a.goalsOverview();
+    expect(list).toContainEqual(expect.objectContaining({ id: g.id, workspace: "ws", status: "needs_review", title: "Aplikasi 19jt kerja" }));
+    expect(a.goalsOverview({ id: g.id })[0]).toHaveProperty("steps");
+    const r = a.goalInstruct(g.id, "deploy statis di orangepi port 8282");
+    expect(r.mode).toBe("bead");
+    expect(r.status).toBe("active");
+    expect(() => a.goalInstruct("goal_tidakada", "x")).toThrow("tidak ditemukan");
+  });
+
+  test("worker diminta membuat proyek baru di foldernya sendiri", () => {
+    const h = new Harness(wsCfg(), { providers: { mock: new GoalMock() } });
+    cleanup.push(() => { h.stop(); h.db.close(); });
+    expect(h.goals.prompt("work").system).toContain("foldernya sendiri");
+  });
+});
+
 describe("thread Discord ↔ sesi", () => {
   function fakeDiscord() {
     const calls: { method: string; path: string; body: any }[] = [];
@@ -324,6 +394,26 @@ describe("thread Discord ↔ sesi", () => {
     expect(inThread.some((t) => t.includes("perlu review") && t.includes("butuh keputusan"))).toBe(true);
     expect(f.calls.some((c) => c.path === "/channels/c1/messages" && String(c.body.content).includes(`detail di <#${thread}>`))).toBe(true);
     d.stop();
+  });
+
+  test("kartu konfirmasi delegasi di Discord: tombol komponen, ditekan → aksi ke asisten", async () => {
+    const { h, a } = await setupAssistant({ discord: { allowUsers: ["7"], notify: true, channelId: "c1" } });
+    const { Discord } = await import("../src/integrations/discord.ts");
+    const f = fakeDiscord();
+    const d = new Discord(h, "x", f.fetcher);
+    await a.out("dc:55", "🔐 Konfirmasi delegasi", [[{ text: "✅ Jalankan", data: "dlg:ok:dlg_abc" }, { text: "❌ Batal", data: "dlg:no:dlg_abc" }]]);
+    await d.pollReplies();
+    const msg = f.calls.find((c) => c.path === "/channels/55/messages")!;
+    expect(msg.body.components[0].components.map((b: any) => [b.custom_id, b.style])).toEqual([["dlg:ok:dlg_abc", 3], ["dlg:no:dlg_abc", 4]]);
+    f.calls.length = 0;
+    const btn = (user: string) => ({ type: 3, id: "i9", token: "t9", channel_id: "55", member: { user: { id: user } }, message: { content: "🔐 Konfirmasi delegasi" }, data: { custom_id: "dlg:ok:dlg_abc" } });
+    await d.onInteraction(btn("99"));
+    expect(f.calls[0].body).toMatchObject({ type: 4, data: { flags: 64 } });
+    expect(a.h.db.query("SELECT COUNT(*) n FROM outbox WHERE mode='action'").get()).toEqual({ n: 0 });
+    f.calls.length = 0;
+    await d.onInteraction(btn("7"));
+    expect(f.calls[0].body).toMatchObject({ type: 7, data: { components: [] } });
+    expect(a.h.db.query("SELECT chat_id, text FROM outbox WHERE mode='action'").get()).toEqual({ chat_id: "dc:55", text: "dlg:ok:dlg_abc" });
   });
 
   test("reminder dari chat Discord dititipkan di outbox untuk bot Discord", async () => {

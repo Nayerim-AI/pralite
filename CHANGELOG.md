@@ -6,6 +6,12 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Diperbaiki
+- **Chat baru di dashboard benar-benar membuka sesi baru**: sebelumnya tombol *chat baru* menyambung ke sesi dashboard yang masih terbuka. Pesan dashboard/Discord kini diproses berurutan per chat.
+- **Konfirmasi delegasi muncul di chat asalnya**: kartu bertombol *Jalankan / Batal* tampil langsung di chat dashboard dan sebagai tombol di Discord, tidak lagi dilempar ke Telegram.
+- **Asisten melihat semua goal**: tool `goal_list` mencakup goal di semua workspace (termasuk yang dibuat dari dashboard/Discord), dan `goal_instruct` meneruskan keputusan user ke goal yang sudah ada (mis. target deploy untuk goal yang terblokir) tanpa membuat delegasi baru.
+- **Goal tidak lagi menimpa hasil goal lain**: worker diminta membuat proyek baru di foldernya sendiri di dalam workspace (bukan di root) dan menaruh laporan lepas di `hasil/`.
+
 ## [0.12.0] — 2026-12-09
 
 Chat dashboard interaktif, goal yang tahan gangguan provider, thread Discord tersambung ke sesi (slash command), tipografi Telegram, catatan "yang baru", notifikasi lifecycle, dan lima tema/layout baru.

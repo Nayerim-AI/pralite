@@ -255,11 +255,30 @@ const delegateTools: Tool[] = [
       return JSON.stringify(
         r.status === "pending_confirm"
           ? elsewhere
-            ? { ...r, note: "Butuh konfirmasi tombol. Kartu konfirmasi dikirim ke chat Telegram pemilik (tombol tidak tersedia di chat ini). Sampaikan singkat: tekan tombol konfirmasinya di Telegram. Belum berjalan sampai dikonfirmasi." }
+            ? { ...r, note: "Kartu konfirmasi bertombol (Jalankan/Batal) sudah muncul di chat ini dan itulah balasanmu — cukup bilang singkat bahwa pekerjaan menunggu tombol konfirmasi di bawah. Jangan ulangi kriteria. Belum berjalan sampai dikonfirmasi." }
             : { ...r, note: "Kartu konfirmasi (judul, kriteria, tombol Jalankan/Batal) sudah dikirim ke user dan itulah balasanmu — jangan ulangi isinya atau minta user menekan tombol. Belum berjalan sampai user menekan tombol." }
           : { ...r, note: "goal dibuat dan mulai dikerjakan; user akan dikabari otomatis." },
       );
     },
+  },
+  {
+    def: {
+      name: "goal_list",
+      description:
+        "Daftar goal di SEMUA workspace (termasuk yang dibuat dari dashboard/Discord, bukan cuma delegasimu): default yang belum selesai + yang berubah 24 jam terakhir. all=true untuk 20 terbaru apa pun statusnya. id → detail satu goal (kriteria, langkah, catatan langkah yang terblokir).",
+      parameters: obj({ id: str("id goal (opsional)"), all: { type: "boolean", description: "termasuk yang sudah lama selesai" } }),
+    },
+    run: (a, ctx: Ctx) => JSON.stringify(ctx.assistant.goalsOverview({ id: a.id || undefined, all: !!a.all })),
+  },
+  {
+    def: {
+      name: "goal_instruct",
+      description:
+        "Teruskan keputusan/arahan user ke goal yang SUDAH ADA (mis. target deploy untuk goal yang terblokir, ubah arah). Goal yang menunggu/perlu review dibangunkan dan lanjut bekerja. Tulis arahannya lengkap dengan kata-kata user.",
+      parameters: obj({ id: str("id goal (dari goal_list)"), text: str("arahan untuk worker") }, ["id", "text"]),
+    },
+    sideEffect: true,
+    run: (a, ctx: Ctx) => JSON.stringify({ ...ctx.assistant.goalInstruct(String(a.id), String(a.text)), note: "arahan diteruskan; worker melanjutkan goal ini dan progresnya dikabari otomatis" }),
   },
   {
     def: {

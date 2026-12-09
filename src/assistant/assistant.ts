@@ -27,7 +27,7 @@ import { describeRepeat } from "../recur.ts";
 import { KnowledgeBase } from "../kb.ts";
 import { Items, type Item } from "./items.ts";
 import { assistantTools } from "./tools.ts";
-import { resolveWorkspace } from "./workspaces.ts";
+import { listWorkspaces, resolveWorkspace } from "./workspaces.ts";
 import { runtimeFacts } from "../sysinfo.ts";
 
 /** prompt pemadatan riwayat chat asisten — beda dari riwayat kerja agen: status item jangan dibekukan di ringkasan */
@@ -336,7 +336,9 @@ export class Assistant {
       "- Pekerjaan teknis di proyek (kode, bug, server, riset dokumen) → delegate ke worker: coder (kode), researcher (riset/dokumen), ops (server). Hasilnya diperiksa reviewer otomatis; kabari user bahwa nanti dikabari.",
       "- criteria delegasi berisi hasil yang diinginkan & batasannya saja. Jangan menulis aturan soal tool atau tracker internal worker (bead_*, \"tool tidak tersedia\") — worker mengelolanya sendiri.",
       "- Jangan menebak path di criteria. Tulis lokasi hanya kalau pasti (dari SISTEM PRALITE, memori, atau kata user); kalau tidak, sebut targetnya dengan nama (mis. \"repo kode Pralite\", \"service Pralite\") dan biarkan worker menemukannya. Nama/folder workspace = tempat worker bekerja, bukan otomatis lokasi yang dikerjakan.",
-      "- Kalau delegate menjawab menunggu konfirmasi: kartu konfirmasi sudah terkirim, jadi jangan mengulang kriteria atau menyuruh menekan tombol lagi. Jangan bilang sudah jalan.",
+      "- Kalau delegate menjawab menunggu konfirmasi: kartu konfirmasi bertombol sudah muncul di chat ini, jadi jangan mengulang kriteria atau menyuruh menekan tombol lagi. Jangan bilang sudah jalan.",
+      "- Pertanyaan soal goal/pekerjaan yang ada (\"goal apa aja yang jalan?\", \"aplikasi X udah sampai mana?\") → goal_list: mencakup SEMUA goal di semua workspace, termasuk yang dibuat langsung dari dashboard/Discord, bukan cuma delegasimu. Detail satu goal → goal_list dengan id.",
+      "- User memberi keputusan/arahan untuk goal yang sudah ada (mis. goal terblokir menunggu target deploy, \"lanjutin goal itu, deploy di port 8282\") → goal_instruct ke goal itu, jangan bikin delegasi baru.",
       "- Pertanyaan lanjutan soal hasil delegasi (detail, \"yang mati apa aja?\") → delegation_status dengan report=true untuk membaca laporan lengkapnya.",
       `- ${ask}`,
       "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Markdown ringan boleh (**tebal**, `kode`, daftar •) — dirender rapi di Telegram, Discord, dan dashboard. Hindari tabel lebar dan judul bertingkat.",
@@ -432,9 +434,10 @@ export class Assistant {
       .run(id, ws.name, ws.path, req.title, req.criteria ?? null, req.check_cmd ?? null, profile.name, chatId ?? null, now(), now());
     const d = this.delegation(id)!;
     if (this.cfg.assistant.confirmDelegation && hasShell(profile)) {
-      // kartu bertombol hanya bisa di Telegram: chat lain (dashboard, Discord) → kartu ke chat Telegram pemilik
-      const chat = chatId && Assistant.isTelegramChat(chatId) ? chatId : this.defaultChat() ?? chatId;
-      if (chat) {
+      // kartu bertombol di chat asalnya: Telegram (inline keyboard), Discord (tombol komponen, via outbox),
+      // dashboard (kartu dari tabel delegations — tidak perlu dikirim). Tanpa chat → chat Telegram pemilik.
+      const chat = chatId ?? this.defaultChat();
+      if (chat && (Assistant.isTelegramChat(chat) || chat.startsWith("dc:"))) {
         const sections = ["🔐 Konfirmasi delegasi", req.title, `Workspace: ${ws.name}\nWorker: ${profile.name}`];
         if (req.criteria) sections.push(`Kriteria selesai\n${req.criteria}`);
         if (req.check_cmd) sections.push(`Perintah cek\n${req.check_cmd}`);
@@ -443,7 +446,7 @@ export class Assistant {
           [{ text: "✅ Jalankan", data: `dlg:ok:${id}` }, { text: "❌ Batal", data: `dlg:no:${id}` }],
         ]);
       }
-      if (chat && chat === chatId && Assistant.isTelegramChat(chat)) this.cardSent.add(chat);
+      if (chat && Assistant.isTelegramChat(chat)) this.cardSent.add(chat);
       return { id, status: "pending_confirm" as const, workspace: ws.name, profile: profile.name };
     }
     const g = this.createGoal(d);
@@ -470,6 +473,59 @@ export class Assistant {
     if (this.cfg.assistant.hostWorkers) void w.goals.start(g.id);
     this.h.bus.emit("assistant.delegated", {}, { id: d.id, goal_id: g.id, workspace: d.workspace, profile: d.profile });
     return g;
+  }
+
+  /**
+   * Goal di semua workspace terdaftar — termasuk yang dibuat langsung dari dashboard/Discord/CLI, bukan cuma delegasi.
+   * Default: yang belum selesai + yang berubah 24 jam terakhir. id → satu goal lengkap dengan langkahnya.
+   */
+  goalsOverview(opts: { id?: string; all?: boolean } = {}) {
+    const out: any[] = [];
+    const since = new Date(Date.now() - 86_400_000).toISOString();
+    for (const [workspace, path] of Object.entries(listWorkspaces(this.cfg))) {
+      let db: DB;
+      try { db = this.wsDb(path); } catch { continue; }
+      const rows = (opts.id
+        ? db.query("SELECT * FROM goals WHERE id=?").all(opts.id)
+        : opts.all
+          ? db.query("SELECT * FROM goals ORDER BY updated_at DESC LIMIT 20").all()
+          : db.query("SELECT * FROM goals WHERE status NOT IN ('done','cancelled') OR updated_at > ? ORDER BY updated_at DESC LIMIT 20").all(since)) as any[];
+      for (const g of rows) {
+        const row: any = {
+          id: g.id, workspace, title: g.title, status: g.status, origin: g.origin ?? null, updated: g.updated_at,
+          ...(g.last_error ? { error: String(g.last_error).slice(0, 240) } : {}),
+          ...(g.result ? { result: String(g.result).slice(0, opts.id ? 1200 : 200) } : {}),
+          tokens: `${g.used_tokens}/${g.budget_tokens}`,
+        };
+        if (opts.id) {
+          row.criteria = g.criteria;
+          try {
+            const w = this.worker(path);
+            w.beads.reloadIfChanged();
+            row.steps = w.beads.children(g.epic_id).map((b) => ({
+              id: b.id, status: b.status, title: b.title,
+              ...(b.status === "blocked" || b.status === "in_progress" ? { notes: (b.notes ?? "").slice(-500) } : {}),
+              ...(b.close_reason ? { close: b.close_reason.slice(0, 200) } : {}),
+            }));
+          } catch {}
+        }
+        out.push(row);
+      }
+    }
+    return out;
+  }
+
+  /** arahan user ke goal yang sudah ada (di workspace mana pun) — membangunkan goal yang menunggu/terblokir */
+  goalInstruct(id: string, text: string) {
+    for (const path of Object.values(listWorkspaces(this.cfg))) {
+      let db: DB;
+      try { db = this.wsDb(path); } catch { continue; }
+      if (!db.query("SELECT 1 FROM goals WHERE id=?").get(id)) continue;
+      const w = this.worker(path);
+      const r = w.goals.instruct(id, text);
+      return { ...r, status: w.goals.get(id)?.status };
+    }
+    throw new Error(`goal ${id} tidak ditemukan di workspace mana pun`);
   }
 
   /** status terkini satu delegasi (dibaca dari DB workspace) */
@@ -650,21 +706,27 @@ export class Assistant {
     const rows = db.query("SELECT * FROM outbox WHERE status='pending' ORDER BY id LIMIT 10").all() as any[];
     for (const r of rows) {
       if (db.query("UPDATE outbox SET status='processing', claimed_at=? WHERE id=? AND status='pending'").run(at, r.id).changes !== 1) continue;
-      void this.handleOutbox(r);
+      // berurutan per chat: "chat baru" (new) harus selesai menutup sesi lama sebelum pesan berikutnya diproses
+      const prev = this.outboxChain.get(r.chat_id) ?? Promise.resolve();
+      const next = prev.then(() => this.handleOutbox(r)).finally(() => { if (this.outboxChain.get(r.chat_id) === next) this.outboxChain.delete(r.chat_id); });
+      this.outboxChain.set(r.chat_id, next);
     }
   }
+  private outboxChain = new Map<string, Promise<void>>();
 
   /**
    * Kirim pesan proaktif (reminder, kabar delegasi, rekap) ke chat asalnya. Chat Discord (dc:*) tidak dilayani
    * proses ini: pesannya dititipkan di outbox (mode notify) dan diteruskan bot Discord di proses `serve`.
-   * Tombol tidak tersedia di Discord, jadi hanya teksnya yang dikirim.
+   * Tombolnya ikut dititipkan (kolom buttons) dan dirender sebagai tombol komponen Discord.
+   * Chat dashboard (web) tidak punya kanal kirim proaktif: pesannya cukup tercatat di transkrip.
    */
   out(chat: string, text: string, buttons?: Button[][]): Promise<void> {
+    if (chat === "web" || chat === "cli") return Promise.resolve();
     if (!chat.startsWith("dc:")) return this.notifier.send(chat, text, buttons);
     const at = Date.now();
     this.h.db
-      .query("INSERT INTO outbox (chat_id, mode, text, status, reply, created_at, claimed_at, done_at, source) VALUES (?, 'notify', ?, 'done', ?, ?, ?, ?, 'assistant')")
-      .run(chat, text.slice(0, 200), text, at, at, at);
+      .query("INSERT INTO outbox (chat_id, mode, text, status, reply, created_at, claimed_at, done_at, source, buttons) VALUES (?, 'notify', ?, 'done', ?, ?, ?, ?, 'assistant', ?)")
+      .run(chat, text.slice(0, 200), text, at, at, at, buttons?.length ? JSON.stringify(buttons) : null);
     return Promise.resolve();
   }
 
@@ -680,6 +742,9 @@ export class Assistant {
       if (r.mode === "new") {
         await this.newSession(r.chat_id);
         reply = "🧹 Oke, obrolan baru. Reminder & todo tetap tersimpan.";
+      } else if (r.mode === "action") {
+        reply = await this.action(r.chat_id, r.text);
+        if (tg) await this.notifier.send(r.chat_id, reply).catch(() => {});
       } else if (r.mode === "send") {
         if (!tg) throw new Error("kirim langsung hanya untuk chat Telegram");
         await this.notifier.send(r.chat_id, r.text);

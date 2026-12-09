@@ -101,7 +101,7 @@ export function chatSessions(h: Harness, q: ChatQuery = {}) {
 
 export interface ChatItem {
   id: number | string;
-  kind: "user" | "assistant" | "summary" | "tool" | "outbox";
+  kind: "user" | "assistant" | "summary" | "tool" | "outbox" | "action";
   text: string;
   at: number;
   compacted?: boolean;
@@ -152,6 +152,12 @@ export function chatTranscript(h: Harness, sessionId: string) {
     for (const o of ob) {
       // ask yang sudah diproses sudah muncul sebagai pesan user biasa; tampilkan yang belum/gagal + semua "send"
       if (o.mode === "new" || o.mode === "notify") continue;
+      // tombol konfirmasi delegasi → tampil sebagai hasil tombolnya
+      if (o.mode === "action") {
+        const pick = o.text.startsWith("dlg:ok") ? "✅ Jalankan" : "❌ Batal";
+        items.push({ id: `ob${o.id}`, kind: "action", text: o.status === "done" ? `${pick} → ${o.reply ?? ""}` : o.status === "failed" ? `${pick} gagal: ${o.error ?? ""}` : `${pick} — diproses…`, at: o.created_at, status: o.status });
+        continue;
+      }
       // yang sedang diproses juga sudah tercatat sebagai pesan user begitu run mulai → jangan tampil dobel
       if (o.mode === "ask" && (o.status === "done" || o.status === "processing")) {
         const u = items.find((i) => i.kind === "user" && !i.via && i.text === o.text && i.at >= o.created_at - 5000);
@@ -173,9 +179,14 @@ export function chatTranscript(h: Harness, sessionId: string) {
   // asisten sedang memproses giliran di sesi ini (run jalan, atau pesan dashboard/Discord masih antre)
   const run = db.query("SELECT status, heartbeat_at FROM runs WHERE id=?").get(s.run_id) as { status: string; heartbeat_at: number } | null;
   const busy = (run?.status === "running" && Date.now() - (run.heartbeat_at ?? 0) < 60_000) || items.some((i) => i.kind === "outbox" && (i.status === "pending" || i.status === "processing"));
+  // delegasi dari chat ini yang menunggu tombol konfirmasi (kartu bertombol di dashboard)
+  const confirm = s.closed_at || !hasTable(db, "delegations")
+    ? []
+    : (db.query("SELECT id, title, criteria, workspace, profile, created_at FROM delegations WHERE chat_id=? AND status='pending_confirm' ORDER BY created_at").all(s.chat_id) as any[]);
   return {
     session: { ...rest, channel: channelOf(s), open: !s.closed_at, chat: chatLabel(db, s.chat_id), calls: calls.length, tokens, cost, systemChars: system?.length ?? 0, busy },
     items,
+    confirm,
     neighbors: {
       prev: (db.query("SELECT id FROM chat_sessions WHERE chat_id=? AND started_at < ? ORDER BY started_at DESC LIMIT 1").get(s.chat_id, s.started_at) as any)?.id ?? null,
       next: (db.query("SELECT id FROM chat_sessions WHERE chat_id=? AND started_at > ? ORDER BY started_at LIMIT 1").get(s.chat_id, s.started_at) as any)?.id ?? null,
@@ -221,18 +232,25 @@ export function chatSearch(h: Harness, q: string, limit = 40) {
   });
 }
 
-/** pesan dari dashboard (atau Discord, source="discord") → outbox (diproses proses asisten) */
-export function chatSend(h: Harness, body: { chat_id?: string; mode?: string; text?: string }, source?: "discord") {
+/**
+ * pesan dari dashboard (atau Discord, source="discord") → outbox (diproses proses asisten).
+ * fresh=true: tutup sesi lama dulu (tombol "chat baru"), lalu pesan ini membuka sesi baru.
+ * mode "action" = tombol konfirmasi delegasi (teks dlg:ok:<id> | dlg:no:<id>).
+ */
+export function chatSend(h: Harness, body: { chat_id?: string; mode?: string; text?: string; fresh?: boolean }, source?: "discord") {
   const db = mustAsst(h);
   const t = String(body.text ?? "").trim();
   const chat = String(body.chat_id ?? "").trim();
-  const mode = body.mode === "send" ? "send" : body.mode === "new" ? "new" : "ask";
+  const mode = body.mode === "send" ? "send" : body.mode === "new" ? "new" : body.mode === "action" ? "action" : "ask";
   if (!t) throw new Error("teks wajib");
+  if (mode === "action" && !/^dlg:(ok|no):dlg_[\w-]+$/.test(t)) throw new Error("aksi tidak dikenal");
   if (t.length > 8000) throw new Error("teks terlalu panjang (maks 8000)");
   if (!CHAT_ID_RE.test(chat)) throw new Error("chat_id tidak valid");
   if (mode === "send" && !/^-?\d+$/.test(chat)) throw new Error("kirim langsung hanya untuk chat Telegram");
   ensureOutbox(db);
-  const r = db.query("INSERT INTO outbox (chat_id, mode, text, status, created_at, source) VALUES (?,?,?,'pending',?,?)").run(chat, mode, t, Date.now(), source ?? null);
+  const ins = db.query("INSERT INTO outbox (chat_id, mode, text, status, created_at, source) VALUES (?,?,?,'pending',?,?)");
+  if (body.fresh && mode === "ask") ins.run(chat, "new", "/new", Date.now() - 1, source ?? null);
+  const r = ins.run(chat, mode, t, Date.now(), source ?? null);
   return db.query("SELECT * FROM outbox WHERE id=?").get(Number(r.lastInsertRowid));
 }
 

@@ -480,6 +480,7 @@ export class Goals {
       "- Kalau harus menunggu (build, deploy, balasan orang), gunakan followup_schedule, jangan menunggu aktif.",
       "- Output tool lama bisa dipangkas jadi stub; ambil lagi dengan recall(\"#m<id>\") kalau perlu.",
       askBackRule(profile.askBack),
+      "- Workspace dipakai bersama banyak goal. Proyek/aplikasi/game BARU dibuat di foldernya sendiri di dalam workspace (nama pendek huruf kecil, mis. `peluang-kerja/`, `tetris/`) — jangan menaruh file proyek di root workspace, karena bisa menimpa hasil goal lain (index.html, app.js, …). Kalau goal melanjutkan/mengubah proyek yang sudah ada, cari dulu foldernya dan kerjakan di sana. Catatan/laporan lepas taruh di folder `hasil/`. Pengecualian: kriteria/instruksi menyebut lokasi tertentu.",
       "- Kriteria goal ditulis manusia/asisten dan bisa salah menyebut lokasi (mis. menyebut folder workspace sebagai repo kode). Kalau maksudnya jelas dari fakta SISTEM PRALITE di bawah, ikuti maksudnya dan catat koreksinya — jangan diblok hanya karena path di teks kriteria berbeda.",
       "- Jawab dan tulis catatan dalam bahasa Indonesia.",
       "",

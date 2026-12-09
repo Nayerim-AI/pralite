@@ -167,7 +167,7 @@ export const OUTBOX_SQL = SCHEMA.slice(SCHEMA.indexOf("CREATE TABLE IF NOT EXIST
 /** tabel outbox + kolom barunya (DB asisten bisa dibuat versi lama dan dibuka mentah oleh proses serve) */
 export function ensureOutbox(db: Database) {
   db.exec(OUTBOX_SQL);
-  for (const sql of ["ALTER TABLE outbox ADD COLUMN source TEXT", "ALTER TABLE outbox ADD COLUMN delivered_at INTEGER"]) {
+  for (const sql of ["ALTER TABLE outbox ADD COLUMN source TEXT", "ALTER TABLE outbox ADD COLUMN delivered_at INTEGER", "ALTER TABLE outbox ADD COLUMN buttons TEXT"]) {
     try { db.exec(sql); } catch {}
   }
 }
@@ -198,6 +198,7 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
     "ALTER TABLE items ADD COLUMN fire_at INTEGER",
     "ALTER TABLE items ADD COLUMN fired INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE outbox ADD COLUMN source TEXT",
+    "ALTER TABLE outbox ADD COLUMN buttons TEXT",
     "ALTER TABLE outbox ADD COLUMN delivered_at INTEGER",
     "ALTER TABLE goals ADD COLUMN wake_at INTEGER",
   ]) {
