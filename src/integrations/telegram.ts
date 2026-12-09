@@ -20,11 +20,37 @@ import { usageReport, usageText } from "../usage.ts";
 const MAX = 4000;
 const TYPING_REFRESH_MS = 4000;
 
+/**
+ * Kirim satu pesan Telegram langsung tanpa polling — dipakai proses `serve` untuk notif
+ * lifecycle gateway, yang tidak menjalankan loop `getUpdates` (loop hanya milik asisten).
+ */
+export async function sendTelegramMessage(token: string, chatId: string, text: string, buttons?: Button[][], fetcher: typeof fetch = fetch): Promise<void> {
+  const parts: string[] = [];
+  for (let i = 0; i < text.length || i === 0; i += MAX) parts.push(text.slice(i, i + MAX));
+  for (let i = 0; i < parts.length; i++) {
+    const last = i === parts.length - 1;
+    const r = await fetcher(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: parts[i] || "…",
+        disable_web_page_preview: true,
+        ...(last && buttons?.length ? { reply_markup: { inline_keyboard: buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) } } : {}),
+      }),
+    });
+    const j: any = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(`Telegram sendMessage: HTTP ${r.status} ${j.description ?? ""}`.trim());
+  }
+}
+
 export class Telegram implements Notifier {
   private offset = 0;
   private stopped = false;
   private poll?: AbortController;
   private typing = new Map<string, { pending: number; timer: Timer }>();
+  /** dipanggil sekali setelah getMe sukses (token valid & Telegram terjangkau) */
+  onOnline?: () => void;
 
   constructor(
     private a: Assistant,
@@ -52,6 +78,7 @@ export class Telegram implements Notifier {
       .then((me) => {
         this.bot = me?.username ? `@${me.username}` : undefined;
         setChannelState(this.a.h.db, "telegram", { status: "online", bot: this.bot });
+        try { this.onOnline?.(); } catch {}
       })
       .catch(() => {});
     void this.loop();
@@ -93,17 +120,7 @@ export class Telegram implements Notifier {
   }
 
   async send(chatId: string, text: string, buttons?: Button[][]) {
-    const parts: string[] = [];
-    for (let i = 0; i < text.length || i === 0; i += MAX) parts.push(text.slice(i, i + MAX));
-    for (let i = 0; i < parts.length; i++) {
-      const last = i === parts.length - 1;
-      await this.api("sendMessage", {
-        chat_id: chatId,
-        text: parts[i] || "…",
-        disable_web_page_preview: true,
-        ...(last && buttons?.length ? { reply_markup: { inline_keyboard: buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) } } : {}),
-      });
-    }
+    return sendTelegramMessage(this.token, chatId, text, buttons, this.fetcher);
   }
 
   /** kirim file lokal sebagai dokumen (multipart, maks 50 MB menurut Bot API) */
