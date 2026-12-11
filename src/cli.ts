@@ -20,6 +20,8 @@ const HELP = `pralite ${VERSION} — agent harness ringan
 
   pralite version                           tampilkan versi
   pralite whatsnew [versi]                  yang baru di versi ini (atau sejak <versi>)
+  pralite update [--dry-run] [--tag] [--restart]   perbarui kode Pralite (git): branch → fast-forward ke upstream,
+                                            detached/--tag → tag rilis terbaru; --restart = restart unit systemd pralite*
 
   pralite serve [--port 18790] [--host H]   gateway + dashboard + watcher + scheduler (+ bot Discord)
                                             --host selain 127.0.0.1 otomatis pakai token
@@ -86,6 +88,9 @@ const { values: o, positionals: a } = parseArgs({
     goal: { type: "string" },
     bead: { type: "string" },
     help: { type: "boolean", short: "h" },
+    "dry-run": { type: "boolean" },
+    tag: { type: "boolean" },
+    restart: { type: "boolean" },
     version: { type: "boolean", short: "v" },
   },
 });
@@ -94,12 +99,55 @@ const cfg = loadConfig(o.workspace ?? process.cwd());
 const store = new AuthStore(cfg.authFile);
 const [cmd, sub, ...rest] = a;
 
+async function update() {
+  const { CODE_DIR } = await import("./sysinfo.ts");
+  const { applyUpdate, planUpdate, praliteUnits, releasesBetween, restartUnits } = await import("./update.ts");
+  const { whatsNewText } = await import("./whatsnew.ts");
+  const short = (c: string) => c.slice(0, 7);
+  let p;
+  try {
+    p = planUpdate(CODE_DIR, { tag: !!o.tag });
+  } catch (e: any) {
+    console.error(`✗ ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  const where = p.mode === "branch" ? `branch ${p.branch} ← ${p.target}` : `tag rilis ${p.target}`;
+  if (p.upToDate) return console.log(`✓ Sudah terbaru: v${p.from.version} (${short(p.from.commit)}, ${where}).`);
+  console.log(`Update tersedia (${where}): v${p.from.version} ${short(p.from.commit)} → v${p.to.version} ${short(p.to.commit)} · ${p.behind} commit baru`);
+  if (o["dry-run"]) return console.log("Jalankan `pralite update` untuk memasang.");
+  let installed = false;
+  try {
+    installed = applyUpdate(p).installed;
+  } catch (e: any) {
+    console.error(`✗ ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`✓ Kode diperbarui ke v${p.to.version} (${short(p.to.commit)})${installed ? " · dependensi dipasang ulang (bun install)" : ""}`);
+  if (p.to.version !== p.from.version) {
+    const rel = releasesBetween(CODE_DIR, p.from.version, p.to.version);
+    if (rel.length) console.log(`\n${whatsNewText(rel, 6000)}\n`);
+  }
+  const units = praliteUnits();
+  if (!units.length) return console.log("Restart semua proses Pralite (serve & assistant) supaya kode baru dipakai.");
+  if (!o.restart)
+    return console.log(`Restart supaya kode baru dipakai: pralite update --restart, atau\n  ${units.map((u) => (u.scope === "user" ? `systemctl --user restart ${u.unit}` : `sudo systemctl restart ${u.unit}`)).join("\n  ")}`);
+  const r = restartUnits(units);
+  if (r.ok.length) console.log(`✓ Direstart: ${r.ok.join(", ")}`);
+  if (r.manual.length) {
+    console.log(`Belum bisa direstart otomatis (butuh sudo) — jalankan:\n  ${r.manual.join("\n  ")}`);
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
   if (o.version || cmd === "version") return console.log(`pralite ${VERSION}`);
   if (cmd === "whatsnew") {
     const { whatsNew, whatsNewText } = await import("./whatsnew.ts");
     return console.log(whatsNewText(whatsNew({ since: sub, limit: sub ? 20 : 1 }).releases, 20_000));
   }
+  if (cmd === "update") return update();
   if (!cmd || o.help) return console.log(HELP);
 
   if (cmd === "login") {

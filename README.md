@@ -153,6 +153,15 @@ Pisahkan **kode** Pralite dari **workspace**. Kode = hasil clone repo ini (mis. 
 Biasanya ada dua proses, masing-masing satu unit systemd: `pralite serve -w <workspace>` (dashboard) dan `pralite assistant` (Telegram, sekaligus meng-host worker goal delegasi). Kode dibaca saat proses start, jadi **setelah update kode, restart semua unit**:
 
 ```bash
+pralite update --restart        # ambil kode terbaru + bun install kalau perlu + restart unit systemd pralite*
+pralite update --dry-run        # cek saja: ada update atau tidak
+```
+
+`pralite update` mengikuti posisi kode sekarang: kalau di branch (mis. `main`) → fast-forward ke upstream-nya; kalau di tag rilis (detached) atau pakai `--tag` → pindah ke tag rilis terbaru (tidak pernah mundur). Perubahan lokal di folder kode atau branch yang menyimpang tidak ditimpa — update berhenti dengan pesan. Unit sistem di-restart lewat `sudo -n`; kalau butuh password, perintahnya dicetak untuk dijalankan manual.
+
+Cara manual (setara):
+
+```bash
 git -C ~/Projects/pralite pull --ff-only && bun install --cwd ~/Projects/pralite
 systemctl restart 'pralite*'
 ```
