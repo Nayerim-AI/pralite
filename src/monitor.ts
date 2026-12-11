@@ -101,7 +101,7 @@ export function chatSessions(h: Harness, q: ChatQuery = {}) {
 
 export interface ChatItem {
   id: number | string;
-  kind: "user" | "assistant" | "summary" | "tool" | "outbox" | "action";
+  kind: "user" | "assistant" | "summary" | "tool" | "outbox" | "action" | "notice";
   text: string;
   at: number;
   compacted?: boolean;
@@ -151,7 +151,12 @@ export function chatTranscript(h: Harness, sessionId: string) {
       .all(s.chat_id, s.started_at - 60_000, next?.started_at ?? 8.64e15) as any[];
     for (const o of ob) {
       // ask yang sudah diproses sudah muncul sebagai pesan user biasa; tampilkan yang belum/gagal + semua "send"
-      if (o.mode === "new" || o.mode === "notify") continue;
+      if (o.mode === "new") continue;
+      // kabar proaktif asisten (delegasi selesai, pertanyaan agen, dll.) → tampil sebagai pesan asisten
+      if (o.mode === "notify") {
+        items.push({ id: `ob${o.id}`, kind: "notice", text: o.reply ?? o.text, at: o.created_at });
+        continue;
+      }
       // tombol konfirmasi delegasi → tampil sebagai hasil tombolnya
       if (o.mode === "action") {
         const pick = o.text.startsWith("dlg:ok") ? "✅ Jalankan" : "❌ Batal";

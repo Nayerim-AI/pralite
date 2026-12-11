@@ -351,8 +351,15 @@ describe("chat dashboard: sesi baru, konfirmasi di chat, semua goal", () => {
     expect(sent).toEqual(["cli|tombol|🔐 Konfirmasi delegasi"]);
     const d = a.delegation(r.id)!;
     (a as any).reportPath = () => __filename;
+    chatSend(h, { chat_id: "web", text: "halo" });
+    a.processOutbox();
+    for (let i = 0; i < 100 && !chatSessions(h).sessions.some((x: any) => x.chat_id === "web"); i++) await Bun.sleep(10);
     await a.notifyDelegation({ ...d, chat_id: "web" }, { status: "done", result: "ok" });
     expect(files).toEqual([]);
+    // dashboard tidak punya kanal kirim: kabarnya tampil di transkrip chat web sebagai pesan asisten
+    const sid = chatSessions(h).sessions.find((x: any) => x.chat_id === "web")!.id;
+    const notice = chatTranscript(h, sid).items.find((i: any) => i.kind === "notice");
+    expect(notice?.text).toContain("Tes");
   });
 
   test("semua tool asisten benar-benar ditawarkan ke model (allowlist profile asisten)", async () => {

@@ -211,6 +211,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
       return `<div class="bub-row bot${cls}" data-at="${it.at}"><div class="bub asst">${tools}${it.text.trim() ? `<div class="bub-t">${md(it.text)}</div>` : ""}<div class="bub-m">${it.compacted ? "diringkas · " : ""}${time}</div></div></div>`;
     }
     if (it.kind === "summary") return `<div class="sum-card${cls}" data-at="${it.at}"><div class="lbl">RINGKASAN OTOMATIS · pesan #${esc(it.range ?? "")}</div>${md(it.text)}</div>`;
+    if (it.kind === "notice") return `<div class="bub-row bot" data-at="${it.at}"><div class="bub asst kabar"><div class="bub-tag">kabar dari asisten</div><div class="bub-t">${md(it.text)}</div><div class="bub-m">${time}</div></div></div>`;
     if (it.kind === "action") return `<div class="bub-row bot" data-at="${it.at}"><div class="bub asst dlg-done"><div class="bub-t">${esc(it.text)}</div><div class="bub-m">tombol konfirmasi · ${time}</div></div></div>`;
     if (it.kind === "outbox") {
       const st = it.status === "failed" ? `<span class="err-t">gagal: ${esc(it.error ?? "")}</span>` : it.status === "done" ? "terkirim ✓" : it.status === "processing" ? "diproses asisten…" : "menunggu proses asisten…";
