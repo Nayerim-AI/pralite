@@ -30,6 +30,8 @@ import { Items, type Item } from "./items.ts";
 import { assistantTools } from "./tools.ts";
 import { listWorkspaces, resolveWorkspace } from "./workspaces.ts";
 import { runtimeFacts } from "../sysinfo.ts";
+import { Bus } from "../events.ts";
+import { answerQuestion, parseQuestion } from "../goals.ts";
 
 /** prompt pemadatan riwayat chat asisten — beda dari riwayat kerja agen: status item jangan dibekukan di ringkasan */
 const CHAT_COMPACT_SYSTEM =
@@ -343,6 +345,7 @@ export class Assistant {
       "- Jangan menebak path di criteria. Tulis lokasi hanya kalau pasti (dari SISTEM PRALITE, memori, atau kata user); kalau tidak, sebut targetnya dengan nama (mis. \"repo kode Pralite\", \"service Pralite\") dan biarkan worker menemukannya. Nama/folder workspace = tempat worker bekerja, bukan otomatis lokasi yang dikerjakan.",
       "- Kalau delegate menjawab menunggu konfirmasi: kartu konfirmasi bertombol sudah muncul di chat ini, jadi jangan mengulang kriteria atau menyuruh menekan tombol lagi. Jangan bilang sudah jalan.",
       "- Pertanyaan soal goal/pekerjaan yang ada (\"goal apa aja yang jalan?\", \"aplikasi X udah sampai mana?\") → goal_list: mencakup SEMUA goal di semua workspace, termasuk yang dibuat langsung dari dashboard/Discord, bukan cuma delegasimu. Detail satu goal → goal_list dengan id.",
+      "- Agen worker bisa bertanya ke user ([Kejadian di luar chat] ❓ …). Kalau pesan user menjawab pertanyaan itu, teruskan jawabannya apa adanya dengan goal_instruct ke goal tersebut (bukan delegasi baru), lalu konfirmasi singkat bahwa agen lanjut. Pertanyaan yang masih terbuka terlihat di field question pada goal_list.",
       "- User memberi keputusan/arahan untuk goal yang sudah ada (mis. goal terblokir menunggu target deploy, \"lanjutin goal itu, deploy di port 8282\") → goal_instruct ke goal itu, jangan bikin delegasi baru.",
       "- Pertanyaan lanjutan soal hasil delegasi (detail, \"yang mati apa aja?\") → delegation_status dengan report=true untuk membaca laporan lengkapnya.",
       `- ${ask}`,
@@ -379,7 +382,7 @@ export class Assistant {
 
   // ---------- aksi tombol ----------
 
-  /** data tombol inline: done:<id> | snz:<id>:<menit> | snc:<id>:<menit> (salinan) | skip:<id>:<due_at> | dlg:ok:<id> | dlg:no:<id> */
+  /** data tombol inline: done:<id> | snz:<id>:<menit> | snc:<id>:<menit> (salinan) | skip:<id>:<due_at> | dlg:ok:<id> | dlg:no:<id> | qa:<goal>:<idx pilihan> */
   async action(chatId: string, data: string): Promise<string> {
     const [kind, a, b] = data.split(":");
     if (kind === "done") {
@@ -412,6 +415,14 @@ export class Assistant {
       const g = this.createGoal(d);
       this.items.note(chatId, `🚀 user mengonfirmasi delegasi "${d.title}" — sudah berjalan, goal ${g.id} (${d.id})`);
       return `🚀 dikirim ke ${d.profile} di ${d.workspace} (goal ${g.id}). Nanti gua kabarin hasilnya.`;
+    }
+    if (kind === "qa") {
+      const q = this.openQuestion(a);
+      const opt = q?.question.options?.[Number(b)];
+      if (!q || !opt) return "pertanyaan ini sudah dijawab atau tidak ada lagi";
+      const r = this.goalInstruct(a, opt);
+      this.items.note(chatId, `💬 user menjawab pertanyaan agen goal ${a} lewat tombol: "${opt}" — sudah diteruskan, goal dilanjutkan`);
+      return `💬 dijawab: ${opt} — agen lanjut kerja${r.status === "active" ? "" : ` (status goal: ${r.status})`}`;
     }
     return "aksi tidak dikenal";
   }
@@ -499,6 +510,7 @@ export class Assistant {
         const row: any = {
           id: g.id, workspace, title: g.title, status: g.status, origin: g.origin ?? null, updated: g.updated_at,
           ...(g.last_error ? { error: String(g.last_error).slice(0, 240) } : {}),
+          ...(parseQuestion(g.question) ? { question: parseQuestion(g.question) } : {}),
           ...(g.result ? { result: String(g.result).slice(0, opts.id ? 1200 : 200) } : {}),
           tokens: `${g.used_tokens}/${g.budget_tokens}`,
         };
@@ -537,7 +549,21 @@ export class Assistant {
         { id: string; status: string; epic_id: string; budget_tokens: number; used_tokens: number; budget_usd: number | null; used_cost_usd: number } | null;
       if (!g) continue;
       if (g.status === "cancelled") throw new Error(`goal ${id} sudah dibatalkan`);
-      const beads = this.wsBeads(path);
+      const hosted = this.workers.get(path);
+      const beads = hosted?.beads ?? this.wsBeads(path);
+      // goal punya pertanyaan terbuka → arahan ini jawabannya (bead yang menunggu dibuka lagi)
+      const emit = hosted ? (t: string, r: any, d?: unknown) => hosted.bus.emit(t, r, d) : (t: string, r: any, d?: unknown) => new Bus(db).emit(t, r, d);
+      const ans = answerQuestion(db, beads, emit, id, text);
+      if (ans) {
+        let status = g.status;
+        if (["waiting", "needs_review", "failed", "paused"].includes(g.status)) {
+          db.query("UPDATE goals SET status='active', evaluations=0, last_error=NULL, updated_at=? WHERE id=?").run(new Date().toISOString(), id);
+          emit("goal.status", { goal_id: id }, { status: "active" });
+          status = "active";
+        }
+        if (hosted && this.cfg.assistant.hostWorkers && status === "active") void hosted.goals.start(id);
+        return { mode: "answer" as const, bead: ans.bead, question: ans.question.text, status };
+      }
       beads.update(g.epic_id, { note: `instruksi user (via asisten): ${text}` });
       const b = beads.create({ title: `Instruksi: ${text.slice(0, 80)}`, description: text, parent: g.epic_id, priority: 0, labels: ["instruksi"] });
       let status = g.status;
@@ -552,7 +578,6 @@ export class Assistant {
         db.query("UPDATE goals SET status='active', evaluations=0, last_error=NULL, updated_at=? WHERE id=?").run(new Date().toISOString(), id);
         status = "active";
       }
-      const hosted = this.workers.get(path);
       if (hosted && this.cfg.assistant.hostWorkers && status === "active") void hosted.goals.start(id);
       return { mode: "bead" as const, bead: b.id, status };
     }
@@ -574,6 +599,65 @@ export class Assistant {
     return db;
   }
 
+  /** pertanyaan terbuka satu goal (di workspace mana pun) */
+  openQuestion(goalId: string) {
+    for (const [workspace, path] of Object.entries(listWorkspaces(this.cfg))) {
+      let row: any;
+      try { row = this.wsDb(path).query("SELECT id, title, question FROM goals WHERE id=?").get(goalId); } catch { continue; }
+      if (!row) continue;
+      const question = parseQuestion(row.question);
+      return question ? { workspace, path, title: row.title as string, question } : null;
+    }
+    return null;
+  }
+
+  /**
+   * Eskalasi: pertanyaan agen (event goal.question) di semua workspace terdaftar → chat asal delegasi, atau
+   * Telegram pemilik untuk goal dari dashboard/Discord/CLI. Pilihan jawaban jadi tombol; balasan teks diteruskan
+   * asisten lewat goal_instruct.
+   */
+  async pollQuestions() {
+    for (const [workspace, path] of Object.entries(listWorkspaces(this.cfg))) {
+      let db: DB;
+      try { db = this.wsDb(path); } catch { continue; }
+      const key = `qpoll:${path}`;
+      const max = (db.query("SELECT COALESCE(MAX(id),0) m FROM events").get() as any).m as number;
+      const seen = kvGet(this.h.db, key);
+      // pertama kali melihat workspace ini: mulai dari sekarang (jangan banjiri chat dengan pertanyaan lama)
+      if (seen == null) { kvSet(this.h.db, key, String(max)); continue; }
+      const evs = db.query("SELECT id, goal_id FROM events WHERE id > ? AND type='goal.question' ORDER BY id").all(Number(seen)) as { id: number; goal_id: string }[];
+      if (!evs.length) { if (max > Number(seen)) kvSet(this.h.db, key, String(max)); continue; }
+      kvSet(this.h.db, key, String(max));
+      for (const goalId of new Set(evs.map((e) => e.goal_id))) {
+        const g = db.query("SELECT id, title, question FROM goals WHERE id=?").get(goalId) as { id: string; title: string; question: string | null } | null;
+        const q = parseQuestion(g?.question);
+        if (!g || !q) continue; // sudah dijawab duluan (mis. dari dashboard)
+        this.background(this.notifyQuestion(workspace, g, q));
+      }
+    }
+  }
+
+  async notifyQuestion(workspace: string, g: { id: string; title: string }, q: NonNullable<ReturnType<typeof parseQuestion>>) {
+    const d = this.h.db.query("SELECT * FROM delegations WHERE goal_id=? ORDER BY created_at DESC LIMIT 1").get(g.id) as Delegation | null;
+    const origin = d?.chat_id ?? undefined;
+    // chat dashboard tidak punya kanal kirim proaktif → Telegram pemilik juga dikabari
+    const targets = [...new Set([origin, (!origin || origin === "web") ? this.defaultChat() : undefined].filter(Boolean) as string[])];
+    const opts = q.options ?? [];
+    const msg = [
+      `❓ Agen butuh jawabanmu — ${g.title} (${workspace})`,
+      q.text,
+      opts.length ? `Pilihan:\n${opts.map((o, i) => `${i + 1}. ${o}`).join("\n")}` : "",
+      "Balas di sini (atau pilih tombol) — jawabannya langsung gua terusin ke agen. Bisa juga dijawab dari dashboard.",
+    ].filter(Boolean).join("\n\n");
+    const buttons = opts.length ? opts.map((o, i) => [{ text: o.slice(0, 60), data: `qa:${g.id}:${i}` }]) : undefined;
+    for (const chat of targets) {
+      await this.out(chat, msg, buttons).catch(() => {});
+      const s = this.openSession(chat);
+      if (s) this.log(s.id, "assistant", msg, Date.now());
+      this.items.note(chat, `❓ agen goal ${g.id} ("${g.title}", workspace ${workspace}) bertanya ke user: ${q.text.slice(0, 500)} — kalau user menjawabnya, teruskan dengan goal_instruct(id="${g.id}", text=<jawaban user apa adanya>)`);
+    }
+  }
+
   /** kabar balik: event goal.status di workspace tujuan → pesan ke chat */
   async pollDelegations() {
     for (const d of this.h.db.query("SELECT * FROM delegations WHERE status='created'").all() as Delegation[]) {
@@ -585,6 +669,12 @@ export class Assistant {
         last = e.id;
         const data = e.data ? JSON.parse(e.data) : {};
         if (!NOTIFY_STATUS[data.status] || data.status === d.last_status) continue;
+        // berhenti karena pertanyaan agen → sudah dikabari lewat pollQuestions (pesan ❓ + tombol), jangan dobel
+        if (data.status === "needs_review" && String(data.last_error ?? "").startsWith("❓")) {
+          this.h.db.query("UPDATE delegations SET last_status=? WHERE id=?").run(data.status, d.id);
+          d.last_status = data.status;
+          continue;
+        }
         // state dicatat dulu (tidak dikirim dua kali), kabarnya dikirim di latar: rangkuman LLM
         // bisa makan puluhan detik dan tidak boleh menahan reminder
         this.h.db.query("UPDATE delegations SET last_status=? WHERE id=?").run(data.status, d.id);
@@ -714,6 +804,7 @@ export class Assistant {
       await this.sendDueReminders(at);
       await this.recap(at);
       await this.pollDelegations();
+      await this.pollQuestions();
       this.processOutbox(at);
       for (const s of this.h.db.query("SELECT id, last_at, started_at FROM chat_sessions WHERE closed_at IS NULL").all() as any[]) {
         const why = this.expired(s, at);

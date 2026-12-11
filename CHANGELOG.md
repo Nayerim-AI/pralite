@@ -11,7 +11,11 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Asisten kini serba bisa: pertanyaan umum dijawab langsung, info terkini (cuaca, berita, harga, jadwal) dicari sendiri lewat web lengkap dengan sumbernya — tidak lagi menjawab "gak bisa cek" atau mendelegasikan pencarian singkat ke worker. Cuaca memakai wttr.in.
 - Researcher dan reviewer ikut mendapat `web_search`/`web_fetch` (sebelumnya researcher tidak punya akses jaringan sama sekali, sehingga riset web selalu berhenti terblokir).
 
+- Agen bisa bertanya ke user (tool `ask_user`, dengan pilihan jawaban opsional). Pertanyaannya dieskalasi ke dashboard (kartu "❓ Agen butuh jawabanmu" + tombol pilihan + kotak jawab), Telegram (pesan + tombol; balasan teks diteruskan asisten), dan Discord (thread goal + channel utama). Menjawab lewat salah satunya membuka lagi langkah yang menunggu dengan jawabannya, lalu goal lanjut otomatis.
+- Goal yang berhenti karena semua langkah tersisa terblokir tanpa pertanyaan kini otomatis dibuatkan pertanyaan dari catatan langkahnya — termasuk goal lama yang sudah terlanjur macet di "perlu review" (diambil watcher saat proses jalan).
+
 ### Perlu diperhatikan saat upgrade
+- Kalau kamu menimpa `tools` di profile worker, tambahkan `ask_user` supaya agen di profile itu bisa bertanya.
 - Kalau kamu menimpa `tools` di `~/.pralite/profiles/<nama>/profile.json`, tambahkan `web_search` dan `web_fetch` secara manual supaya profile itu ikut bisa mengakses web.
 
 ### Diperbaiki

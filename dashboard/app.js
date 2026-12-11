@@ -540,10 +540,10 @@ function renderModWidgets() {
       hdrParts.push(`<span class="mod-chip ${cls}" title="${fmt.format(gl.used_tokens)} / ${fmt.format(gl.budget_tokens)} token"><span class="mod-meter"><i style="width:${pct}%"></i></span>${pct}% tok</span>`);
     }
   }
-  const needAttn = S.goals.filter((x) => ["waiting", "needs_review", "failed", "budget_exhausted"].includes(x.status));
+  const needAttn = S.goals.filter((x) => x.question || ["waiting", "needs_review", "failed", "budget_exhausted"].includes(x.status));
   if (mods.has("attention-spotlight") && needAttn.length) {
     hdrParts.push(`<button class="mod-chip warn" data-goal="${needAttn[0].id}" title="Lompat ke goal yang butuh perhatian">${needAttn.length} butuh perhatian</button>`);
-    side.innerHTML = `<div class="mod-attn"><div class="h"><span>PERLU PERHATIAN</span><span>${needAttn.length}</span></div>${needAttn.slice(0, 4).map((x) => `<button data-goal="${x.id}">${g(x.status)} ${esc(x.title)}</button>`).join("")}</div>`;
+    side.innerHTML = `<div class="mod-attn"><div class="h"><span>PERLU PERHATIAN</span><span>${needAttn.length}</span></div>${needAttn.slice(0, 4).map((x) => `<button data-goal="${x.id}">${x.question ? "❓" : g(x.status)} ${esc(x.title)}</button>`).join("")}</div>`;
   } else {
     side.innerHTML = "";
   }
@@ -569,7 +569,7 @@ function renderSessions() {
       .map((x) => {
         const started = runningByGoal.get(x.id);
         const timerHtml = started ? `<span class="mod-timer" data-started="${started}">${elapsedFmt(Date.now() - started)}</span>` : "";
-        return `<li><button data-goal="${x.id}" aria-current="${x.id === sel}" title="${esc(x.title)} · ${LABEL[x.status] ?? x.status}">${g(x.status)}<span class="t">${esc(x.title)}</span>${timerHtml}</button></li>`;
+        return `<li><button data-goal="${x.id}" aria-current="${x.id === sel}" title="${esc(x.title)} · ${x.question ? "agen menunggu jawabanmu" : LABEL[x.status] ?? x.status}">${x.question ? `<span class="g ask" aria-hidden="true">?</span>` : g(x.status)}<span class="t">${esc(x.title)}</span>${timerHtml}</button></li>`;
       })
       .join("") || `<li class="muted small">belum ada sesi</li>`;
   const fus = S.followups.filter((f) => f.status === "pending").sort((a, b) => a.due_at - b.due_at);
@@ -602,12 +602,20 @@ function insertForm(after) {
   return `<form class="ins" data-after="${after}"><label class="sr" for="ins-${after}">langkah baru</label><input id="ins-${after}" name="title" placeholder="judul langkah baru, mis. cek juga siaran pers" required autofocus /><button type="submit" class="primary">tambah</button><button type="button" data-ins-cancel>batal</button></form>`;
 }
 
+/** pertanyaan terbuka agen (goals.question, JSON) */
+function questionOf(gl) {
+  if (!gl?.question) return null;
+  try { const q = JSON.parse(gl.question); return q && typeof q.text === "string" ? q : null; } catch { return null; }
+}
+
 /** Satu kalimat: apa yang terjadi sekarang. */
 function nowLine(gl, cs) {
   const running = S.runs.find((r) => r.goal_id === gl.id && r.status === "running");
   const idx = (id) => cs.findIndex((c) => c.id === id) + 1;
   const fu = S.followups.filter((f) => f.status === "pending" && f.goal_id === gl.id).sort((a, b) => a.due_at - b.due_at)[0];
   if (gl.status === "done") return { cls: "ok", text: "Selesai. Hasilnya ada di bawah." };
+  const q = gl.status !== "cancelled" ? questionOf(gl) : null;
+  if (q) return { cls: "ask", text: "❓ Agen butuh jawabanmu", q };
   if (gl.status === "cancelled") return { cls: "", text: "Dibatalkan. Goal ini tidak dilanjutkan; buat sesi baru kalau perlu.", err: gl.last_error };
   if (gl.status === "paused") return { cls: "", text: "Dijeda. Klik lanjutkan untuk meneruskan.", err: gl.last_error };
   if (["failed", "needs_review", "budget_exhausted"].includes(gl.status)) return { cls: "err", text: `${LABEL[gl.status]}: butuh keputusan Anda. Beri instruksi di bawah atau klik lanjutkan.`, err: gl.last_error };
@@ -714,7 +722,7 @@ function renderNotebook() {
     <p class="gmeta">${done}/${cs.length} langkah · ${short(gl.used_tokens)} dari ${short(gl.budget_tokens)} token${gl.used_cost_usd ? ` · $${gl.used_cost_usd.toFixed(3)}${gl.budget_usd != null ? ` / $${gl.budget_usd}` : ""}` : ""} · ${esc(gl.profile ?? "coder")}${gl.origin === "assistant" ? " (dari asisten)" : ""} · ${esc(modelLabel)}<span class="crit" title="${esc(gl.criteria)}"> · target: ${esc(gl.criteria.slice(0, 120))}</span></p>
     <div class="now ${now.cls}">
       <span class="dot" aria-hidden="true"></span>
-      <div class="txt">${esc(now.text)}${now.why ? `<div class="why">${esc(now.why.slice(0, 240))}</div>` : ""}${now.err ? `<div class="why">${esc(now.err)}</div>` : ""}${now.cls === "run" ? `<div class="why live" data-live="${esc(gl.id)}">${esc(liveText(gl.id))}</div>` : ""}</div>
+      <div class="txt">${esc(now.text)}${now.q ? `<div class="qtext">${md(now.q.text)}</div>${now.q.options?.length ? `<div class="qopts">${now.q.options.map((o) => `<button class="primary" data-answer="${esc(o)}">${esc(o)}</button>`).join("")}</div>` : ""}<div class="why">${now.q.options?.length ? "Pilih salah satu, atau ketik" : "Ketik"} jawabanmu di kotak bawah — agen langsung lanjut. Bisa juga dijawab lewat Telegram/Discord.</div>` : ""}${now.why ? `<div class="why">${esc(now.why.slice(0, 240))}</div>` : ""}${now.err ? `<div class="why">${esc(now.err)}</div>` : ""}${now.cls === "run" ? `<div class="why live" data-live="${esc(gl.id)}">${esc(liveText(gl.id))}</div>` : ""}</div>
       ${now.fu ? `<button class="warn" data-fu-now="${now.fu}">lanjutkan sekarang</button>` : ""}${now.retry ? `<button class="warn" data-act="resume">coba sekarang</button>` : ""}
     </div>
     <div class="vtabs" role="tablist">
@@ -723,6 +731,11 @@ function renderNotebook() {
     </div>
     <div class="view">${v === "hasil" ? hasilHtml(gl, cs) : prosesHtml(gl, cs)}</div>`;
   body.scrollTop = keepScroll;
+  const asking = !!now.q;
+  $("#instr").classList.toggle("asking", asking);
+  $("#instr .lbl").textContent = asking ? "JAWAB PERTANYAAN AGEN" : "INSTRUKSI KE AGEN";
+  if (asking) $("#instrText").placeholder = "ketik jawabanmu…";
+  else if ($("#instrText").placeholder === "ketik jawabanmu…") $("#instrText").placeholder = "mis. fokus ke sumber resmi saja";
   const f = $(".ins input", body);
   if (f) { if (focused != null) f.value = focused; f.focus(); }
   if ($("#goalModel").dataset.goal !== gl.id || $("#goalModel").value !== (gl.model ?? "")) { $("#goalModel").dataset.goal = gl.id; $("#goalModel").value = gl.model ?? ""; }
@@ -990,6 +1003,7 @@ document.addEventListener("click", async (ev) => {
       return soon(0);
     }
     if (d.act) { await api(`/api/goals/${sel}/${d.act}`); return soon(0); }
+    if (d.answer != null && sel) { t.disabled = true; await api(`/api/goals/${sel}/instruct`, { text: d.answer }); return soon(0); }
     if (d.fuNow) { t.disabled = true; await api(`/api/followups/${d.fuNow}/fire`); return soon(0); }
     if (d.fuCancel) { await api(`/api/followups/${d.fuCancel}/cancel`); return soon(0); }
     if (d.memRm) { await api("/api/memory", { op: "remove", target: d.memRm, old: d.text }); return soon(0); }
@@ -1073,7 +1087,7 @@ $("#instr").onsubmit = async (ev) => {
   try {
     const r = await api(`/api/goals/${sel}/instruct`, { text: inp.value });
     inp.value = "";
-    inp.placeholder = r.mode === "inject" ? "terkirim ke agen yang sedang jalan" : `jadi langkah baru ${r.bead}, goal dilanjutkan`;
+    inp.placeholder = r.mode === "answer" ? "jawaban terkirim — agen lanjut" : r.mode === "inject" ? "terkirim ke agen yang sedang jalan" : `jadi langkah baru ${r.bead}, goal dilanjutkan`;
     soon(0);
   } catch (e) { toast(e); inp.placeholder = `gagal: ${e.message}`; }
 };

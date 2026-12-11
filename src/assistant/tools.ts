@@ -276,14 +276,15 @@ const delegateTools: Tool[] = [
     def: {
       name: "goal_instruct",
       description:
-        "Teruskan keputusan/arahan user ke goal yang SUDAH ADA (mis. target deploy untuk goal yang terblokir, ubah arah). Goal yang menunggu/perlu review dibangunkan dan lanjut bekerja. Tulis arahannya lengkap dengan kata-kata user.",
+        "Teruskan keputusan/arahan user ke goal yang SUDAH ADA (mis. target deploy untuk goal yang terblokir, ubah arah), termasuk jawaban atas pertanyaan agen (goal dengan field question). Goal yang menunggu/perlu review dibangunkan dan lanjut bekerja. Tulis arahannya lengkap dengan kata-kata user.",
       parameters: obj({ id: str("id goal (dari goal_list)"), text: str("arahan untuk worker") }, ["id", "text"]),
     },
     sideEffect: true,
     run(a, ctx: Ctx) {
       const r = ctx.assistant.goalInstruct(String(a.id), String(a.text));
       const note =
-        r.status === "active" ? "arahan diteruskan; goal aktif lagi dan dilanjutkan oleh proses yang memegang workspace-nya"
+        r.mode === "answer" ? `dicatat sebagai jawaban atas pertanyaan agen ("${String(r.question).slice(0, 120)}"); langkah yang menunggu dibuka lagi${r.status === "active" ? " dan goal dilanjutkan" : ` — goal berstatus ${r.status}, sampaikan apa adanya`}`
+        : r.status === "active" ? "arahan diteruskan; goal aktif lagi dan dilanjutkan oleh proses yang memegang workspace-nya"
         : r.status === "budget_exhausted" ? "arahan dicatat, TAPI goal berhenti karena batas biaya (USD) tercapai — sampaikan ke user bahwa batas biayanya perlu dinaikkan (dashboard/CLI) sebelum lanjut"
         : `arahan dicatat; goal berstatus ${r.status} sehingga belum otomatis jalan — sampaikan apa adanya`;
       return JSON.stringify({ ...r, note });

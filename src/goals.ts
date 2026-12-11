@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { runAgent, scrubToolMisfire, type RunResult } from "./agent/loop.ts";
 import { runShell } from "./agent/tools.ts";
 import { hasilPath } from "./notebook.ts";
-import type { Bead } from "./beads.ts";
+import type { Bead, Beads } from "./beads.ts";
+import type { DB } from "./db.ts";
 import { now, shortId } from "./db.ts";
 import type { Harness } from "./harness.ts";
 import { contextBudget, fitTokens } from "./memory.ts";
@@ -48,6 +49,8 @@ export interface Goal {
   budget_usd: number | null;
   /** goal waiting yang dibangunkan otomatis pada waktu ini (mis. setelah provider kena limit) */
   wake_at?: number | null;
+  /** pertanyaan terbuka untuk user (JSON GoalQuestion), null kalau tidak ada */
+  question?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -57,6 +60,81 @@ export function providerBackoffMs(kind: "limit" | "transient", attempt: number) 
   const base = kind === "limit" ? 10 * 60_000 : 60_000;
   const cap = kind === "limit" ? 2 * 3600_000 : 30 * 60_000;
   return Math.min(cap, base * 2 ** Math.max(0, attempt));
+}
+
+
+/** Pertanyaan agen ke user. Satu goal paling banyak punya satu pertanyaan terbuka (disimpan di goals.question). */
+export interface GoalQuestion {
+  text: string;
+  options?: string[];
+  bead_id?: string | null;
+  /** agent = dari tool ask_user; auto = dibuat harness saat semua langkah tersisa terblokir */
+  source: "agent" | "auto";
+  at: number;
+}
+
+export function parseQuestion(raw: string | null | undefined): GoalQuestion | null {
+  if (!raw) return null;
+  try {
+    const q = JSON.parse(raw);
+    return q && typeof q.text === "string" ? q : null;
+  } catch {
+    return null;
+  }
+}
+
+type Emit = (type: string, ref: { goal_id?: string | null; bead_id?: string | null }, data?: unknown) => void;
+
+/**
+ * Catat pertanyaan untuk user: bead terkait diblok dengan catatan pertanyaannya, goal.question diisi,
+ * event goal.question dikirim (dashboard, Discord, dan asisten/Telegram mengeskalasinya ke user).
+ */
+export function askQuestion(db: DB, beads: Beads, emit: Emit, goalId: string, q: Omit<GoalQuestion, "at">): GoalQuestion {
+  const text = q.text.trim();
+  if (!text) throw new Error("pertanyaan kosong");
+  const options = (q.options ?? []).map((o) => String(o).trim()).filter(Boolean).slice(0, 5);
+  const full: GoalQuestion = { text: text.slice(0, 1500), ...(options.length ? { options } : {}), bead_id: q.bead_id ?? null, source: q.source, at: Date.now() };
+  if (full.bead_id && beads.get(full.bead_id) && beads.get(full.bead_id)!.status !== "closed")
+    beads.update(full.bead_id, { status: "blocked", note: `❓ menunggu jawaban user: ${full.text}` });
+  db.query("UPDATE goals SET question=?, updated_at=? WHERE id=?").run(JSON.stringify(full), now(), goalId);
+  emit("goal.question", { goal_id: goalId, bead_id: full.bead_id }, full);
+  return full;
+}
+
+/**
+ * Jawab pertanyaan terbuka goal: pertanyaan ditutup, bead yang menunggunya dibuka lagi dengan jawaban di deskripsinya
+ * (supaya terbaca agen di run berikutnya). null kalau goal tidak punya pertanyaan terbuka.
+ */
+export function answerQuestion(db: DB, beads: Beads, emit: Emit, goalId: string, answer: string): { bead?: string; question: GoalQuestion } | null {
+  const row = db.query("SELECT question, epic_id FROM goals WHERE id=?").get(goalId) as { question: string | null; epic_id: string } | null;
+  const q = parseQuestion(row?.question);
+  if (!row || !q) return null;
+  db.query("UPDATE goals SET question=NULL, updated_at=? WHERE id=?").run(now(), goalId);
+  const qa = `Pertanyaan agen: ${q.text}\nJawaban user: ${answer}`;
+  let bead: string | undefined;
+  const b = q.bead_id ? beads.get(q.bead_id) : undefined;
+  if (b && b.status !== "closed") {
+    beads.update(b.id, { status: "open", description: `${b.description ?? ""}\n\n${qa}`.trim(), note: `jawaban user: ${answer}` });
+    bead = b.id;
+  } else {
+    // pertanyaan tingkat goal (mis. dari planner) → jadi langkah prioritas tinggi
+    bead = beads.create({ title: `Jawaban user: ${answer.slice(0, 70)}`, description: qa, parent: row.epic_id, priority: 0, labels: ["instruksi"] }).id;
+  }
+  // langkah lain yang ikut terblokir karena alasan sama juga dibuka lagi supaya bisa memakai jawabannya
+  for (const k of beads.children(row.epic_id))
+    if (k.id !== bead && k.status === "blocked" && !k.dependencies?.some((d) => d.type === "discovered-from")) beads.update(k.id, { status: "open", note: `dibuka lagi setelah user menjawab: ${answer.slice(0, 200)}` });
+  beads.update(row.epic_id, { note: `jawaban user: ${answer}` });
+  emit("goal.answered", { goal_id: goalId, bead_id: bead }, { question: q.text, answer });
+  return { bead, question: q };
+}
+
+/** pertanyaan otomatis saat semua langkah tersisa terblokir tanpa pertanyaan dari agen */
+export function autoQuestionText(blocked: Bead[]): string {
+  const lines = blocked.slice(0, 3).map((b) => {
+    const note = (b.notes ?? "").split("\n").filter(Boolean).pop()?.replace(/^\[[^\]]+\]\s*/, "") ?? "";
+    return `• "${b.title}"${note ? ` — ${note.slice(0, 300)}` : ""}`;
+  });
+  return `Agen berhenti karena langkah berikut terblokir:\n${lines.join("\n")}\nMau dilanjutkan bagaimana? (beri arahan, info yang kurang, atau bilang lewati/batalkan)`;
 }
 
 export class Goals {
@@ -159,8 +237,24 @@ export class Goals {
    * Instruksi user ke goal. Kalau ada run yang jalan → dibaca di langkah berikutnya.
    * Kalau tidak → jadi bead prioritas tinggi lalu goal dibangunkan.
    */
+  /** pertanyaan dari agen (tool ask_user) atau harness */
+  ask(id: string, q: Omit<GoalQuestion, "at">) {
+    this.mustOpen(id);
+    return askQuestion(this.h.db, this.h.beads, (t, r, d) => this.h.bus.emit(t, r, d), id, q);
+  }
+
   instruct(id: string, text: string) {
     const g = this.mustOpen(id);
+    // ada pertanyaan terbuka → instruksi ini jawabannya: bead yang menunggu dibuka lagi, goal dilanjutkan
+    const ans = answerQuestion(this.h.db, this.h.beads, (t, r, d) => this.h.bus.emit(t, r, d), id, text);
+    if (ans) {
+      if (["waiting", "needs_review", "failed", "paused"].includes(g.status)) {
+        this.h.db.query("UPDATE goals SET evaluations=0 WHERE id=?").run(id);
+        this.setStatus(id, "active");
+      }
+      if (this.get(id)!.status === "active") void this.start(id);
+      return { mode: "answer" as const, bead: ans.bead, question: ans.question.text };
+    }
     this.h.beads.update(g.epic_id, { note: `instruksi user: ${text}` });
     const running = this.h.db.query("SELECT id FROM runs WHERE goal_id=? AND status='running'").get(id) as any;
     if (running && this.h.aborts.has(running.id)) {
@@ -286,6 +380,8 @@ export class Goals {
         if (!h.beads.children(g.epic_id).length) {
           const stalls = (h.db.query("SELECT COUNT(*) n FROM runs WHERE goal_id=? AND kind='plan' AND status='stalled'").get(id) as any).n;
           if (r.status === "stalled" && stalls < h.cfg.watcher.maxRetriesPerBead) continue; // dilanjutkan dari checkpoint
+          const pq = parseQuestion(this.get(id)?.question);
+          if (pq) return this.setStatus(id, "needs_review", { last_error: `❓ menunggu jawaban: ${pq.text.slice(0, 400)}` });
           return this.setStatus(id, "needs_review", {
             last_error: r.status === "done" ? "planner selesai tanpa membuat langkah (bead) apa pun — perjelas goal/kriteria lalu klik lanjutkan" : `planner ${r.status === "stalled" ? "macet" : "gagal"}: ${r.error ?? "-"}`,
           });
@@ -318,8 +414,19 @@ export class Goals {
 
       // tidak ada yang ready: sisanya blocked
       if (h.followups.pending(id).length) return this.setStatus(id, "waiting");
-      return this.setStatus(id, "needs_review", { last_error: "semua bead tersisa blocked dan tidak ada follow-up — perlu keputusan user" });
+      // eskalasi: selalu ada pertanyaan yang bisa dijawab user (dashboard / Telegram / Discord)
+      const q = parseQuestion(this.get(id)?.question) ?? this.ensureQuestion(id);
+      return this.setStatus(id, "needs_review", { last_error: q ? `❓ menunggu jawaban: ${q.text.slice(0, 400)}` : "semua bead tersisa blocked dan tidak ada follow-up — perlu keputusan user" });
     }
+  }
+
+  /** Goal berhenti karena langkah terblokir tapi belum ada pertanyaan → buat pertanyaan otomatis dari catatan bead-nya. */
+  ensureQuestion(id: string): GoalQuestion | null {
+    const g = this.get(id);
+    if (!g || parseQuestion(g.question)) return parseQuestion(g?.question);
+    const blocked = this.h.beads.children(g.epic_id).filter((b) => b.status === "blocked" && !this.sideFinding(b, g.epic_id));
+    if (!blocked.length) return null;
+    return this.ask(id, { text: autoQuestionText(blocked), bead_id: blocked[0].id, source: "auto" });
   }
 
   /** Bead temuan sampingan worker: dibuat dengan discovered_from bead lain di epic ini (bukan kekurangan dari reviewer). */
@@ -411,7 +518,7 @@ export class Goals {
         ? ""
         : `Kerjakan bead ${bead.id}: "${bead.title}".\n${bead.description ?? ""}\n\n` +
           "Kerjakan sampai selesai dan verifikasi hasilnya. Selesai → bead_close dengan ringkasan & bukti + handoff (catatan serah-terima untuk bead berikutnya). " +
-          "Tidak bisa lanjut → bead_update status=blocked + alasan. Harus menunggu sesuatu → followup_schedule(block_bead=true). " +
+          "Butuh keputusan/info dari user → ask_user (pertanyaan jelas + pilihan kalau ada), lalu akhiri giliranmu. Tidak bisa lanjut karena hal lain → bead_update status=blocked + alasan. Harus menunggu sesuatu → followup_schedule(block_bead=true). " +
           "Kalau menemukan pekerjaan lain di luar bead ini, buat bead baru dengan discovered_from. Temuan di luar kriteria goal atau yang melanggar batasannya (mis. goal read-only tapi temuan butuh perubahan/restart) jangan dikerjakan: cukup bead_update status=blocked dengan alasan — goal tetap bisa selesai tanpanya dan temuan itu masuk laporan.",
     });
     const after = h.beads.get(bead.id);
@@ -556,7 +663,7 @@ function handoffOf(notes?: string) {
 }
 
 function askBackRule(a: AskBack) {
-  if (a === "always") return "- Kalau ada keputusan yang belum jelas, JANGAN menebak: bead_update status=blocked dengan pertanyaan yang jelas untuk user.";
+  if (a === "always") return "- Kalau ada keputusan yang belum jelas, JANGAN menebak: tanya user dengan ask_user (pertanyaan jelas + pilihan), lalu akhiri giliranmu.";
   if (a === "never") return "- Jangan menunggu user: ambil keputusan yang paling masuk akal sendiri dan catat asumsinya di bead_update(note).";
-  return "- Kalau instruksi ambigu tapi ada pilihan yang wajar, ambil itu dan catat asumsinya. Kalau benar-benar tidak bisa lanjut tanpa keputusan user, bead_update status=blocked dengan pertanyaan yang jelas.";
+  return "- Kalau instruksi ambigu tapi ada pilihan yang wajar, ambil itu dan catat asumsinya. Kalau benar-benar tidak bisa lanjut tanpa keputusan/info dari user, tanya dengan ask_user (pertanyaan jelas + pilihan kalau ada) lalu akhiri giliranmu — jawabannya akan muncul di deskripsi bead.";
 }

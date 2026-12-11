@@ -8,6 +8,7 @@ import { Harness } from "../src/harness.ts";
 import { AgentMemory } from "../src/memory.ts";
 import type { ChatRequest, ChatResponse, Msg, Provider } from "../src/providers/types.ts";
 import { toolsFor, validateArgs } from "../src/agent/tools.ts";
+import { parseQuestion } from "../src/goals.ts";
 
 const dirs: string[] = [];
 const hs: Harness[] = [];
@@ -207,6 +208,58 @@ describe("goals", () => {
     await h.goals.start(g2.id);
     expect(h.beads.get(a2.id)!.status).toBe("closed");
     expect(h.goals.get(g2.id)!.status).toBe("needs_review");
+  });
+
+  test("langkah blocked tanpa pertanyaan → pertanyaan otomatis (eskalasi); dijawab → bead dibuka lagi & goal selesai", async () => {
+    const { h } = make(ws());
+    const events: any[] = [];
+    h.bus.on((e) => { if (e.type.startsWith("goal.q") || e.type === "goal.answered") events.push(e); });
+    const g = h.goals.create({ title: "Cek A", criteria: "a.txt ada" });
+    const a = h.beads.create({ title: "Tulis file A", parent: g.epic_id });
+    h.beads.update(a.id, { status: "blocked", note: "tidak ada akses jaringan untuk menguji sumber" });
+    await h.goals.start(g.id);
+    const st = h.goals.get(g.id)!;
+    expect(st.status).toBe("needs_review");
+    expect(st.last_error).toStartWith("❓ menunggu jawaban");
+    const q = parseQuestion(st.question)!;
+    expect(q).toMatchObject({ source: "auto", bead_id: a.id });
+    expect(q.text).toContain("tidak ada akses jaringan");
+    expect(events.map((e) => e.type)).toEqual(["goal.question"]);
+
+    const r = h.goals.instruct(g.id, "sekarang sudah ada web_fetch, coba lagi");
+    expect(r).toMatchObject({ mode: "answer", bead: a.id });
+    expect(h.goals.get(g.id)!.question).toBeNull();
+    expect(h.beads.get(a.id)!.description).toContain("Jawaban user: sekarang sudah ada web_fetch");
+    // tidak ada bead "Instruksi" tambahan — jawaban masuk ke langkah yang menunggu
+    expect(h.beads.children(g.epic_id).some((b) => b.title.startsWith("Instruksi"))).toBe(false);
+    for (let i = 0; i < 300 && h.goals.get(g.id)!.status !== "done"; i++) await Bun.sleep(10);
+    expect(h.goals.get(g.id)!.status).toBe("done");
+    expect(events.map((e) => e.type)).toEqual(["goal.question", "goal.answered"]);
+  });
+
+  test("tool ask_user: bead diblok, pertanyaan + pilihan tersimpan; watcher mengeskalasi goal lama yang macet", async () => {
+    const { h } = make(ws());
+    const g = h.goals.create({ title: "Deploy", criteria: "jalan" });
+    const b = h.beads.create({ title: "Pilih port", parent: g.epic_id });
+    const ask = toolsFor("work", h.cfg).find((t) => t.def.name === "ask_user")!;
+    const emitted: string[] = [];
+    const out = JSON.parse(await ask.run({ question: "Deploy di port berapa?", options: ["8080", "8282", ""] }, {
+      cfg: h.cfg, beads: h.beads, memory: h.memory.forProfile("coder"), followups: h.followups, db: h.db, goalId: g.id, beadId: b.id,
+      emit: (t) => emitted.push(t),
+    }));
+    expect(out.ok).toBe(true);
+    expect(emitted).toEqual(["goal.question"]);
+    expect(h.beads.get(b.id)!.status).toBe("blocked");
+    expect(parseQuestion(h.goals.get(g.id)!.question)).toMatchObject({ text: "Deploy di port berapa?", options: ["8080", "8282"], source: "agent" });
+    expect(toolsFor("plan", h.cfg).some((t) => t.def.name === "ask_user")).toBe(true);
+
+    // goal lama: sudah needs_review, langkahnya blocked, belum punya pertanyaan → watcher membuatkannya
+    const old = h.goals.create({ title: "Lama", criteria: "x" });
+    const ob = h.beads.create({ title: "Verifikasi sumber", parent: old.epic_id });
+    h.beads.update(ob.id, { status: "blocked", note: "butuh akses web" });
+    h.goals.setStatus(old.id, "needs_review", { last_error: "semua bead tersisa blocked" });
+    h.watcher.wakeGoals();
+    expect(parseQuestion(h.goals.get(old.id)!.question)?.text).toContain("butuh akses web");
   });
 
   test("check_cmd gagal → bead perbaikan dibuat, tidak langsung done", async () => {

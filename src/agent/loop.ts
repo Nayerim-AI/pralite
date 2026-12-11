@@ -299,6 +299,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     ...(spec.extra ?? {}),
     cfg, beads: h.beads, memory: h.memory.forProfile(profile.name, profile.mode !== "chat"), followups: h.followups, db: h.db, runId,
     goalId: spec.goalId, epicId: spec.epicId, beadId: spec.beadId, signal: controller.signal,
+    emit: (type, r, data) => h.bus.emit(type, { run_id: runId, ...r }, data),
   };
   const finish = (status: RunResult["status"], text: string, error?: string, errorKind?: ProviderErrorKind): RunResult => {
     h.db.query("UPDATE runs SET status=?, error=?, ended_at=? WHERE id=?").run(status, error ?? null, now(), runId);

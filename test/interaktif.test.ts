@@ -282,6 +282,42 @@ describe("chat dashboard: sesi baru, konfirmasi di chat, semua goal", () => {
     expect(a.goalInstruct(p.id, "lanjut").status).toBe("active");
   });
 
+  test("pertanyaan agen dieskalasi ke Telegram (dengan tombol pilihan) dan jawabannya membuka langkah yang menunggu", async () => {
+    const { addWorkspace } = await import("../src/assistant/workspaces.ts");
+    const { h, a } = await setupAssistant();
+    addWorkspace(a.cfg, h.cfg.workspace, "ws");
+    const sent: { chat: string; text: string; buttons?: any }[] = [];
+    (a as any).notifier = { send: async (chat: string, text: string, buttons?: any) => { sent.push({ chat, text, buttons }); } };
+    await a.pollQuestions(); // pertama kali: hanya menandai posisi, pertanyaan lama tidak dikirim ulang
+    const g = h.goals.create({ title: "Cari cuaca Sunter", criteria: "• ada sumber" });
+    const b = h.beads.create({ title: "Verifikasi sumber", parent: g.epic_id });
+    h.goals.ask(g.id, { text: "Sumber mana yang dipakai?", options: ["BMKG", "AccuWeather"], bead_id: b.id, source: "agent" });
+    h.goals.setStatus(g.id, "needs_review", { last_error: "❓ menunggu jawaban: Sumber mana yang dipakai?" });
+    await a.pollQuestions();
+    await a.settle();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].chat).toBe("42"); // goal dari dashboard → Telegram pemilik
+    expect(sent[0].text).toStartWith("❓ Agen butuh jawabanmu — Cari cuaca Sunter (ws)");
+    expect(sent[0].buttons).toEqual([[{ text: "BMKG", data: `qa:${g.id}:0` }], [{ text: "AccuWeather", data: `qa:${g.id}:1` }]]);
+    await a.pollQuestions();
+    await a.settle();
+    expect(sent).toHaveLength(1); // tidak dikirim dua kali
+    expect(a.goalsOverview({ id: g.id })[0].question.text).toBe("Sumber mana yang dipakai?");
+
+    expect(await a.action("42", `qa:${g.id}:0`)).toStartWith("💬 dijawab: BMKG");
+    h.beads.reloadIfChanged();
+    expect(h.beads.get(b.id)!.status).toBe("open");
+    expect(h.beads.get(b.id)!.description).toContain("Jawaban user: BMKG");
+    const row = h.db.query("SELECT status, question FROM goals WHERE id=?").get(g.id) as any;
+    expect(row).toEqual({ status: "active", question: null });
+    expect(await a.action("42", `qa:${g.id}:1`)).toMatch(/sudah dijawab/);
+
+    // balasan teks lewat goal_instruct juga dihitung sebagai jawaban
+    h.goals.ask(g.id, { text: "Lanjut ke langkah berikut?", source: "agent" });
+    const r = a.goalInstruct(g.id, "iya lanjut");
+    expect(r).toMatchObject({ mode: "answer", question: "Lanjut ke langkah berikut?" });
+  });
+
   test("chat terminal (cli) tetap dapat kartu konfirmasi; lampiran laporan hanya untuk Telegram", async () => {
     const { addWorkspace } = await import("../src/assistant/workspaces.ts");
     const { h, a } = await setupAssistant();
