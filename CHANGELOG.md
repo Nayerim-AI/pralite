@@ -6,23 +6,26 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.13.0] — 2026-12-11
+
+Asisten jadi serba bisa: bisa mencari di web sendiri, agen worker bisa bertanya ke user di tempat pekerjaannya dimulai, dan reminder yang tidak direspon diingatkan lagi.
+
 ### Ditambahkan
-- Asisten & worker bisa mengakses web: tool `web_search` (default Bing tanpa API key — DuckDuckGo diblokir ISP Indonesia; opsional Brave Search API atau SearXNG) dan `web_fetch` (buka URL jadi teks, redirect dicek, jaringan lokal/privat diblokir). Atur lewat `tools.web` di config (`enabled`, `search`, `braveKey`, `searxngUrl`, `allowPrivate`, `timeoutMs`).
-- Asisten kini serba bisa: pertanyaan umum dijawab langsung, info terkini (cuaca, berita, harga, jadwal) dicari sendiri lewat web lengkap dengan sumbernya — tidak lagi menjawab "gak bisa cek" atau mendelegasikan pencarian singkat ke worker. Cuaca memakai wttr.in.
-- Researcher dan reviewer ikut mendapat `web_search`/`web_fetch` (sebelumnya researcher tidak punya akses jaringan sama sekali, sehingga riset web selalu berhenti terblokir).
-
-- Agen bisa bertanya ke user (tool `ask_user`, dengan pilihan jawaban opsional). Pertanyaannya muncul di tempat pekerjaan itu dimulai: goal dari halaman goal dashboard → kartu "❓ Agen butuh jawabanmu" (tombol pilihan + kotak jawab) di halaman goal; delegasi dari chat dashboard → kartu pertanyaan di chat dashboard; delegasi dari Telegram → pesan + tombol di Telegram; goal/delegasi dari Discord → thread goal / chat Discord. Balasan teks di chat diteruskan asisten ke agen. Menjawab lewat salah satunya membuka lagi langkah yang menunggu dengan jawabannya, lalu goal lanjut otomatis.
-- Goal yang berhenti karena semua langkah tersisa terblokir tanpa pertanyaan kini otomatis dibuatkan pertanyaan dari catatan langkahnya — termasuk goal lama yang sudah terlanjur macet di "perlu review" (diambil watcher saat proses jalan).
-
-- Reminder yang tidak direspon di-follow-up otomatis: dikirim ulang (🔔 + tombol "✓ Oke, udah" / "+10 mnt") tiap 10 menit, maksimal 3 kali, sampai kamu menekan tombol atau membalas apa pun di chat itu. Bisa diatur per reminder (`nag_every`, `nag_max` — mis. "bangunin jam 10 malam" otomatis lebih rapat) atau global lewat `assistant.nagEveryMin` / `assistant.nagMax` (0 = mati).
-
-### Perlu diperhatikan saat upgrade
-- Follow-up reminder aktif secara default (10 menit × 3). Matikan dengan `assistant.nagMax: 0` di config asisten kalau tidak mau.
-- Kalau kamu menimpa `tools` di profile worker, tambahkan `ask_user` supaya agen di profile itu bisa bertanya.
-- Kalau kamu menimpa `tools` di `~/.pralite/profiles/<nama>/profile.json`, tambahkan `web_search` dan `web_fetch` secara manual supaya profile itu ikut bisa mengakses web.
+- **Akses web untuk asisten & worker**: tool `web_search` (default Bing tanpa API key — DuckDuckGo diblokir ISP Indonesia; opsional Brave Search API atau SearXNG) dan `web_fetch` (buka URL jadi teks, redirect dicek per lompatan, jaringan lokal/privat diblokir). Atur lewat `tools.web` di config (`enabled`, `search`, `braveKey`, `searxngUrl`, `allowPrivate`, `timeoutMs`). (#57)
+- **Asisten serba bisa**: pertanyaan umum dijawab langsung, info terkini (cuaca, berita, harga, jadwal) dicari sendiri lewat web lengkap dengan sumbernya — tidak lagi menjawab "gak bisa cek" atau mendelegasikan pencarian singkat ke worker. Cuaca memakai wttr.in. (#57)
+- Researcher dan reviewer ikut mendapat `web_search`/`web_fetch`; sebelumnya researcher tidak punya akses jaringan sama sekali sehingga riset web selalu berhenti terblokir. (#57)
+- **Agen bisa bertanya ke user** (tool `ask_user`, dengan pilihan jawaban opsional). Pertanyaan muncul di tempat pekerjaan itu dimulai: goal dari halaman goal dashboard → kartu "❓ Agen butuh jawabanmu" (tombol pilihan + kotak jawab); delegasi dari chat dashboard → kartu pertanyaan di chat dashboard; delegasi dari Telegram → pesan + tombol di Telegram; goal/delegasi dari Discord → thread goal / chat Discord. Menjawab dari mana pun membuka lagi langkah yang menunggu dengan jawabannya, lalu goal lanjut otomatis. (#58)
+- Goal yang berhenti karena semua langkah tersisa terblokir tanpa pertanyaan otomatis dibuatkan pertanyaan dari catatan langkahnya — termasuk goal lama yang sudah terlanjur macet di "perlu review". (#58)
+- **Follow-up reminder yang tidak direspon**: dikirim ulang (🔔 + tombol "✓ Oke, udah" / "+10 mnt") tiap 10 menit, maksimal 3 kali, sampai kamu menekan tombol atau membalas apa pun di chat itu. Bisa diatur per reminder (`nag_every`, `nag_max` — mis. "bangunin jam 10 malam" otomatis lebih rapat) atau global lewat `assistant.nagEveryMin` / `assistant.nagMax` (0 = mati). (#59)
 
 ### Diperbaiki
-- Filter channel di halaman Chat (semua · Telegram · Discord · terminal · dashboard) kini membungkus ke baris berikutnya: label tidak terpotong ("Telegra") dan tombol aktif tidak menyembul keluar sidebar, termasuk di tema Pokédex.
+- Filter channel di halaman Chat (semua · Telegram · Discord · terminal · dashboard) kini membungkus ke baris berikutnya: label tidak terpotong ("Telegra") dan tombol aktif tidak menyembul keluar sidebar, termasuk di tema Pokédex. (#56)
+
+### Perlu diperhatikan saat upgrade
+- Restart `pralite serve` **dan** `pralite assistant` (semua proses Pralite), lalu muat ulang dashboard dengan Ctrl+F5 (CSS/JS lama tersimpan di browser). Kolom DB baru (`goals.question`, `items.nag_every`, `items.nag_max`, tabel `nags`) dibuat otomatis saat start.
+- **Follow-up reminder aktif secara default** (10 menit × 3) untuk semua reminder, termasuk yang sudah ada. Matikan dengan `assistant.nagMax: 0` di config asisten kalau tidak mau.
+- Asisten & worker kini membuat permintaan keluar ke internet (Bing, situs yang dibuka). Matikan dengan `tools.web.enabled: false` kalau mesinnya tidak boleh mengakses web.
+- Kalau kamu menimpa `tools` di `~/.pralite/profiles/<nama>/profile.json`, tambahkan `web_search`, `web_fetch` (dan `ask_user` untuk profile worker) secara manual — profile dengan daftar tool sendiri tidak otomatis mendapat tool baru.
 
 ## [0.12.1] — 2026-12-09
 
@@ -342,7 +345,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.12.1...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/Nayerim-AI/pralite/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/Nayerim-AI/pralite/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/Nayerim-AI/pralite/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Nayerim-AI/pralite/compare/v0.10.0...v0.11.0
