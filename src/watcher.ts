@@ -5,7 +5,8 @@
  *    · run tanpa progres > stallMs → abort("stall") → goal loop melanjutkan run itu dari checkpoint
  *    · run milik proses mati (heartbeat basi) → "interrupted"
  *    · goal "active" yang tidak dipegang proses mana pun (lease habis) → dilanjutkan di sini
- *    · goal waiting/needs_review yang sekarang punya bead ready → diaktifkan lagi
+ *    · goal waiting/needs_review yang sekarang punya bead ready → diaktifkan lagi; yang terhenti di langkah blocked
+ *      tanpa pertanyaan → dibuatkan pertanyaan untuk user (eskalasi)
  *    · goal waiting dengan wake_at yang sudah lewat (provider kena limit) → diaktifkan lagi
  * - fs.watch .beads/: perubahan dari luar (bd, editor, git pull, kanban) → reload + wake.
  */
@@ -101,12 +102,15 @@ export class Watcher {
   /** Goal yang menunggu tapi sekarang punya bead ready (mis. user memindahkan kartu di kanban) → aktif lagi. */
   wakeGoals() {
     const h = this.h;
-    for (const g of h.db.query("SELECT id, epic_id FROM goals WHERE status IN ('waiting','needs_review')").all() as any[]) {
+    for (const g of h.db.query("SELECT id, epic_id, status, question FROM goals WHERE status IN ('waiting','needs_review')").all() as any[]) {
       const kids = h.beads.children(g.epic_id);
       const hasWork = h.beads.ready(g.epic_id).length > 0 || kids.some((b) => b.status === "in_progress");
       if (hasWork) {
         h.goals.setStatus(g.id, "active");
         void h.goals.start(g.id);
+      } else if (g.status === "needs_review" && !g.question && !h.followups.pending(g.id).length) {
+        // goal lama yang terhenti di langkah blocked tanpa pertanyaan → eskalasikan sebagai pertanyaan
+        try { h.goals.ensureQuestion(g.id); } catch {}
       }
     }
   }

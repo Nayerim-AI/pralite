@@ -428,8 +428,15 @@ button.icon.bad { color: var(--amber); border-color: var(--amber-line); }
 .now.warn { border-color: var(--amber-line); background: var(--amber-bg); } .now.warn .dot { background: var(--amber); }
 .now.ok { border-color: var(--ok-line); background: var(--ok-bg); } .now.ok .dot { background: var(--green); }
 .now.err { border-color: var(--red-line); background: var(--red-bg); } .now.err .dot { background: var(--red); }
+.now.ask { border-color: var(--amber-line); background: var(--amber-bg); align-items: flex-start; } .now.ask .dot { background: var(--amber); margin-top: 6px; animation: pulse 1.4s ease-in-out infinite; }
+.now .qtext { margin-top: 6px; font-size: 14px; overflow-wrap: anywhere; }
+.now .qtext p { margin: 4px 0; }
+.now .qopts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.now .qopts button { white-space: normal; text-align: left; }
+.instr.asking .lbl { color: var(--amber); }
+.g.ask { color: var(--amber); font-weight: 700; }
 @keyframes pulse { 50% { opacity: .3; } }
-@media (prefers-reduced-motion: reduce) { .now.run .dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .now.run .dot, .now.ask .dot { animation: none; } }
 
 .vtabs { display: flex; gap: 0; margin: 22px 0 16px; border-bottom: 1px solid var(--line); }
 .vtabs button { background: none; border: 0; border-radius: 0; border-bottom: 2px solid transparent; padding: 8px 16px 8px 0; margin-right: 18px; min-height: 40px; color: var(--muted); font-size: 14px; }

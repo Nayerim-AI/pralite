@@ -392,7 +392,7 @@ ${ok ? "✅ dikonfirmasi" : "❌ dibatalkan"} oleh <@${userId}>`.slice(0, 1990);
     if (!this.h.cfg.discord.allowUsers.includes(author.id)) return ctx.dm ? `⛔ Belum diizinkan. Tambahkan ID Anda (\`${author.id}\`) ke \`discord.allowUsers\`.` : undefined;
     if (ctx.link?.kind === "goal") {
       const r = this.h.goals.instruct(ctx.link.goal, text);
-      return r.mode === "inject" ? "📨 diteruskan ke agen yang sedang jalan" : `📨 jadi langkah baru \`${r.bead}\`, goal dilanjutkan`;
+      return r.mode === "answer" ? "💬 jawaban diteruskan ke agen, goal dilanjutkan" : r.mode === "inject" ? "📨 diteruskan ke agen yang sedang jalan" : `📨 jadi langkah baru \`${r.bead}\`, goal dilanjutkan`;
     }
     const label = ctx.dm ? `DM ${author.global_name ?? author.username ?? author.id}` : `# ${this.threadName(ctx.channelId)}`;
     return this.toAssistant(ctx.channelId, text, label);
@@ -491,7 +491,7 @@ ${ok ? "✅ dikonfirmasi" : "❌ dibatalkan"} oleh <@${userId}>`.slice(0, 1990);
         if (threadGoal && !h.goals.get(id ?? "")) { t = args; id = threadGoal; }
         if (!id || !t.length) return "Pakai: `/instruksi teks:<instruksi> id:<goal_id>` (di thread goal cukup tulis biasa)";
         const r = h.goals.instruct(id, t.join(" "));
-        return r.mode === "inject" ? "📨 instruksi dikirim ke run yang sedang jalan" : `📨 instruksi jadi bead \`${r.bead}\`, goal dilanjutkan`;
+        return r.mode === "answer" ? "💬 jawaban diteruskan ke agen, goal dilanjutkan" : r.mode === "inject" ? "📨 instruksi dikirim ke run yang sedang jalan" : `📨 instruksi jadi bead \`${r.bead}\`, goal dilanjutkan`;
       }
       case "whatsnew":
       case "baru": {
@@ -547,6 +547,11 @@ ${ok ? "✅ dikonfirmasi" : "❌ dibatalkan"} oleh <@${userId}>`.slice(0, 1990);
       }
       return msg;
     }
+    if (e.type === "goal.question") {
+      const opts: string[] = Array.isArray(d.options) ? d.options : [];
+      return `❓ **Agen butuh jawabanmu** — ${name}\n${String(d.text ?? "").slice(0, 1500)}${opts.length ? `\nPilihan: ${opts.map((o, i) => `**${i + 1}.** ${o}`).join(" · ")}` : ""}\nBalas di thread goal ini — jawabanmu langsung diteruskan ke agen.`;
+    }
+    if (e.type === "goal.answered") return `💬 Dijawab: ${String(d.answer ?? "").slice(0, 500)} — agen melanjutkan`;
     if (e.type === "followup.fired") return `⏰ Follow-up jatuh tempo${name ? ` — ${name}` : ""}: ${String(d.note ?? "").slice(0, 300)}`;
     if (e.type === "run.stall_detected") return `🐌 Run \`${e.run_id}\` macet, dilanjutkan ulang otomatis${name ? ` — ${name}` : ""}`;
     if (e.type === "bead.gave_up") return `🧱 Langkah \`${e.bead_id}\` gagal ${d.failures}x dan ditahan — perlu arahan${name ? ` — ${name}` : ""}`;

@@ -65,7 +65,7 @@ export const BUILTIN: Record<string, Profile> = {
     mode: "worker",
     description: "Riset (file & web) & menulis dokumen di hasil/, tanpa shell",
     persona: "Kamu Researcher: kumpulkan informasi dari file yang ada dan dari web (web_search, web_fetch), susun temuan yang jelas dengan sumbernya, tulis dokumen di folder hasil/.",
-    tools: ["read_file", "write_file", "list_dir", "recall", ...BEAD_READ, "bead_update", "bead_close", "bead_dep_add", ...MEM, ...KB, ...WEB, "followup_schedule", "followup_list", "followup_cancel", "goal_complete", "write_report", "git_diff"],
+    tools: ["read_file", "write_file", "list_dir", "recall", ...BEAD_READ, "bead_update", "bead_close", "bead_dep_add", ...MEM, ...KB, ...WEB, "ask_user", "followup_schedule", "followup_list", "followup_cancel", "goal_complete", "write_report", "git_diff"],
     askBack: "when_ambiguous",
   },
   ops: {

@@ -266,6 +266,20 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     </div></div>`;
   }
 
+  /** pertanyaan agen dari pekerjaan yang didelegasikan lewat chat ini — dijawab langsung di sini */
+  function questionCard(q) {
+    const busy = C.qaBusy?.has(q.goal_id);
+    const opts = (q.options ?? []).map((o, i) => `<button class="primary" data-qa="${esc(q.goal_id)}:${i}" ${busy ? "disabled" : ""}>${esc(o)}</button>`).join("");
+    return `<div class="bub-row bot"><div class="bub asst dlg-card qa-card">
+      <div class="lbl">❓ AGEN BUTUH JAWABANMU</div>
+      <strong>${esc(q.title)}</strong>
+      <div class="muted small">workspace ${esc(q.workspace)}</div>
+      <div class="dlg-crit">${md(q.text)}</div>
+      ${opts ? `<div class="dlg-act">${opts}${busy ? `<span class="muted small">diproses…</span>` : ""}</div>` : ""}
+      <div class="muted small">${opts ? "Pilih salah satu, atau b" : "B"}alas di kotak bawah — jawabanmu diteruskan ke agen dan pekerjaannya lanjut.</div>
+    </div></div>`;
+  }
+
   function renderMain() {
     const el = $("#chatMain", root);
     if (!el) return;
@@ -299,6 +313,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
     if (!s.open) body += `<div class="day-sep end"><span>sesi ditutup ${esc(stamp(s.closed_at))} · ${esc(s.close_reason ?? "")}</span></div>`;
     body += liveTail(s.chat_id, items, s.busy);
     body += (C.t.confirm ?? []).map(confirmCard).join("");
+    body += (C.t.questions ?? []).map(questionCard).join("");
 
     el.dataset.ses = s.id;
     const draft = $("#compText", el);
@@ -345,6 +360,17 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
       }
       if (d.ch !== undefined) { C.channel = d.ch; localStorage.setItem("pralite.chat.channel", d.ch); return loadList(); }
       if (t.hasAttribute("data-new-web")) { location.hash = "#/chat/web:new"; return; }
+      if (d.qa && C.t?.session) {
+        const gid = d.qa.slice(0, d.qa.lastIndexOf(":"));
+        (C.qaBusy ??= new Set()).add(gid);
+        renderMain();
+        try {
+          await api("/api/chat/send", { chat_id: C.t.session.chat_id, mode: "action", text: `qa:${d.qa}` });
+        } finally {
+          setTimeout(() => { C.qaBusy.delete(gid); renderMain(); }, 4000);
+        }
+        return;
+      }
       if (d.dlg && C.t?.session) {
         const id = d.dlg.slice(3);
         (C.dlgBusy ??= new Set()).add(id);
