@@ -14,7 +14,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Agen bisa bertanya ke user (tool `ask_user`, dengan pilihan jawaban opsional). Pertanyaannya muncul di tempat pekerjaan itu dimulai: goal dari halaman goal dashboard → kartu "❓ Agen butuh jawabanmu" (tombol pilihan + kotak jawab) di halaman goal; delegasi dari chat dashboard → kartu pertanyaan di chat dashboard; delegasi dari Telegram → pesan + tombol di Telegram; goal/delegasi dari Discord → thread goal / chat Discord. Balasan teks di chat diteruskan asisten ke agen. Menjawab lewat salah satunya membuka lagi langkah yang menunggu dengan jawabannya, lalu goal lanjut otomatis.
 - Goal yang berhenti karena semua langkah tersisa terblokir tanpa pertanyaan kini otomatis dibuatkan pertanyaan dari catatan langkahnya — termasuk goal lama yang sudah terlanjur macet di "perlu review" (diambil watcher saat proses jalan).
 
+- Reminder yang tidak direspon di-follow-up otomatis: dikirim ulang (🔔 + tombol "✓ Oke, udah" / "+10 mnt") tiap 10 menit, maksimal 3 kali, sampai kamu menekan tombol atau membalas apa pun di chat itu. Bisa diatur per reminder (`nag_every`, `nag_max` — mis. "bangunin jam 10 malam" otomatis lebih rapat) atau global lewat `assistant.nagEveryMin` / `assistant.nagMax` (0 = mati).
+
 ### Perlu diperhatikan saat upgrade
+- Follow-up reminder aktif secara default (10 menit × 3). Matikan dengan `assistant.nagMax: 0` di config asisten kalau tidak mau.
 - Kalau kamu menimpa `tools` di profile worker, tambahkan `ask_user` supaya agen di profile itu bisa bertanya.
 - Kalau kamu menimpa `tools` di `~/.pralite/profiles/<nama>/profile.json`, tambahkan `web_search` dan `web_fetch` secara manual supaya profile itu ikut bisa mengakses web.
 
