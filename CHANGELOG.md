@@ -6,6 +6,11 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Diperbaiki
+- Pencarian web (Bing tanpa API) kadang membalas hasil acak yang tidak nyambung — termasuk konten dewasa — untuk sebagian kueri. Sekarang dua pasar diminta sekaligus (dan dua lagi kalau hasilnya masih sedikit), hasil yang tidak menyinggung kata kunci dibuang, dan kalau tidak ada yang relevan agen disuruh ganti kata kunci atau langsung membuka situs resmi. Mengurangi token terbuang di riset.
+- Kabar proaktif ke chat dashboard (delegasi selesai, reminder) sebelumnya tidak pernah muncul — sekarang tampil di transkrip sebagai "kabar dari asisten".
+- `web_fetch` memberi tanda jelas kalau situs menolak (HTTP 4xx/5xx) supaya agen pindah ke sumber lain; potongan teks per panggilan diperkecil (6rb karakter, lanjut pakai offset).
+
 ### Ditambahkan
 - `pralite update`: perbarui kode Pralite tanpa `git pull` manual. Di branch → fast-forward ke upstream; di tag rilis atau `--tag` → tag rilis terbaru (tidak pernah mundur). `bun install` otomatis kalau dependensi berubah, catatan rilis yang baru ditampilkan, dan `--restart` me-restart unit systemd `pralite*`. `--dry-run` hanya mengecek. Perubahan lokal / branch menyimpang tidak ditimpa.
 

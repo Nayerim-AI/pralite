@@ -123,6 +123,43 @@ async function readCapped(res: Response): Promise<string> {
   }
 }
 
+/** kata kunci bermakna dari kueri (tanpa operator site:/-x, tanda kutip, kata pendek) */
+export function queryTerms(q: string): string[] {
+  const words = q
+    .toLowerCase()
+    .replace(/\b[a-z]+:\S+/g, " ")
+    .replace(/(^|\s)-\S+/g, " ")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length > 2);
+  return [...new Set(words)];
+}
+
+/** hasil yang menyinggung kata kunci: minimal 2 kata (atau semua, kalau kuerinya cuma 1 kata) */
+export function isRelevant(terms: string[], r: SearchResult): boolean {
+  if (!terms.length) return true;
+  const hay = `${r.title} ${r.url} ${r.snippet}`.toLowerCase();
+  const hit = terms.filter((t) => hay.includes(t)).length;
+  return hit >= Math.min(2, terms.length);
+}
+
+/** gabung beberapa daftar hasil: hanya yang relevan, selang-seling, tanpa URL ganda */
+export function mergeRelevant(query: string, lists: SearchResult[][], limit: number): SearchResult[] {
+  const terms = queryTerms(query);
+  const good = lists.map((l) => l.filter((r) => isRelevant(terms, r))).sort((a, b) => b.length - a.length);
+  const seen = new Set<string>();
+  const out: SearchResult[] = [];
+  for (let i = 0; out.length < limit && good.some((l) => i < l.length); i++)
+    for (const l of good) {
+      const r = l[i];
+      if (!r || out.length >= limit) continue;
+      const key = r.url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(r);
+    }
+  return out;
+}
+
 export async function webSearch(query: string, cfg: Pick<Config, "tools">, opts: { limit?: number; signal?: AbortSignal } = {}): Promise<SearchResult[]> {
   const w = webConfig(cfg);
   const limit = Math.max(1, Math.min(10, opts.limit ?? 6));
@@ -143,11 +180,31 @@ export async function webSearch(query: string, cfg: Pick<Config, "tools">, opts:
     const j: any = await res.json();
     return (j.results ?? []).slice(0, limit).map((r: any) => ({ title: r.title ?? "", url: r.url, snippet: r.content ?? "" }));
   }
-  const res = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}&setlang=id&count=${limit + 4}`, {
-    headers: { "User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8", Accept: "text/html" }, signal,
-  });
-  if (!res.ok) throw new Error(`Bing HTTP ${res.status}`);
-  return parseBing(await readCapped(res), limit);
+  // Bing tanpa API kadang membalas hasil acak (anti-scraping) untuk sebagian kueri, berbeda per pasar.
+  // Minta dua pasar sekaligus, buang hasil yang tidak menyinggung kata kunci, gabungkan.
+  const bing = (markets: string[]) => Promise.allSettled(
+    markets.map(async (m) => {
+      const res = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}&${m}&count=${limit + 4}`, {
+        headers: { "User-Agent": UA, "Accept-Language": m.startsWith("setlang") ? "id-ID,id;q=0.9,en;q=0.8" : "en-US,en;q=0.9", Accept: "text/html" }, signal,
+      });
+      if (!res.ok) throw new Error(`Bing HTTP ${res.status}`);
+      return parseBing(await readCapped(res), limit + 4);
+    }),
+  );
+  const lists: SearchResult[][] = [];
+  let firstError: unknown;
+  let out: SearchResult[] = [];
+  // putaran berikutnya hanya kalau hasil relevan masih sedikit (respons Bing berubah-ubah per permintaan)
+  for (const round of [["setlang=id", "mkt=en-US"], ["mkt=en-ID", "mkt=en-US&cc=US"]]) {
+    for (const p of await bing(round)) {
+      if (p.status === "fulfilled") lists.push(p.value);
+      else firstError ??= p.reason;
+    }
+    out = mergeRelevant(query, lists, limit);
+    if (out.length >= Math.min(3, limit) || signal.aborted) break;
+  }
+  if (!lists.length) throw firstError;
+  return out;
 }
 
 export async function webFetch(url: string, cfg: Pick<Config, "tools">, opts: { signal?: AbortSignal; maxChars?: number } = {}): Promise<{ url: string; status: number; title: string; text: string; truncated: boolean }> {

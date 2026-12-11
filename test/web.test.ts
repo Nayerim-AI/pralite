@@ -77,3 +77,16 @@ describe("web", () => {
     expect(BUILTIN.asisten.tools).toEqual(expect.arrayContaining(["web_search", "web_fetch"]));
   });
 });
+
+describe("relevansi hasil pencarian (Bing kadang membalas hasil acak)", () => {
+  test("hasil yang tidak menyinggung kata kunci dibuang; daftar digabung tanpa URL ganda", async () => {
+    const { mergeRelevant, queryTerms } = await import("../src/web.ts");
+    expect(queryTerms('"VPS" 2GB site:example.com -promo harga di')).toEqual(["vps", "2gb", "harga"]);
+    const junk = [{ title: "Google Gemini", url: "https://gemini.google.com/", snippet: "AI assistant" }];
+    const a = [{ title: "Harga VPS 2GB", url: "https://a.id/vps", snippet: "paket VPS murah" }, ...junk];
+    const b = [{ title: "VPS Murah", url: "https://www.a.id/vps/", snippet: "harga mulai" }, { title: "Cloud VPS harga", url: "https://b.id", snippet: "" }];
+    expect(mergeRelevant("harga vps 2gb", [junk], 5)).toEqual([]);
+    expect(mergeRelevant("harga vps 2gb", [a, b], 5).map((r) => r.url)).toEqual(["https://www.a.id/vps/", "https://b.id"]);
+    expect(mergeRelevant("dewaweb", [[{ title: "Dewaweb Cloud", url: "https://dewaweb.com", snippet: "" }, ...junk]], 5)).toHaveLength(1);
+  });
+});

@@ -1004,6 +1004,8 @@ a.tl-b:hover { color: var(--text); }
 .bub.ob.send { border-color: var(--amber); }
 .bub-tag { font-size: 10.5px; color: var(--blue); letter-spacing: .04em; margin-bottom: 2px; }
 .bub.ob.send .bub-tag { color: var(--amber); }
+.bub.asst.kabar { border-left-color: var(--green, var(--accent)); }
+.bub.asst.kabar .bub-tag { color: var(--green, var(--accent)); }
 .bub-t .md > :first-child { margin-top: 0; }
 .bub-t .md > :last-child { margin-bottom: 0; }
 .bub-t .md p { margin: 4px 0; }
