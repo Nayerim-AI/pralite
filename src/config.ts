@@ -55,6 +55,12 @@ export interface Config {
     maxMessages: number;
     /** delegasi ke profile yang punya shell butuh konfirmasi tombol */
     confirmDelegation: boolean;
+    /**
+     * Follow-up reminder yang belum direspon: kirim ulang tiap `nagEveryMin` menit, paling banyak `nagMax` kali,
+     * sampai user menekan tombol atau membalas apa pun di chat itu. nagMax 0 = mati. Bisa ditimpa per reminder.
+     */
+    nagEveryMin?: number;
+    nagMax?: number;
     /** asisten menjalankan worker workspace tujuan di prosesnya sendiri (lease mencegah dobel) */
     hostWorkers: boolean;
     /** rekap todo "someday": hari (0=Minggu) dan jam, zona waktu user; hari -1 = mati */
@@ -144,7 +150,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
   telegram: { allowUsers: [], allowChats: [], notifyLifecycle: true },
-  assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 20, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19 },
+  assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 20, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19, nagEveryMin: 10, nagMax: 3 },
   pricing: DEFAULT_PRICING,
   provider: {
     order: ["claude-code", "claude"],

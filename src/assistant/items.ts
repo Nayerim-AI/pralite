@@ -10,6 +10,8 @@
  *   `alerts_sent` = berapa alert kemunculan ini yang sudah lewat/terkirim, `fire_at` = instan
  *   aksi berikutnya (alert berikutnya atau jatuh tempo). Scheduler cukup melihat `fire_at`.
  * - COUNT pada RRULE dihitung lewat `fired` (jumlah kemunculan yang sudah terkirim/dilewati).
+ * - follow-up (nag): reminder utama yang terkirim tapi belum direspon (tombol / balasan apa pun di chat itu)
+ *   dikirim ulang tiap `nag_every` menit sampai `nag_max` kali — tabel `nags`, satu baris per kemunculan.
  * - pengiriman andal: klaim dulu (pending → sending) supaya tidak dobel antar-proses;
  *   gagal kirim → kembali pending dengan backoff; klaim basi (proses mati di tengah kirim) dilepas.
  */
@@ -39,12 +41,17 @@ export interface Item {
   attempts: number;
   retry_at: number;
   claimed_at: number;
+  /** follow-up kalau tidak direspon: interval menit & jumlah maksimum (null = default config, 0 = mati) */
+  nag_every?: number | null;
+  nag_max?: number | null;
   sent_at: string | null;
   created_at: string;
   updated_at: string;
 }
 
 const STALE_CLAIM_MS = 120_000;
+/** angka follow-up dari LLM/config: null = default, selain itu bilangan bulat ≥ 0 */
+const nagNum = (v: unknown): number | null => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.round(Number(v))));
 
 export interface PreviewEvent { at: number; kind: "alert" | "due" }
 type Sched = Pick<Item, "due_at" | "repeat" | "alerts" | "alerts_sent" | "tz" | "fired">;
@@ -106,7 +113,27 @@ const NOTES_SQL = `CREATE TABLE IF NOT EXISTS chat_notes (
   text TEXT NOT NULL,
   consumed_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS chat_notes_open ON chat_notes(chat_id, consumed_at);`;
+CREATE INDEX IF NOT EXISTS chat_notes_open ON chat_notes(chat_id, consumed_at);
+CREATE TABLE IF NOT EXISTS nags (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  due_at INTEGER,
+  sent_at INTEGER NOT NULL,
+  next_at INTEGER NOT NULL,
+  every_min INTEGER NOT NULL,
+  max INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'open',   -- open | acked | expired
+  closed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS nags_open ON nags(status, next_at);`;
+
+export interface Nag {
+  id: number; item_id: string; chat_id: string; title: string; due_at: number | null; sent_at: number; next_at: number;
+  every_min: number; max: number; count: number; status: "open" | "acked" | "expired"; closed_at: number | null;
+}
 const NOTE_TTL_MS = 24 * 3600e3;
 const NOTE_MAX = 12;
 
@@ -147,12 +174,12 @@ export class Items {
     return it;
   }
 
-  addReminder(r: { title: string; dueAt: number; tz: string; repeat?: string | null; alerts?: string | null; chatId?: string | null; body?: string }, at = Date.now()) {
+  addReminder(r: { title: string; dueAt: number; tz: string; repeat?: string | null; alerts?: string | null; chatId?: string | null; body?: string; nagEvery?: number | null; nagMax?: number | null }, at = Date.now()) {
     const p = planReminder(r, at);
     const id = shortId("r");
     this.db
-      .query("INSERT INTO items (id,kind,title,body,due_at,repeat,alerts,alerts_sent,fire_at,tz,status,chat_id,created_at,updated_at) VALUES (?,'reminder',?,?,?,?,?,?,?,?,'pending',?,?,?)")
-      .run(id, r.title, r.body ?? null, p.due_at, p.repeat, p.alerts, p.alerts_sent, p.fire_at, r.tz, r.chatId ?? null, now(), now());
+      .query("INSERT INTO items (id,kind,title,body,due_at,repeat,alerts,alerts_sent,fire_at,tz,status,chat_id,nag_every,nag_max,created_at,updated_at) VALUES (?,'reminder',?,?,?,?,?,?,?,?,'pending',?,?,?,?,?)")
+      .run(id, r.title, r.body ?? null, p.due_at, p.repeat, p.alerts, p.alerts_sent, p.fire_at, r.tz, r.chatId ?? null, nagNum(r.nagEvery), nagNum(r.nagMax), now(), now());
     return this.get(id)!;
   }
 
@@ -201,8 +228,13 @@ export class Items {
     return note;
   }
 
-  update(id: string, f: { status?: ItemStatus; progress?: string; title?: string; due_at?: number; body?: string; repeat?: string | null; alerts?: string | null; tags?: string }, at = Date.now()) {
+  update(id: string, f: { status?: ItemStatus; progress?: string; title?: string; due_at?: number; body?: string; repeat?: string | null; alerts?: string | null; tags?: string; nag_every?: number | null; nag_max?: number | null }, at = Date.now()) {
     const it = this.must(id);
+    // selesai / batal / dijadwal ulang = sudah direspon → follow-up kemunculan lama berhenti
+    if (f.status !== undefined || f.due_at !== undefined) this.ackNags({ itemId: id }, at);
+    if (f.nag_every !== undefined || f.nag_max !== undefined)
+      this.db.query("UPDATE items SET nag_every=?, nag_max=? WHERE id=?").run(
+        f.nag_every !== undefined ? nagNum(f.nag_every) : it.nag_every ?? null, f.nag_max !== undefined ? nagNum(f.nag_max) : it.nag_max ?? null, id);
     // jadwal reminder dihitung (dan divalidasi) dulu supaya input salah tidak menyimpan setengah
     let plan: ReturnType<typeof planReminder> | null = null;
     const touchesSchedule = f.due_at !== undefined || f.repeat !== undefined || f.alerts !== undefined || f.status === "pending";
@@ -238,6 +270,7 @@ export class Items {
   /** tunda reminder: jatuh tempo lagi `minutes` menit dari sekarang (juga untuk yang sudah terkirim) */
   snooze(id: string, minutes: number, at = Date.now(), opts: { copy?: boolean } = {}) {
     const it = this.must(id, "reminder");
+    this.ackNags({ itemId: id }, at);
     if (it.status === "cancelled" || it.status === "done") throw new Error(`reminder ${id} sudah ${it.status}`);
     // berulang / dari alert: snooze membuat salinan sekali-jalan, jadwal aslinya tetap
     if (it.repeat || opts.copy) return this.addReminder({ title: it.title, body: it.body ?? undefined, dueAt: at + minutes * 60_000, tz: it.tz ?? "UTC", chatId: it.chat_id }, at);
@@ -255,6 +288,7 @@ export class Items {
    */
   skip(id: string, dueAt: number, at = Date.now()): Item | null {
     const it = this.must(id, "reminder");
+    this.ackNags({ itemId: id }, at);
     if (it.due_at !== dueAt || (it.status !== "pending" && it.status !== "sending")) return null;
     if (!it.repeat) return this.update(id, { status: "done" }, at);
     this.advance(it, at);
@@ -347,6 +381,47 @@ export class Items {
     if (it.repeat) return this.advance(it, at, now());
     this.db.query("UPDATE items SET status='sent', fired=fired+1, sent_at=?, updated_at=? WHERE id=?").run(now(), now(), it.id);
     return null;
+  }
+
+  // ---------- follow-up reminder yang belum direspon ----------
+
+  /** mulai follow-up untuk kemunculan yang baru terkirim (menggantikan follow-up lama item ini) */
+  startNag(it: Item, chatId: string, at: number, everyMin: number, max: number): Nag | null {
+    this.db.query("UPDATE nags SET status='expired', closed_at=? WHERE item_id=? AND status='open'").run(at, it.id);
+    if (!(everyMin > 0) || !(max > 0)) return null;
+    const r = this.db
+      .query("INSERT INTO nags (item_id, chat_id, title, due_at, sent_at, next_at, every_min, max) VALUES (?,?,?,?,?,?,?,?)")
+      .run(it.id, chatId, it.title, it.due_at, at, at + everyMin * 60_000, Math.round(everyMin), Math.round(max));
+    return this.db.query("SELECT * FROM nags WHERE id=?").get(Number(r.lastInsertRowid)) as Nag;
+  }
+
+  dueNags(at = Date.now()): Nag[] {
+    return this.db.query("SELECT * FROM nags WHERE status='open' AND next_at <= ? ORDER BY next_at").all(at) as Nag[];
+  }
+
+  openNags(chatId?: string): Nag[] {
+    return (chatId
+      ? this.db.query("SELECT * FROM nags WHERE status='open' AND chat_id=? ORDER BY sent_at").all(chatId)
+      : this.db.query("SELECT * FROM nags WHERE status='open' ORDER BY sent_at").all()) as Nag[];
+  }
+
+  /** satu follow-up terkirim; yang terakhir menutup barisnya. Klaim atomik lewat count supaya tidak dobel. */
+  markNagSent(n: Nag, at = Date.now()): boolean {
+    const count = n.count + 1;
+    const done = count >= n.max;
+    return this.db
+      .query(`UPDATE nags SET count=?, next_at=?, status=?, closed_at=? WHERE id=? AND count=? AND status='open'`)
+      .run(count, at + n.every_min * 60_000, done ? "expired" : "open", done ? at : null, n.id, n.count).changes === 1;
+  }
+
+  /** user merespon (tombol item itu, atau pesan apa pun di chat itu) → follow-up berhenti. Mengembalikan yang ditutup. */
+  ackNags(by: { chatId?: string; itemId?: string }, at = Date.now()): Nag[] {
+    const where = by.itemId ? "item_id=?" : "chat_id=?";
+    const key = by.itemId ?? by.chatId;
+    if (!key) return [];
+    const open = this.db.query(`SELECT * FROM nags WHERE status='open' AND ${where}`).all(key) as Nag[];
+    if (open.length) this.db.query(`UPDATE nags SET status='acked', closed_at=? WHERE status='open' AND ${where}`).run(at, key);
+    return open;
   }
 
   /** gagal kirim → pending lagi dengan backoff (30 dtk, 1 mnt, 2 mnt … maks 30 mnt) */

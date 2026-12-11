@@ -373,6 +373,57 @@ describe("asisten", () => {
     expect(sent).toHaveLength(1); // tidak dobel
   });
 
+  test("reminder tidak direspon → follow-up berkala sampai tombol/balasan; jatah habis berhenti; bisa dimatikan", async () => {
+    const { a, sent } = await assistant(() => ({ text: "udah bangun? mantap" }));
+    const t0 = Date.now() + 3600e3;
+    const wake = a.items.addReminder({ title: "bangun!", dueAt: t0, tz: "Asia/Jakarta", chatId: "42", nagEvery: 5, nagMax: 3 });
+    expect(a.items.get(wake.id)).toMatchObject({ nag_every: 5, nag_max: 3 });
+    await a.tick(t0 + 1000);
+    expect(sent.map((m) => m.text.split("\n")[0])).toEqual(["⏰ bangun!"]);
+    await a.tick(t0 + 4 * 60_000); // belum 5 menit
+    expect(sent).toHaveLength(1);
+    await a.tick(t0 + 5 * 60_000 + 1000);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].text).toContain("follow-up 1/3");
+    expect(sent[1].buttons[0].map((b: any) => b.data)).toEqual([`ack:${wake.id}`, `snc:${wake.id}:10`]);
+    await a.tick(t0 + 5 * 60_000 + 2000);
+    expect(sent).toHaveLength(2); // tidak dobel
+    // balasan apa pun di chat itu = respon → berhenti
+    await a.chat("42", "iya iya udah bangun");
+    await a.tick(t0 + 30 * 60_000);
+    expect(sent).toHaveLength(2);
+
+    // tanpa respon: berhenti setelah jatah habis, follow-up terakhir ditandai
+    const t1 = t0 + 3600e3;
+    const r2 = a.items.addReminder({ title: "minum obat", dueAt: t1, tz: "Asia/Jakarta", chatId: "42", nagEvery: 10, nagMax: 2 });
+    sent.length = 0;
+    for (let m = 0; m <= 60; m += 5) await a.tick(t1 + m * 60_000 + 1000);
+    expect(sent.map((x) => x.text.split("\n")[0])).toEqual(["⏰ minum obat", "🔔 minum obat", "🔔 minum obat"]);
+    expect(sent[2].text).toContain("follow-up 2/2, terakhir");
+
+    // tombol ✓ di follow-up & tombol selesai di reminder sama-sama menghentikan
+    const t2 = t1 + 3600e3;
+    const r3 = a.items.addReminder({ title: "jemput", dueAt: t2, tz: "Asia/Jakarta", chatId: "42" });
+    await a.tick(t2 + 1000);
+    expect(await a.action("42", `ack:${r3.id}`)).toContain("berhenti ngingetin");
+    const t3 = t2 + 3600e3;
+    const r4 = a.items.addReminder({ title: "rapat", dueAt: t3, tz: "Asia/Jakarta", chatId: "42" });
+    sent.length = 0;
+    await a.tick(t3 + 1000);
+    await a.action("42", `done:${r4.id}`);
+    await a.tick(t3 + 11 * 60_000);
+    expect(sent).toHaveLength(1);
+
+    // nag_max 0 = tanpa follow-up
+    const t4 = t3 + 3600e3;
+    a.items.addReminder({ title: "ringan", dueAt: t4, tz: "Asia/Jakarta", chatId: "42", nagMax: 0 });
+    sent.length = 0;
+    for (let m = 0; m <= 40; m += 10) await a.tick(t4 + m * 60_000 + 1000);
+    expect(sent).toHaveLength(1);
+    expect(a.items.openNags()).toHaveLength(0);
+    void r2;
+  });
+
   test("reminder: RRULE + alert lewat tool (dry run, next, update), alert dikirim dengan tombol skip", async () => {
     const { isoLocal, zonedParts, zonedToUtc } = await import("../src/time.ts");
     const tz = "Asia/Jakarta";

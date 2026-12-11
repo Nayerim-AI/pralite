@@ -213,6 +213,9 @@ export class Assistant {
     }
     const preferencePrompt = !!s && this.lastAssistantAskedForPreference(s.run_id);
     const at = Date.now();
+    // pesan apa pun dari user = respon → follow-up reminder di chat ini berhenti
+    for (const n of this.items.ackNags({ chatId }, at))
+      this.items.note(chatId, `✓ user merespon setelah reminder "${n.title}" (${n.count ? `sesudah ${n.count} follow-up` : "sebelum follow-up"}); follow-up dihentikan (${n.item_id})`, at);
     const notes = this.items.drainNotes(chatId, at);
     const noteBlock = notes.length
       ? `[Kejadian di luar chat sejak pesan terakhir — sudah terjadi, tidak perlu dicek/ditanyakan lagi:\n${notes.map((n) => `• ${fmtLocal(n.at, this.tz, false)} ${n.text}`).join("\n")}]\n`
@@ -331,6 +334,7 @@ export class Assistant {
       "- Peringatan sebelum jatuh tempo (\"ingetin sehari sebelumnya\") → `alerts` di reminder yang SAMA (mis. -P1D), bukan reminder terpisah. Kalau user minta hal yang sama untuk reminder lain, ubah reminder itu dengan reminder_update.",
       "- Kalau user meminta reminder meeting tanpa menyebut jarak pengingat, gunakan preferensi reminder_lead yang relevan (di mode search, cari query=\"reminder_lead\", target=\"user\"). Masukkan jarak itu ke alerts tanpa menggeser jam meeting. Jarak yang eksplisit di permintaan saat ini mengalahkan preferensi tersimpan.",
       "- Sebelum bilang \"udah kepasang\", cek `next` di hasil tool. Kalau jadwalnya tidak sesuai maksud user atau ada `warnings`, perbaiki dulu. Kalau ragu, coba dulu pakai dry_run=true.",
+      "- Reminder yang tidak direspon otomatis di-follow-up (default tiap 10 menit, maks 3x) sampai user menekan tombol atau membalas apa pun. Untuk bangunin tidur / hal yang tidak boleh terlewat, set nag_every lebih rapat (mis. 5) dan nag_max lebih banyak (mis. 6–10). Kalau user bilang jangan diulang-ulang, nag_max=0. Sebut follow_up dari hasil tool saat konfirmasi kalau tidak default.",
       "- Hal tanpa waktu (\"mau baca X, nggak tau kapan\") → todo_add, bukan reminder. Catatan/info → note_add.",
       "- Untuk mencari catatan user, pakai note_search dengan kata kunci pada judul/isi/tag, bukan memory_search. Gunakan note_get untuk isi lengkap, terutama sebelum mengubah sebagian isi. Jika diminta ubah atau hapus, pakai note_update atau note_delete dengan ID catatan yang tepat; jika beberapa hasil masih cocok, tanya yang mana. Jangan membuat catatan baru sebagai pengganti, dan jangan mengaku berhasil sebelum tool mengonfirmasi.",
       "- Status reminder/todo/delegasi berubah di luar chat (terkirim, tombol ditekan, diubah dari dashboard). Kejadiannya disisipkan di awal pesan user sebagai [Kejadian di luar chat …] — itu sudah final. Jangan menanyakan atau menawarkan cek status yang tidak diminta user, dan jangan mengulang tawaran yang sama di balasan berikutnya. Kalau benar-benar perlu status terbaru, pakai reminder_list / delegation_status.",
@@ -382,10 +386,16 @@ export class Assistant {
 
   // ---------- aksi tombol ----------
 
-  /** data tombol inline: done:<id> | snz:<id>:<menit> | snc:<id>:<menit> (salinan) | skip:<id>:<due_at> | dlg:ok:<id> | dlg:no:<id> | qa:<goal>:<idx pilihan> */
+  /** data tombol inline: ack:<id> (follow-up) | done:<id> | snz:<id>:<menit> | snc:<id>:<menit> (salinan) | skip:<id>:<due_at> | dlg:ok:<id> | dlg:no:<id> | qa:<goal>:<idx pilihan> */
   async action(chatId: string, data: string): Promise<string> {
     const [kind, a, b] = data.split(":");
+    if (kind === "ack") {
+      const acked = this.items.ackNags({ itemId: a });
+      if (acked.length) this.items.note(chatId, `✓ user merespon follow-up reminder "${acked[0].title}" (tombol) (${a})`);
+      return acked.length ? `👍 sip, gua berhenti ngingetin "${acked[0].title}"` : "👍 oke";
+    }
     if (kind === "done") {
+      this.items.ackNags({ itemId: a });
       const it = this.items.must(a);
       if (it.kind === "reminder" && it.repeat) return `🔁 "${it.title}" berulang (${describeRepeat(it.repeat)}) — tetap dijadwalkan berikutnya ${this.fmt(it.due_at!)}`;
       this.items.update(a, { status: "done" });
@@ -804,6 +814,7 @@ export class Assistant {
       setChannelState(this.h.db, "assistant", { status: "online", pid: process.pid, profile: this.cfg.assistant.profile }, 30_000);
       this.h.syncSettings();
       await this.sendDueReminders(at);
+      await this.sendNags(at);
       await this.recap(at);
       await this.pollDelegations();
       await this.pollQuestions();
@@ -934,11 +945,49 @@ export class Assistant {
         ]];
         await this.out(chat, this.reminderText(it, at), buttons);
         const next = this.items.markSent(it, at);
+        // follow-up kalau tidak direspon (chat dashboard tidak punya kanal kirim → tidak di-nag)
+        if (chat !== "web") {
+          const { every, max } = this.nagSettings(it);
+          this.items.startNag(it, chat, at, every, max);
+        }
         this.items.note(chat, `⏰ reminder "${it.title}" terkirim ke user${next ? `; berikutnya ${this.fmt(next)}` : ""} (${it.id})`, at);
         this.h.bus.emit("reminder.sent", {}, { id: it.id, title: it.title, next });
       } catch (e: any) {
         const retry = this.items.markFailed(it, at);
         this.h.bus.emit("reminder.failed", {}, { id: it.id, error: e?.message ?? String(e), retry });
+      }
+    }
+  }
+
+  /** interval & jumlah follow-up untuk satu reminder (per reminder, lalu config, lalu default 10 mnt × 3) */
+  nagSettings(it: Pick<Item, "nag_every" | "nag_max">) {
+    return {
+      every: it.nag_every ?? this.cfg.assistant.nagEveryMin ?? 10,
+      max: it.nag_max ?? this.cfg.assistant.nagMax ?? 3,
+    };
+  }
+
+  /** follow-up reminder yang belum direspon: kirim ulang dengan tombol yang sama sampai direspon / jatah habis */
+  async sendNags(at = Date.now()) {
+    for (const n of this.items.dueNags(at)) {
+      const it = this.items.get(n.item_id);
+      // reminder sudah dibatalkan/diselesaikan di tempat lain → berhenti diam-diam
+      if (!it || it.status === "cancelled" || it.status === "done") { this.items.ackNags({ itemId: n.item_id }, at); continue; }
+      if (!this.items.markNagSent(n, at)) continue; // sudah diambil proses lain
+      const k = n.count + 1;
+      const last = k >= n.max;
+      const mins = Math.max(1, Math.round((at - n.sent_at) / 60_000));
+      const text = `🔔 ${n.title}\nBelum ada respon sejak ${mins} menit lalu (follow-up ${k}/${n.max}${last ? ", terakhir" : ""}). Tekan tombol atau balas apa aja biar gua berhenti ngingetin.`;
+      const buttons: Button[][] = [[
+        { text: "✓ Oke, udah", data: `ack:${n.item_id}` },
+        { text: "+10 mnt", data: `snc:${n.item_id}:10` },
+      ]];
+      try {
+        await this.out(n.chat_id, text, buttons);
+        this.items.note(n.chat_id, `🔔 follow-up ${k}/${n.max} reminder "${n.title}" terkirim — user belum merespon sejak ${this.fmt(n.sent_at)} (${n.item_id})`, at);
+        this.h.bus.emit("reminder.nag", {}, { id: n.item_id, title: n.title, count: k, max: n.max });
+      } catch (e: any) {
+        this.h.bus.emit("reminder.failed", {}, { id: n.item_id, error: e?.message ?? String(e), nag: k });
       }
     }
   }
