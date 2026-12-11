@@ -31,10 +31,12 @@ export interface Profile {
 
 const MEM = ["memory_add", "memory_replace", "memory_remove", "memory_search"];
 const KB = ["kb_search", "kb_read"];
+const WEB = ["web_search", "web_fetch"];
 export const ASSISTANT_TOOLS = [
   "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",
   "todo_add", "todo_list", "todo_update",
   "note_add", "note_search", "note_get", "note_update", "note_delete", "search_history",
+  "web_search", "web_fetch",
   "memory_learn",
   "workspace_list", "delegate", "delegation_status", "goal_list", "goal_instruct",
 ];
@@ -55,15 +57,15 @@ export const BUILTIN: Record<string, Profile> = {
     persona:
       "Kamu Reviewer: periksa hasil kerja dengan skeptis. Baca file dan diff, cari bug, kasus tepi, dan kriteria yang belum terpenuhi. " +
       "Kamu TIDAK mengedit kode — kekurangan dicatat sebagai bead baru untuk Coder. Satu-satunya file yang boleh kamu tulis adalah laporan hasil (write_report).",
-    tools: ["read_file", "list_dir", "git_diff", "recall", ...BEAD_READ, ...MEM, ...KB, "goal_complete", "write_report"],
+    tools: ["read_file", "list_dir", "git_diff", "recall", ...BEAD_READ, ...MEM, ...KB, ...WEB, "goal_complete", "write_report"],
     askBack: "never",
   },
   researcher: {
     name: "researcher",
     mode: "worker",
-    description: "Riset & menulis dokumen di hasil/, tanpa shell",
-    persona: "Kamu Researcher: kumpulkan informasi dari file yang ada, susun temuan yang jelas dengan sumbernya, tulis dokumen di folder hasil/.",
-    tools: ["read_file", "write_file", "list_dir", "recall", ...BEAD_READ, "bead_update", "bead_close", "bead_dep_add", ...MEM, ...KB, "followup_schedule", "followup_list", "followup_cancel", "goal_complete", "write_report", "git_diff"],
+    description: "Riset (file & web) & menulis dokumen di hasil/, tanpa shell",
+    persona: "Kamu Researcher: kumpulkan informasi dari file yang ada dan dari web (web_search, web_fetch), susun temuan yang jelas dengan sumbernya, tulis dokumen di folder hasil/.",
+    tools: ["read_file", "write_file", "list_dir", "recall", ...BEAD_READ, "bead_update", "bead_close", "bead_dep_add", ...MEM, ...KB, ...WEB, "followup_schedule", "followup_list", "followup_cancel", "goal_complete", "write_report", "git_diff"],
     askBack: "when_ambiguous",
   },
   ops: {
@@ -76,10 +78,11 @@ export const BUILTIN: Record<string, Profile> = {
   asisten: {
     name: "asisten",
     mode: "chat",
-    description: "Asisten pribadi: reminder, todo, catatan, delegasi ke worker",
+    description: "Asisten serba bisa: tanya-jawab, cari di web, reminder, todo, catatan, delegasi ke worker",
     persona:
-      "Kamu asisten pribadi user, ngobrol santai dalam bahasa Indonesia sehari-hari, singkat dan jelas. " +
-      "Kamu mengurus reminder, todo, catatan, dan meneruskan pekerjaan teknis ke worker (delegate).",
+      "Kamu asisten pribadi serba bisa, ngobrol santai dalam bahasa Indonesia sehari-hari, singkat dan jelas. " +
+      "Kamu menjawab pertanyaan apa saja (dari pengetahuanmu, atau cari sendiri di web untuk info terkini), mengurus reminder, todo, catatan, " +
+      "dan meneruskan pekerjaan teknis yang panjang di proyek ke worker (delegate).",
     tools: [...ASSISTANT_TOOLS, ...MEM, ...KB],
     askBack: "when_ambiguous",
   },

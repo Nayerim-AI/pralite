@@ -1,0 +1,79 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { toolsFor } from "../src/agent/tools.ts";
+import { assistantTools } from "../src/assistant/tools.ts";
+import { DEFAULTS } from "../src/config.ts";
+import { BUILTIN } from "../src/profiles.ts";
+import { decodeEntities, htmlToText, isPrivateHost, parseBing, unwrapBing, webFetch } from "../src/web.ts";
+
+const b64 = (s: string) => "a1" + Buffer.from(s).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const bingLink = (u: string) => `https://www.bing.com/ck/a?!&amp;&amp;p=abc&amp;u=${b64(u)}&amp;ntb=1`;
+
+describe("web", () => {
+  test("decodeEntities & htmlToText", () => {
+    expect(decodeEntities("a &amp; b &#0183; &#x41; &nbsp;x")).toBe("a & b · A  x");
+    const { title, text } = htmlToText(
+      "<html><head><title>Cuaca &amp; Iklim</title><style>p{}</style></head><body><nav>menu</nav><h1>Sunter</h1><script>evil()</script><p>Cerah <b>33°C</b></p><ul><li>Pagi: hujan</li><li>Sore: cerah</li></ul></body></html>",
+    );
+    expect(title).toBe("Cuaca & Iklim");
+    expect(text).toBe("Sunter\nCerah 33°C\n• Pagi: hujan\n• Sore: cerah");
+    expect(text).not.toContain("evil");
+    expect(text).not.toContain("menu");
+  });
+
+  test("parseBing mengambil judul, URL asli, cuplikan", () => {
+    const html =
+      `<ol><li class="b_algo" data-id><div class="b_tpcn"><a class="tilk" href="${bingLink("https://x.test/")}">x</a></div>` +
+      `<h2><a target="_blank" href="${bingLink("https://www.bmkg.go.id/cuaca?kota=jakut")}">Prakiraan <strong>Cuaca</strong> Jakarta Utara</a></h2>` +
+      `<div class="b_caption"><p class="b_lineclamp2"><span class="news_dt">1 day ago</span>&nbsp;&#0183;&#32;Hujan ringan sore hari…<a class="b_algoReadMore" href="#">Baca selengkapnya</a></p></div></li>` +
+      `<li class="b_algo"><h2><a href="https://langsung.test/a">Langsung</a></h2><div class="b_caption"><p>tanpa redirect</p></div></li></ol>`;
+    const r = parseBing(html);
+    expect(r).toEqual([
+      { title: "Prakiraan Cuaca Jakarta Utara", url: "https://www.bmkg.go.id/cuaca?kota=jakut", snippet: "1 day ago · Hujan ringan sore hari…" },
+      { title: "Langsung", url: "https://langsung.test/a", snippet: "tanpa redirect" },
+    ]);
+    expect(unwrapBing("https://contoh.test/")).toBe("https://contoh.test/");
+  });
+
+  test("isPrivateHost", () => {
+    for (const h of ["localhost", "127.0.0.1", "10.231.173.126", "192.168.1.5", "172.20.0.1", "169.254.169.254", "[::1]", "fd00::1", "printer.local"])
+      expect(isPrivateHost(h)).toBe(true);
+    for (const h of ["wttr.in", "8.8.8.8", "172.32.0.1", "fcbarcelona.com", "bmkg.go.id"]) expect(isPrivateHost(h)).toBe(false);
+  });
+
+  const srv = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      const p = new URL(req.url).pathname;
+      if (p === "/go") return Response.redirect("/page", 302);
+      if (p === "/json") return Response.json({ suhu: 33 });
+      return new Response("<html><title>Hai</title><body><p>" + "isi ".repeat(4000) + "</p></body></html>", { headers: { "content-type": "text/html; charset=utf-8" } });
+    },
+  });
+  afterAll(() => srv.stop(true));
+  const base = `http://127.0.0.1:${srv.port}`;
+  const open = { tools: { ...DEFAULTS.tools, web: { allowPrivate: true } } };
+
+  test("webFetch memblokir jaringan lokal secara default", async () => {
+    await expect(webFetch(`${base}/page`, { tools: DEFAULTS.tools })).rejects.toThrow(/diblokir/);
+  });
+
+  test("webFetch: redirect, HTML jadi teks, dipotong; JSON apa adanya", async () => {
+    const r = await webFetch(`${base}/go`, open, { maxChars: 100 });
+    expect(r.url).toBe(`${base}/page`);
+    expect(r.title).toBe("Hai");
+    expect(r.text.length).toBe(100);
+    expect(r.truncated).toBe(true);
+    expect((await webFetch(`${base}/json`, open)).text).toBe('{"suhu":33}');
+  });
+
+  test("tool web tersedia untuk asisten, researcher & reviewer; bisa dimatikan", () => {
+    const names = (ts: { def: { name: string } }[]) => ts.map((t) => t.def.name);
+    expect(names(assistantTools({ tools: DEFAULTS.tools }))).toContain("web_search");
+    expect(names(assistantTools({ tools: { ...DEFAULTS.tools, web: { enabled: false } } }))).not.toContain("web_fetch");
+    const cfg = { ...DEFAULTS, workspace: ".", dataDir: ".", globalLookDir: ".", authFile: ".", homeDir: "." } as any;
+    expect(names(toolsFor("work", cfg, BUILTIN.researcher))).toEqual(expect.arrayContaining(["web_search", "web_fetch"]));
+    expect(names(toolsFor("review", cfg, BUILTIN.reviewer))).toContain("web_fetch");
+    expect(BUILTIN.asisten.tools).toEqual(expect.arrayContaining(["web_search", "web_fetch"]));
+  });
+});

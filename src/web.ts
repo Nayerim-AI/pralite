@@ -1,0 +1,186 @@
+/**
+ * Akses web untuk asisten & worker: web_search (cari) + web_fetch (baca satu halaman jadi teks).
+ * Tanpa dependency. Mesin cari default "bing" (scrape HTML, tanpa key — DuckDuckGo diblokir ISP Indonesia);
+ * opsional "brave" (Brave Search API, key) atau "searxng" (instance sendiri). Isi web = data, bukan instruksi.
+ */
+import type { Config } from "./config.ts";
+
+export interface WebConfig {
+  /** false = tool web_* tidak diberikan ke model */
+  enabled: boolean;
+  search: "bing" | "brave" | "searxng";
+  braveKey?: string;
+  searxngUrl?: string;
+  /** izinkan web_fetch ke localhost / IP privat (default false) */
+  allowPrivate: boolean;
+  timeoutMs: number;
+}
+
+export const WEB_DEFAULTS: WebConfig = { enabled: true, search: "bing", allowPrivate: false, timeoutMs: 15_000 };
+export const webConfig = (cfg: Pick<Config, "tools">): WebConfig => ({ ...WEB_DEFAULTS, ...(cfg.tools as any).web });
+
+export interface SearchResult { title: string; url: string; snippet: string }
+
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+const MAX_BYTES = 3_000_000;
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", middot: "·", hellip: "…", mdash: "—", ndash: "–", laquo: "«", raquo: "»", copy: "©", deg: "°" };
+export function decodeEntities(s: string): string {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+    if (e[0] === "#") {
+      const n = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
+    }
+    return ENTITIES[e.toLowerCase()] ?? m;
+  });
+}
+
+const stripTags = (s: string) => decodeEntities(s.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+
+/** HTML → teks yang bisa dibaca model: buang script/style/nav, pertahankan paragraf & daftar. */
+export function htmlToText(html: string): { title: string; text: string } {
+  const title = stripTags(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "");
+  let body = html.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html;
+  body = body
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|noscript|svg|template|iframe|head|nav|footer|form)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .replace(/<(br|hr)\b[^>]*>/gi, "\n")
+    .replace(/<\/(p|div|h[1-6]|li|tr|section|article|header|ul|ol|table|blockquote|pre)>/gi, "\n")
+    .replace(/<(td|th)\b[^>]*>/gi, " | ")
+    .replace(/<[^>]+>/g, "");
+  const text = decodeEntities(body)
+    .split("\n")
+    .map((l) => l.replace(/[ \t ]+/g, " ").trim())
+    .filter((l, i, a) => l && !(l === "•" || (l === a[i - 1] && l.length < 40)))
+    .join("\n");
+  return { title, text };
+}
+
+/** link redirect Bing (…/ck/a?…&u=a1<base64url>) → URL asli */
+export function unwrapBing(href: string): string {
+  const h = decodeEntities(href);
+  if (!/bing\.com\/ck\/a/.test(h)) return h;
+  const u = new URL(h).searchParams.get("u");
+  if (!u?.startsWith("a1")) return h;
+  try {
+    return Buffer.from(u.slice(2).replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+  } catch {
+    return h;
+  }
+}
+
+export function parseBing(html: string, limit = 8): SearchResult[] {
+  const out: SearchResult[] = [];
+  for (const block of html.split(/<li class="b_algo"/).slice(1)) {
+    const a = block.match(/<h2[^>]*>\s*<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!a) continue;
+    const url = unwrapBing(a[1]);
+    if (!/^https?:\/\//.test(url)) continue;
+    const cap = block.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? block.match(/class="b_caption"[^>]*>([\s\S]*?)<\/div>/i)?.[1] ?? "";
+    const snippet = stripTags(cap.replace(/<a\b[^>]*class="b_algoReadMore"[\s\S]*?<\/a>/gi, ""));
+    out.push({ title: stripTags(a[2]), url, snippet });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/** host yang tidak boleh di-fetch (jaringan lokal) kecuali allowPrivate */
+export function isPrivateHost(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h === "0.0.0.0") return true;
+  if (h.includes(":")) return h === "::" || h === "::1" || /^f[cd]/.test(h) || h.startsWith("fe80:") || h.startsWith("::ffff:");
+  const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+
+function withTimeout(ms: number, outer?: AbortSignal): AbortSignal {
+  const signals = [AbortSignal.timeout(ms)];
+  if (outer) signals.push(outer);
+  return AbortSignal.any(signals);
+}
+
+async function readCapped(res: Response): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  while (n < MAX_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    n += value.length;
+  }
+  reader.cancel().catch(() => {});
+  const ct = res.headers.get("content-type") ?? "";
+  const charset = ct.match(/charset=([\w-]+)/i)?.[1] ?? "utf-8";
+  try {
+    return new TextDecoder(charset).decode(Buffer.concat(chunks));
+  } catch {
+    return new TextDecoder().decode(Buffer.concat(chunks));
+  }
+}
+
+export async function webSearch(query: string, cfg: Pick<Config, "tools">, opts: { limit?: number; signal?: AbortSignal } = {}): Promise<SearchResult[]> {
+  const w = webConfig(cfg);
+  const limit = Math.max(1, Math.min(10, opts.limit ?? 6));
+  const signal = withTimeout(w.timeoutMs, opts.signal);
+  if (w.search === "brave") {
+    if (!w.braveKey) throw new Error("tools.web.braveKey belum diisi");
+    const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${limit}`, {
+      headers: { Accept: "application/json", "X-Subscription-Token": w.braveKey }, signal,
+    });
+    if (!res.ok) throw new Error(`Brave Search HTTP ${res.status}`);
+    const j: any = await res.json();
+    return (j.web?.results ?? []).slice(0, limit).map((r: any) => ({ title: stripTags(r.title ?? ""), url: r.url, snippet: stripTags(r.description ?? "") }));
+  }
+  if (w.search === "searxng") {
+    if (!w.searxngUrl) throw new Error("tools.web.searxngUrl belum diisi");
+    const res = await fetch(`${w.searxngUrl.replace(/\/$/, "")}/search?format=json&q=${encodeURIComponent(query)}`, { headers: { "User-Agent": UA }, signal });
+    if (!res.ok) throw new Error(`SearXNG HTTP ${res.status}`);
+    const j: any = await res.json();
+    return (j.results ?? []).slice(0, limit).map((r: any) => ({ title: r.title ?? "", url: r.url, snippet: r.content ?? "" }));
+  }
+  const res = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}&setlang=id&count=${limit + 4}`, {
+    headers: { "User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8", Accept: "text/html" }, signal,
+  });
+  if (!res.ok) throw new Error(`Bing HTTP ${res.status}`);
+  return parseBing(await readCapped(res), limit);
+}
+
+export async function webFetch(url: string, cfg: Pick<Config, "tools">, opts: { signal?: AbortSignal; maxChars?: number } = {}): Promise<{ url: string; status: number; title: string; text: string; truncated: boolean }> {
+  const w = webConfig(cfg);
+  let u: URL;
+  try {
+    u = new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`);
+  } catch {
+    throw new Error(`URL tidak valid: ${url}`);
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("hanya http/https");
+  const signal = withTimeout(w.timeoutMs, opts.signal);
+  // redirect diikuti manual supaya tiap lompatan dicek (tidak bisa dibelokkan ke jaringan lokal)
+  let res: Response | undefined;
+  for (let hop = 0; hop < 6; hop++) {
+    if (!w.allowPrivate && isPrivateHost(u.hostname)) throw new Error(`host lokal/privat diblokir: ${u.hostname}`);
+    res = await fetch(u, { headers: { "User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8", Accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.5" }, redirect: "manual", signal });
+    const loc = res.headers.get("location");
+    if (res.status >= 300 && res.status < 400 && loc) {
+      u = new URL(loc, u);
+      continue;
+    }
+    break;
+  }
+  if (!res) throw new Error("tidak ada respons");
+  const ct = res.headers.get("content-type") ?? "";
+  if (/^(image|audio|video)\/|application\/(pdf|zip|octet-stream)/i.test(ct)) {
+    await res.body?.cancel().catch(() => {});
+    return { url: u.href, status: res.status, title: "", text: `[konten biner ${ct} — tidak bisa dibaca sebagai teks]`, truncated: false };
+  }
+  const raw = await readCapped(res);
+  const isHtml = /html|xml/i.test(ct) || /^\s*<(!doctype|html)/i.test(raw);
+  const { title, text } = isHtml ? htmlToText(raw) : { title: "", text: raw.trim() };
+  const max = opts.maxChars ?? 10_000;
+  return { url: u.href, status: res.status, title, text: text.length > max ? text.slice(0, max) : text, truncated: text.length > max };
+}
