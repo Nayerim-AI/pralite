@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import type { WebConfig } from "./web.ts";
 import { join, resolve } from "node:path";
 import { parseEffort, type Effort } from "./providers/types.ts";
 
@@ -124,6 +125,8 @@ export interface Config {
     sandboxImage: string;
     /** sandbox bwrap/docker: izinkan jaringan */
     sandboxNetwork: boolean;
+    /** tool web_search/web_fetch (lihat src/web.ts); field kosong ikut WEB_DEFAULTS */
+    web?: Partial<WebConfig>;
   };
   beadsPrefix: string;
 }

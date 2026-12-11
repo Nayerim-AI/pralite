@@ -4,7 +4,9 @@
  * tidak ada tebakan zona waktu.
  */
 import { readFileSync } from "node:fs";
-import { kbTools, memoryToolsFor, type Tool, type ToolCtx } from "../agent/tools.ts";
+import { kbTools, memoryToolsFor, webTools, type Tool, type ToolCtx } from "../agent/tools.ts";
+import type { Config } from "../config.ts";
+import { webConfig } from "../web.ts";
 import { fitTokens } from "../memory.ts";
 import { parseWhen } from "../followups.ts";
 import { hasOffset, lastBoundary } from "../time.ts";
@@ -235,7 +237,7 @@ const delegateTools: Tool[] = [
     def: {
       name: "delegate",
       description:
-        "Teruskan pekerjaan teknis ke worker di sebuah workspace. profile: coder (kode, default) | researcher (riset/dokumen, tanpa shell) | ops (server). " +
+        "Teruskan pekerjaan teknis yang panjang di proyek ke worker di sebuah workspace (bukan untuk tanya-jawab atau pencarian singkat — itu kerjakan sendiri pakai web_search/web_fetch). profile: coder (kode, default) | researcher (riset/dokumen, tanpa shell) | ops (server). " +
         "Hasil kerja diperiksa reviewer otomatis. Profile dengan shell butuh konfirmasi tombol dari user.",
       parameters: obj(
         {
@@ -338,9 +340,10 @@ const memoryLearnTool: Tool = {
 };
 
 
-export function assistantTools(): Tool[] {
+export function assistantTools(cfg?: Pick<Config, "tools">): Tool[] {
   const allMemory = memoryToolsFor(["user", "profile"]);
   const search = allMemory.filter((tool) => tool.def.name === "memory_search");
   const profileMemory = memoryToolsFor(["profile"]).filter((tool) => tool.def.name !== "memory_search");
-  return [...reminderTools, ...todoTools, ...noteTools, ...search, ...profileMemory, memoryLearnTool, ...kbTools, ...delegateTools];
+  const web = !cfg || webConfig(cfg).enabled ? webTools : [];
+  return [...reminderTools, ...todoTools, ...noteTools, ...search, ...profileMemory, memoryLearnTool, ...kbTools, ...web, ...delegateTools];
 }

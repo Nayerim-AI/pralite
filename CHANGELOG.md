@@ -6,6 +6,14 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- Asisten & worker bisa mengakses web: tool `web_search` (default Bing tanpa API key — DuckDuckGo diblokir ISP Indonesia; opsional Brave Search API atau SearXNG) dan `web_fetch` (buka URL jadi teks, redirect dicek, jaringan lokal/privat diblokir). Atur lewat `tools.web` di config (`enabled`, `search`, `braveKey`, `searxngUrl`, `allowPrivate`, `timeoutMs`).
+- Asisten kini serba bisa: pertanyaan umum dijawab langsung, info terkini (cuaca, berita, harga, jadwal) dicari sendiri lewat web lengkap dengan sumbernya — tidak lagi menjawab "gak bisa cek" atau mendelegasikan pencarian singkat ke worker. Cuaca memakai wttr.in.
+- Researcher dan reviewer ikut mendapat `web_search`/`web_fetch` (sebelumnya researcher tidak punya akses jaringan sama sekali, sehingga riset web selalu berhenti terblokir).
+
+### Perlu diperhatikan saat upgrade
+- Kalau kamu menimpa `tools` di `~/.pralite/profiles/<nama>/profile.json`, tambahkan `web_search` dan `web_fetch` secara manual supaya profile itu ikut bisa mengakses web.
+
 ### Diperbaiki
 - Filter channel di halaman Chat (semua · Telegram · Discord · terminal · dashboard) kini membungkus ke baris berikutnya: label tidak terpotong ("Telegra") dan tombol aktif tidak menyembul keluar sidebar, termasuk di tema Pokédex.
 
