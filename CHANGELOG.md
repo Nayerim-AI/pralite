@@ -6,6 +6,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- `pralite update`: perbarui kode Pralite tanpa `git pull` manual. Di branch → fast-forward ke upstream; di tag rilis atau `--tag` → tag rilis terbaru (tidak pernah mundur). `bun install` otomatis kalau dependensi berubah, catatan rilis yang baru ditampilkan, dan `--restart` me-restart unit systemd `pralite*`. `--dry-run` hanya mengecek. Perubahan lokal / branch menyimpang tidak ditimpa.
+
 ## [0.13.0] — 2026-12-11
 
 Asisten jadi serba bisa: bisa mencari di web sendiri, agen worker bisa bertanya ke user di tempat pekerjaannya dimulai, dan reminder yang tidak direspon diingatkan lagi.
