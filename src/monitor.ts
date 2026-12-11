@@ -183,15 +183,42 @@ export function chatTranscript(h: Harness, sessionId: string) {
   const confirm = s.closed_at || !hasTable(db, "delegations")
     ? []
     : (db.query("SELECT id, title, criteria, workspace, profile, created_at FROM delegations WHERE chat_id=? AND status='pending_confirm' ORDER BY created_at").all(s.chat_id) as any[]);
+  // pertanyaan agen untuk delegasi dari chat ini → kartu di sesi TERBARU chat itu (dijawab di tempat user berada)
+  const latest = (db.query("SELECT id FROM chat_sessions WHERE chat_id=? ORDER BY started_at DESC LIMIT 1").get(s.chat_id) as any)?.id;
+  const questions = latest === s.id ? delegationQuestions(h, db, s.chat_id) : [];
   return {
     session: { ...rest, channel: channelOf(s), open: !s.closed_at, chat: chatLabel(db, s.chat_id), calls: calls.length, tokens, cost, systemChars: system?.length ?? 0, busy },
     items,
     confirm,
+    questions,
     neighbors: {
       prev: (db.query("SELECT id FROM chat_sessions WHERE chat_id=? AND started_at < ? ORDER BY started_at DESC LIMIT 1").get(s.chat_id, s.started_at) as any)?.id ?? null,
       next: (db.query("SELECT id FROM chat_sessions WHERE chat_id=? AND started_at > ? ORDER BY started_at LIMIT 1").get(s.chat_id, s.started_at) as any)?.id ?? null,
     },
   };
+}
+
+/** pertanyaan terbuka dari goal hasil delegasi chat ini (dibaca dari DB workspace tujuan) */
+function delegationQuestions(h: Harness, db: DB, chatId: string) {
+  if (!hasTable(db, "delegations")) return [];
+  const rows = db.query("SELECT id, title, workspace, path, goal_id FROM delegations WHERE chat_id=? AND status='created' AND goal_id IS NOT NULL ORDER BY created_at DESC LIMIT 20").all(chatId) as any[];
+  const out: any[] = [];
+  for (const d of rows) {
+    try {
+      const wdb = d.path === h.cfg.workspace ? h.db : wsDbRead(join(d.path, ".pralite", "pralite.db"));
+      const g = wdb?.query("SELECT id, title, question FROM goals WHERE id=?").get(d.goal_id) as any;
+      const q = g?.question ? JSON.parse(g.question) : null;
+      if (q?.text) out.push({ goal_id: g.id, title: d.title, workspace: d.workspace, text: q.text, options: q.options ?? [], at: q.at });
+    } catch {}
+  }
+  return out;
+}
+const wsDbs = new Map<string, Database>();
+function wsDbRead(file: string): Database | undefined {
+  if (!existsSync(file)) return undefined;
+  let d = wsDbs.get(file);
+  if (!d) wsDbs.set(file, (d = new Database(file, { readonly: true })));
+  return d;
 }
 
 /** penanda perubahan (untuk polling ringan dashboard) */
@@ -200,7 +227,8 @@ export function chatPulse(h: Harness) {
   if (!db || !hasTable(db, "chat_sessions")) return { key: "none", lastAt: null };
   const r = db.query("SELECT (SELECT COALESCE(MAX(id),0) FROM messages) m, (SELECT COALESCE(MAX(last_at),0) FROM chat_sessions) l, (SELECT COUNT(*) FROM chat_sessions WHERE closed_at IS NULL) o").get() as any;
   const ob = hasTable(db, "outbox") ? (db.query("SELECT COALESCE(MAX(id),0) i, COUNT(*) FILTER (WHERE status IN ('pending','processing')) p, COALESCE(MAX(done_at),0) d FROM outbox").get() as any) : { i: 0, p: 0, d: 0 };
-  return { key: `${r.m}.${r.l}.${r.o}.${ob.i}.${ob.p}.${ob.d}`, lastMsg: r.m, lastAt: r.l || null, open: r.o, pending: ob.p };
+  const qp = kvGet(db, "chat:qpulse") ?? "0";
+  return { key: `${r.m}.${r.l}.${r.o}.${ob.i}.${ob.p}.${ob.d}.${qp}`, lastMsg: r.m, lastAt: r.l || null, open: r.o, pending: ob.p };
 }
 
 /** pencarian riwayat chat (FTS5, fallback LIKE) */

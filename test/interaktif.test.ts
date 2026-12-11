@@ -289,14 +289,20 @@ describe("chat dashboard: sesi baru, konfirmasi di chat, semua goal", () => {
     const sent: { chat: string; text: string; buttons?: any }[] = [];
     (a as any).notifier = { send: async (chat: string, text: string, buttons?: any) => { sent.push({ chat, text, buttons }); } };
     await a.pollQuestions(); // pertama kali: hanya menandai posisi, pertanyaan lama tidak dikirim ulang
-    const g = h.goals.create({ title: "Cari cuaca Sunter", criteria: "• ada sumber" });
+    const r0 = await a.delegate("42", { workspace: "ws", title: "Cari cuaca Sunter", criteria: "• ada sumber", profile: "researcher" });
+    expect(r0.status).toBe("created");
+    const g = h.goals.get(a.delegation(r0.id)!.goal_id!)!;
+    h.beads.reloadIfChanged();
     const b = h.beads.create({ title: "Verifikasi sumber", parent: g.epic_id });
+    // goal yang dibuat langsung di dashboard tidak dikirim ke Telegram (ditangani halaman goal / thread Discord)
+    const direct = h.goals.create({ title: "Langsung dari dashboard" });
+    h.goals.ask(direct.id, { text: "Pakai port berapa?", source: "agent" });
     h.goals.ask(g.id, { text: "Sumber mana yang dipakai?", options: ["BMKG", "AccuWeather"], bead_id: b.id, source: "agent" });
     h.goals.setStatus(g.id, "needs_review", { last_error: "❓ menunggu jawaban: Sumber mana yang dipakai?" });
     await a.pollQuestions();
     await a.settle();
     expect(sent).toHaveLength(1);
-    expect(sent[0].chat).toBe("42"); // goal dari dashboard → Telegram pemilik
+    expect(sent[0].chat).toBe("42"); // delegasi dari Telegram → kembali ke Telegram
     expect(sent[0].text).toStartWith("❓ Agen butuh jawabanmu — Cari cuaca Sunter (ws)");
     expect(sent[0].buttons).toEqual([[{ text: "BMKG", data: `qa:${g.id}:0` }], [{ text: "AccuWeather", data: `qa:${g.id}:1` }]]);
     await a.pollQuestions();
@@ -311,6 +317,21 @@ describe("chat dashboard: sesi baru, konfirmasi di chat, semua goal", () => {
     const row = h.db.query("SELECT status, question FROM goals WHERE id=?").get(g.id) as any;
     expect(row).toEqual({ status: "active", question: null });
     expect(await a.action("42", `qa:${g.id}:1`)).toMatch(/sudah dijawab/);
+
+    // delegasi dari chat dashboard → kartu di chat dashboard (sesi terbaru), tidak ke Telegram
+    const rw = await a.delegate("web", { workspace: "ws", title: "Riset dari dashboard", profile: "researcher" });
+    const gw = a.delegation(rw.id)!.goal_id!;
+    h.beads.reloadIfChanged();
+    h.goals.ask(gw, { text: "Fokus ke wilayah mana?", options: ["Jakarta Utara"], source: "agent" });
+    const before = sent.length;
+    await a.pollQuestions();
+    await a.settle();
+    expect(sent.length).toBe(before);
+    a.h.db.query("INSERT INTO chat_sessions (id,chat_id,run_id,started_at,last_at,system,channel,closed_at) VALUES ('ses_w','web','run_w',1,1,'',  'dashboard', 2)").run();
+    const tw = chatTranscript(h, "ses_w");
+    expect(tw.questions).toEqual([expect.objectContaining({ goal_id: gw, text: "Fokus ke wilayah mana?", options: ["Jakarta Utara"], workspace: "ws" })]);
+    expect(await a.action("web", `qa:${gw}:0`)).toStartWith("💬 dijawab: Jakarta Utara");
+    expect(chatTranscript(h, "ses_w").questions).toEqual([]);
 
     // balasan teks lewat goal_instruct juga dihitung sebagai jawaban
     h.goals.ask(g.id, { text: "Lanjut ke langkah berikut?", source: "agent" });

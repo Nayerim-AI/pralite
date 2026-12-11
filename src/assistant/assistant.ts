@@ -422,6 +422,7 @@ export class Assistant {
       if (!q || !opt) return "pertanyaan ini sudah dijawab atau tidak ada lagi";
       const r = this.goalInstruct(a, opt);
       this.items.note(chatId, `💬 user menjawab pertanyaan agen goal ${a} lewat tombol: "${opt}" — sudah diteruskan, goal dilanjutkan`);
+      if (chatId === "web") kvSet(this.h.db, "chat:qpulse", String(Date.now()));
       return `💬 dijawab: ${opt} — agen lanjut kerja${r.status === "active" ? "" : ` (status goal: ${r.status})`}`;
     }
     return "aksi tidak dikenal";
@@ -612,9 +613,8 @@ export class Assistant {
   }
 
   /**
-   * Eskalasi: pertanyaan agen (event goal.question) di semua workspace terdaftar → chat asal delegasi, atau
-   * Telegram pemilik untuk goal dari dashboard/Discord/CLI. Pilihan jawaban jadi tombol; balasan teks diteruskan
-   * asisten lewat goal_instruct.
+   * Eskalasi: pertanyaan agen (event goal.question) di semua workspace terdaftar → chat asal delegasinya
+   * (Telegram / Discord / chat dashboard). Pilihan jawaban jadi tombol; balasan teks diteruskan asisten lewat goal_instruct.
    */
   async pollQuestions() {
     for (const [workspace, path] of Object.entries(listWorkspaces(this.cfg))) {
@@ -638,10 +638,12 @@ export class Assistant {
   }
 
   async notifyQuestion(workspace: string, g: { id: string; title: string }, q: NonNullable<ReturnType<typeof parseQuestion>>) {
+    // pertanyaan dikirim ke tempat pekerjaan itu dimulai: delegasi dari Telegram → Telegram, dari Discord → Discord,
+    // dari chat dashboard → kartu di chat dashboard. Goal yang dibuat langsung di dashboard/Discord tidak lewat sini:
+    // pertanyaannya tampil di halaman goal dashboard dan thread goal Discord.
     const d = this.h.db.query("SELECT * FROM delegations WHERE goal_id=? ORDER BY created_at DESC LIMIT 1").get(g.id) as Delegation | null;
-    const origin = d?.chat_id ?? undefined;
-    // chat dashboard tidak punya kanal kirim proaktif → Telegram pemilik juga dikabari
-    const targets = [...new Set([origin, (!origin || origin === "web") ? this.defaultChat() : undefined].filter(Boolean) as string[])];
+    const chat = d?.chat_id ?? (d ? this.defaultChat() : undefined);
+    if (!chat) return;
     const opts = q.options ?? [];
     const msg = [
       `❓ Agen butuh jawabanmu — ${g.title} (${workspace})`,
@@ -650,12 +652,12 @@ export class Assistant {
       "Balas di sini (atau pilih tombol) — jawabannya langsung gua terusin ke agen. Bisa juga dijawab dari dashboard.",
     ].filter(Boolean).join("\n\n");
     const buttons = opts.length ? opts.map((o, i) => [{ text: o.slice(0, 60), data: `qa:${g.id}:${i}` }]) : undefined;
-    for (const chat of targets) {
-      await this.out(chat, msg, buttons).catch(() => {});
-      const s = this.openSession(chat);
-      if (s) this.log(s.id, "assistant", msg, Date.now());
-      this.items.note(chat, `❓ agen goal ${g.id} ("${g.title}", workspace ${workspace}) bertanya ke user: ${q.text.slice(0, 500)} — kalau user menjawabnya, teruskan dengan goal_instruct(id="${g.id}", text=<jawaban user apa adanya>)`);
-    }
+    // chat dashboard: kartu pertanyaan dirender dashboard dari DB (out() untuk "web" tidak mengirim apa-apa)
+    await this.out(chat, msg, buttons).catch(() => {});
+    if (chat === "web") kvSet(this.h.db, "chat:qpulse", String(Date.now()));
+    const s = this.openSession(chat);
+    if (s) this.log(s.id, "assistant", msg, Date.now());
+    this.items.note(chat, `❓ agen goal ${g.id} ("${g.title}", workspace ${workspace}) bertanya ke user: ${q.text.slice(0, 500)} — kalau user menjawabnya, teruskan dengan goal_instruct(id="${g.id}", text=<jawaban user apa adanya>)`);
   }
 
   /** kabar balik: event goal.status di workspace tujuan → pesan ke chat */

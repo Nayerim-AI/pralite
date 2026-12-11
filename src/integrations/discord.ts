@@ -577,10 +577,6 @@ ${ok ? "✅ dikonfirmasi" : "❌ dibatalkan"} oleh <@${userId}>`.slice(0, 1990);
       }
       await this.send(thread, msg);
       const d: any = e.data ?? {};
-      if (e.type === "goal.question") {
-        const g = this.h.goals.get(e.goal_id!);
-        await this.send(ch, `❓ Agen butuh jawabanmu — **${(g?.title ?? e.goal_id!).slice(0, 80)}** · jawab di <#${thread}>`);
-      }
       if (e.type === "goal.status" && FINAL.has(d.status)) {
         const g = this.h.goals.get(e.goal_id!);
         await this.send(ch, `${STATUS_TEXT[d.status]} — **${(g?.title ?? e.goal_id!).slice(0, 80)}** · detail di <#${thread}>`);
