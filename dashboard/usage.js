@@ -35,7 +35,7 @@ function slotOf(key) {
 }
 const colorOf = (key) => `var(--series-${slotOf(key) + 1})`;
 
-const CH_ICON = { dashboard: "▣", telegram: "✈", whatsapp: "✆", discord: "◆", cli: "›_" };
+const CH_ICON = { dashboard: "▣", telegram: "✈", whatsapp: "✆", whatsapp_group: "✆", discord: "◆", cli: "›_" };
 const ST_LABEL = { online: "online", offline: "offline", error: "error", not_configured: "belum diatur", idle: "siap" };
 const ST_CLASS = { online: "ok", offline: "warn", error: "err", not_configured: "", idle: "" };
 const KIND_LABEL = { chat: "chat asisten", work: "kerja (bead)", plan: "rencana", review: "review", followup: "follow-up", heartbeat: "heartbeat", "-": "lainnya" };
@@ -248,6 +248,9 @@ export function createUsageController({ get, esc, toast }) {
         ${c.detail ? `<div class="small muted">${esc(c.detail)}</div>` : ""}
         <div class="small muted">aktif terakhir: ${ago(c.lastSeen)}</div>
         ${c.hint ? `<div class="small c-hint">${esc(c.hint)}</div>` : ""}
+        ${c.rejected ? `<div class="small muted">ditolak terakhir: ${esc(c.rejected)}</div>` : ""}
+        ${c.rejectedGroup ? `<div class="small muted">grup belum diizinkan: ${esc(c.rejectedGroup)}</div>` : ""}
+        ${c.groups?.length ? `<details class="small"><summary>${c.groups.length} grup</summary>${c.groups.map((g) => `<div>${g.allowed ? "✓" : "·"} ${esc(g.subject || "(tanpa nama)")} <code>${esc(g.id)}</code></div>`).join("")}<div class="muted">izinkan lewat <code>whatsapp.allowGroups</code> di config</div></details>` : ""}
       </div>`)
       .join("");
     const a = r.assistant;

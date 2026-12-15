@@ -34,10 +34,10 @@ const hasTable = (db: DB, name: string) => !!db.query("SELECT 1 FROM sqlite_mast
 const hasCol = (db: DB, table: string, col: string) => !!db.query(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(col);
 
 const channelOf = (s: { channel?: string | null; chat_id: string }) =>
-  s.channel ?? (s.chat_id === "cli" ? "cli" : s.chat_id === "web" ? "dashboard" : s.chat_id.startsWith("dc:") ? "discord" : s.chat_id.startsWith("wa:") ? "whatsapp" : "telegram");
+  s.channel ?? (s.chat_id === "cli" ? "cli" : s.chat_id === "web" ? "dashboard" : s.chat_id.startsWith("dc:") ? "discord" : s.chat_id.startsWith("wa:") ? (s.chat_id.endsWith("@g.us") ? "whatsapp_group" : "whatsapp") : "telegram");
 
 /** chat_id yang boleh menerima pesan dari dashboard: Telegram (angka), terminal, dashboard, thread/DM Discord, WhatsApp */
-export const CHAT_ID_RE = /^(-?\d+|cli|web|dc:\d+|wa:\d+@(s\.whatsapp\.net|lid))$/;
+export const CHAT_ID_RE = /^(-?\d+|cli|web|dc:\d+|wa:\d+@(s\.whatsapp\.net|lid)|wa:[\d-]+@g\.us)$/;
 
 /** label chat: nama Telegram (disimpan bot), terminal, atau dashboard */
 export function chatLabel(db: DB, chatId: string): { name: string; username: string | null } {
@@ -50,7 +50,7 @@ export function chatLabel(db: DB, chatId: string): { name: string; username: str
     } catch {}
     if (chatId.startsWith("wa:")) {
       const user = chatId.slice(3).split("@")[0];
-      return { name: chatId.endsWith("@lid") ? `WhatsApp ${user}` : `WhatsApp +${user}`, username: null };
+      return { name: chatId.endsWith("@g.us") ? `grup WhatsApp ${user}` : chatId.endsWith("@lid") ? `WhatsApp ${user}` : `WhatsApp +${user}`, username: null };
     }
     return { name: `Discord ${chatId.slice(3)}`, username: null };
   }

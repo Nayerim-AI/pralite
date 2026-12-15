@@ -51,6 +51,11 @@ export interface Config {
   whatsapp: {
     /** nomor yang boleh memakai asisten (format internasional tanpa +, mis. 628123456789); ID @lid juga boleh */
     allowNumbers: string[];
+    /**
+     * grup yang dilayani (ID grup `1203…@g.us`; daftar grup tempat bot berada terlihat di status channel).
+     * Siapa pun di grup itu bisa bertanya, tapi bot hanya menjawab kalau di-@mention. Profile default: `grup`.
+     */
+    allowGroups: string[];
     /** false = jangan sambungkan WhatsApp walau sudah login */
     enabled: boolean;
   };
@@ -160,7 +165,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
   telegram: { allowUsers: [], allowChats: [], notifyLifecycle: true },
-  whatsapp: { allowNumbers: [], enabled: true },
+  whatsapp: { allowNumbers: [], allowGroups: [], enabled: true },
   assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 20, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19, nagEveryMin: 10, nagMax: 3 },
   pricing: DEFAULT_PRICING,
   provider: {

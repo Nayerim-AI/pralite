@@ -160,12 +160,13 @@ pralite logout whatsapp                        # hapus sesi lokal
 - Tombol (konfirmasi delegasi, snooze reminder) jadi pilihan bernomor — balas `1`, `2`, atau labelnya.
 - Sesi tertaut disimpan di `~/.pralite/whatsapp/auth` (folder 700) — setara password, jangan dibagikan. Satu sesi hanya boleh dipakai satu proses.
 - Teks saja untuk sekarang; voice note/gambar dibalas "kirim sebagai teks".
+- **Grup**: masukkan bot ke grup, lalu isi `whatsapp.allowGroups` dengan ID grupnya (`1203…@g.us`, daftar grup tempat bot berada tampil di kartu WhatsApp halaman sistem). Semua anggota grup bisa bertanya, tapi bot **hanya menjawab kalau di-@mention**, dan memakai profile `grup`: tanya-jawab + web saja — prompt-nya tanpa memori, knowledge base, agenda reminder/todo, atau info server pemilik. `/today` & `/todo` tidak berlaku di grup.
 
 ### Akses per channel
 
 Tiap channel (Telegram, WhatsApp, Discord, dashboard, terminal) bisa memakai profile asisten berbeda, dan tiap profile chat punya batas delegasi sendiri. Atur di dashboard: **asisten → akses**.
 
-- Default: WhatsApp memakai profile `pribadi` (reminder, todo, catatan, web — **tanpa** akses ke proyek/worker); channel lain memakai `assistant.profile`.
+- Default: WhatsApp memakai profile `pribadi`, grup WhatsApp memakai `grup` (reminder, todo, catatan, web — **tanpa** akses ke proyek/worker); channel lain memakai `assistant.profile`.
 - Batas delegasi per profile: boleh/tidak mendelegasikan, workspace mana, worker mana (`profile.json` → `"delegate": { "workspaces": ["a"], "profiles": ["coder"] }`, `null` = semua). Ditegakkan di server, bukan hanya di prompt.
 - Disimpan di `~/.pralite/channel-profiles.json` dan berlaku di pesan berikutnya tanpa restart.
 

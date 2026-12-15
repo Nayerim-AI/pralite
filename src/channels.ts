@@ -90,7 +90,8 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
       id: "whatsapp", label: "WhatsApp", process: "pralite assistant", configured: waConfigured,
       status: h.cfg.whatsapp.enabled === false ? "offline" : status(waConfigured, wa, assistantAlive), bot: wa?.bot, detail: wa?.detail,
       lastSeen: wa?.at ?? null, allowUsers: h.cfg.whatsapp.allowNumbers.length || undefined,
-      rejected: wa?.rejected ?? undefined,
+      rejected: wa?.rejected ?? undefined, rejectedGroup: wa?.rejectedGroup ?? undefined,
+      groups: Array.isArray(wa?.groups) ? wa!.groups : undefined, allowGroups: h.cfg.whatsapp.allowGroups?.length || undefined,
       hint: !waConfigured ? "pralite login whatsapp --phone <nomor-bot>"
         : h.cfg.whatsapp.enabled === false ? "whatsapp.enabled=false di config"
         : !assistantAlive ? "proses `pralite assistant` tidak jalan (systemctl status pralite-assistant)"
@@ -140,7 +141,7 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
     byId("cli").lastSeen = cliLast;
     const count = (ch: string) => sessions.filter((s) => s.channel === ch).length;
     byId("telegram").sessions = count("telegram");
-    byId("whatsapp").sessions = count("whatsapp");
+    byId("whatsapp").sessions = count("whatsapp") + count("whatsapp_group");
     byId("cli").sessions = count("cli");
   }
 

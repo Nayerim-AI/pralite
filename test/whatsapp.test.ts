@@ -223,3 +223,47 @@ describe("channel → profile & batas delegasi", () => {
     expect(home).toBeTruthy();
   });
 });
+
+describe("whatsapp grup", () => {
+  test("hanya grup diizinkan + di-mention; profile grup tanpa memori/agenda/tool pribadi", async () => {
+    const { a, p } = await assistant(() => ({ text: "cerah kok" }), { whatsapp: { allowNumbers: ["628111"], allowGroups: ["1203@g.us"], enabled: true } });
+    a.items.addReminder({ title: "RAHASIA-MEETING", dueAt: Date.now() + 3600_000, tz: "Asia/Jakarta" });
+    a.h.memory.forProfile("pribadi", false);
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    (sock as any).user = { id: "62899:3@s.whatsapp.net", lid: "777:3@lid" };
+    (sock as any).groupMetadata = async () => ({ id: "1203@g.us", subject: "Keluarga" });
+    w.sock = sock;
+    const g = (gid: string, text: string, mention?: string) =>
+      msg({ remoteJid: gid, participant: "555@lid" }, undefined, {
+        pushName: "Budi",
+        message: { extendedTextMessage: { text, contextInfo: mention ? { mentionedJid: [mention] } : {} } },
+      });
+
+    await w.handle(g("1203@g.us", "cuaca hari ini?")); // tanpa mention → diam
+    await w.handle(g("9999@g.us", "@777 cuaca?", "777@lid")); // grup lain → diam
+    expect(sent).toHaveLength(0);
+    expect(p.reqs).toHaveLength(0);
+
+    await w.handle(g("1203@g.us", "@777 cuaca hari ini?", "777@lid"));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ jid: "1203@g.us", text: "cerah kok" });
+    const req = p.reqs[0] as any;
+    const prompt = JSON.stringify(req.messages) + String(req.system);
+    expect(prompt).toContain("[Budi]: cuaca hari ini?");
+    expect(prompt).not.toContain("RAHASIA-MEETING");
+    expect(prompt).toContain("chat bersama");
+    expect(prompt).not.toContain("# MEMORI");
+    expect(prompt).not.toContain("# AGENDA");
+    expect((req.tools ?? []).map((t: any) => t.name).sort()).toEqual(["web_fetch", "web_search"]);
+    expect(a.profile("wa:1203@g.us").name).toBe("grup");
+
+    // perintah pribadi tidak jalan di grup
+    sent.length = 0;
+    a.chat = async (_c, t) => `echo ${t}`;
+    await w.handle(g("1203@g.us", "@62899 /today", "62899@s.whatsapp.net"));
+    expect(sent[0].text).not.toMatch(/Hari ini|RAHASIA/);
+    expect(sent[0].text).toBe("echo [Budi]: /today");
+  });
+});

@@ -32,6 +32,11 @@ export interface Profile {
    * Field tidak diisi/null = semua; [] = tidak boleh sama sekali (tool delegasi disembunyikan).
    */
   delegate?: DelegatePolicy;
+  /**
+   * Profile untuk chat bersama (grup): prompt TANPA memori, knowledge base, agenda (reminder/todo), dan fakta
+   * runtime pemilik — semua anggota grup bisa membaca balasannya.
+   */
+  shared?: boolean;
 }
 
 export interface DelegatePolicy {
@@ -110,9 +115,20 @@ export const BUILTIN: Record<string, Profile> = {
     tools: [...ASSISTANT_TOOLS.filter((t) => !DELEGATION_TOOLS.includes(t)), ...MEM, ...KB],
     askBack: "when_ambiguous",
   },
+  grup: {
+    name: "grup",
+    mode: "chat",
+    description: "Asisten di grup: tanya-jawab & cari di web — tanpa akses ke data pribadi pemilik, proyek, atau worker",
+    persona:
+      "Kamu asisten di sebuah grup WhatsApp, ngobrol santai dalam bahasa Indonesia sehari-hari, singkat dan jelas. " +
+      "Kamu menjawab pertanyaan apa saja dari anggota grup (dari pengetahuanmu, atau cari sendiri di web untuk info terkini).",
+    tools: [...WEB],
+    askBack: "when_ambiguous",
+    shared: true,
+  },
 };
 
-const KEYS = new Set(["name", "mode", "description", "persona", "tools", "models", "effort", "askBack", "budgetTokens", "delegate"]);
+const KEYS = new Set(["name", "mode", "description", "persona", "tools", "models", "effort", "askBack", "budgetTokens", "delegate", "shared"]);
 
 /** Validasi profile.json; lempar error yang jelas kalau salah ketik. */
 export function validateProfile(name: string, p: any): void {
@@ -120,6 +136,7 @@ export function validateProfile(name: string, p: any): void {
   if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error(`${where}: harus berupa object JSON`);
   for (const k of Object.keys(p)) if (!KEYS.has(k)) throw new Error(`${where}: field tidak dikenal "${k}" (yang valid: ${[...KEYS].join(", ")})`);
   if (p.mode !== undefined && p.mode !== "worker" && p.mode !== "chat") throw new Error(`${where}: mode harus "worker" atau "chat"`);
+  if (p.shared !== undefined && typeof p.shared !== "boolean") throw new Error(`${where}: shared harus true/false`);
   if (p.askBack !== undefined && !["always", "when_ambiguous", "never"].includes(p.askBack)) throw new Error(`${where}: askBack harus always | when_ambiguous | never`);
   for (const k of ["description", "persona"]) if (p[k] !== undefined && typeof p[k] !== "string") throw new Error(`${where}: ${k} harus string`);
   if (p.tools !== undefined && (!Array.isArray(p.tools) || p.tools.some((t: unknown) => typeof t !== "string"))) throw new Error(`${where}: tools harus array nama tool`);

@@ -47,6 +47,29 @@ export function parseJid(jid: string | null | undefined): { user: string; server
 const isPn = (j: { server: string } | null) => j?.server === "s.whatsapp.net" || j?.server === "c.us";
 const isLid = (j: { server: string } | null) => j?.server === "lid";
 
+export const isGroupJid = (jid: string | null | undefined) => /^[\d-]+@g\.us$/.test(jid ?? "");
+
+/** grup diizinkan? allowGroups berisi ID grup (`1203…@g.us` atau angkanya saja) */
+export function waGroupAllowed(allow: string[] | undefined, jid: string): boolean {
+  const id = jid.replace(/@g\.us$/, "");
+  return (allow ?? []).some((g) => String(g).trim().replace(/@g\.us$/, "") === id);
+}
+
+/** ID mention di pesan (contextInfo.mentionedJid), dari jenis pesan apa pun */
+export function mentionedJids(m: any): string[] {
+  let msg = m?.message;
+  for (let i = 0; i < 3 && msg; i++) {
+    const inner = msg.ephemeralMessage?.message ?? msg.viewOnceMessage?.message ?? msg.viewOnceMessageV2?.message ?? msg.documentWithCaptionMessage?.message;
+    if (!inner) break;
+    msg = inner;
+  }
+  for (const v of Object.values(msg ?? {}) as any[]) {
+    const list = v?.contextInfo?.mentionedJid;
+    if (Array.isArray(list) && list.length) return list.filter((x) => typeof x === "string");
+  }
+  return [];
+}
+
 /** chat pribadi dengan orang (bukan grup/status/broadcast/channel) */
 export function isPersonalJid(jid: string | null | undefined) {
   const j = parseJid(jid);
@@ -105,8 +128,10 @@ function unsupportedKind(m: any): string | null {
 /** bagian socket Baileys yang dipakai (dipisah supaya bisa dites tanpa jaringan) */
 export interface WaSocket {
   ev: { on(event: string, fn: (x: any) => void): void };
-  user?: { id: string; name?: string } | null;
-  sendMessage(jid: string, content: { text: string }): Promise<unknown>;
+  sendMessage(jid: string, content: { text: string }, opts?: { quoted?: any }): Promise<unknown>;
+  user?: { id: string; name?: string; lid?: string } | null;
+  groupFetchAllParticipating?(): Promise<Record<string, { id: string; subject?: string }>>;
+  groupMetadata?(jid: string): Promise<{ id: string; subject?: string }>;
   sendPresenceUpdate?(type: "composing" | "paused" | "available" | "unavailable", jid?: string): Promise<void>;
   readMessages?(keys: any[]): Promise<void>;
   end?(err?: Error): void;
@@ -134,6 +159,7 @@ export class WhatsApp {
   private sendChain: Promise<unknown> = Promise.resolve();
   private seen = new Set<string>();
   private bot?: string;
+  private groupNames = new Map<string, string>();
   /** jeda antar-pesan (anti-spam/ban); tes memakai 0 */
   sendGapMs = SEND_GAP_MS;
 
@@ -193,6 +219,7 @@ export class WhatsApp {
       this.bot = p ? `+${p.user}` : undefined;
       this.state("online");
       this.a.h.bus.emit("whatsapp.online", {}, { bot: this.bot });
+      void this.listGroups(sock);
       return;
     }
     if (u.connection === "close") {
@@ -211,6 +238,67 @@ export class WhatsApp {
     }
   }
 
+  /** catat grup tempat bot berada (ID + nama) di status channel, supaya ID untuk allowGroups mudah ditemukan */
+  private async listGroups(sock: WaSocket) {
+    try {
+      const all = await sock.groupFetchAllParticipating?.();
+      if (!all) return;
+      const groups = Object.values(all).map((g) => {
+        this.groupNames.set(g.id, g.subject ?? "");
+        return { id: g.id, subject: g.subject ?? "", allowed: waGroupAllowed(this.a.cfg.whatsapp.allowGroups, g.id) };
+      });
+      setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, groups });
+    } catch {}
+  }
+
+  private async groupName(jid: string): Promise<string> {
+    if (!this.groupNames.has(jid)) {
+      try { this.groupNames.set(jid, (await this.sock?.groupMetadata?.(jid))?.subject ?? ""); } catch { this.groupNames.set(jid, ""); }
+    }
+    return this.groupNames.get(jid) ?? "";
+  }
+
+  /** pesan menyebut bot? (mention berisi nomor atau LID bot) */
+  private mentionsMe(m: any): boolean {
+    const me = [this.sock?.user?.id, this.sock?.user?.lid].map(parseJid).filter(Boolean).map((j) => j!.user);
+    return mentionedJids(m).some((j) => me.includes(parseJid(j)?.user ?? "\0"));
+  }
+
+  /** pesan di grup: hanya grup yang diizinkan, hanya kalau bot di-@mention; tanpa perintah pribadi & tanpa tombol */
+  private async handleGroup(m: any) {
+    const key = m.key;
+    const gid: string = key.remoteJid;
+    if (!this.mentionsMe(m)) return;
+    if (!waGroupAllowed(this.a.cfg.whatsapp.allowGroups, gid)) {
+      const subject = await this.groupName(gid);
+      setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, rejectedGroup: `${gid}${subject ? ` (${subject})` : ""}`, rejectedAt: Date.now() });
+      this.a.h.bus.emit("whatsapp.rejected", {}, { group: gid, subject });
+      return;
+    }
+    const chatId = `wa:${gid}`;
+    const subject = await this.groupName(gid);
+    try {
+      const v = JSON.stringify({ name: subject ? `${subject} (grup)` : `grup ${gid.split("@")[0]}`, username: null, type: "group" });
+      if (kvGet(this.a.h.db, `chat:${chatId}`) !== v) kvSet(this.a.h.db, `chat:${chatId}`, v);
+    } catch {}
+    const me = [this.sock?.user?.id, this.sock?.user?.lid].map(parseJid).filter(Boolean).map((j) => j!.user);
+    // buang "@<nomor-bot>" dari teks
+    const raw = messageText(m) ?? "";
+    const text = me.reduce((t, u) => t.split(`@${u}`).join(" "), raw).replace(/\s+/g, " ").trim();
+    if (!text) return;
+    try { await this.sock?.readMessages?.([key]); } catch {}
+    const who = String(m.pushName || parseJid(key.participantAlt ?? key.participant)?.user || "anggota").replace(/[\[\]\n]/g, "").slice(0, 40);
+    if (/^\/new\b/i.test(text)) {
+      await this.a.newSession(chatId);
+      return this.send(chatId, "🧹 Oke, obrolan baru di grup ini.", undefined, m);
+    }
+    if (/^\/(help|start)\b/i.test(text)) return this.send(chatId, "Mention gua + pertanyaan, mis. “@bot cuaca Jakarta hari ini?”. /new — mulai obrolan baru.", undefined, m);
+    await this.typing(gid, async () => {
+      const reply = await this.a.chat(chatId, `[${who}]: ${text}`, "whatsapp_group");
+      if (reply) await this.send(chatId, reply, undefined, m);
+    });
+  }
+
   private scheduleReconnect(ms?: number) {
     if (this.stopped) return;
     const wait = ms ?? Math.min(60_000, 2000 * 2 ** this.retries++);
@@ -221,7 +309,7 @@ export class WhatsApp {
   // ---------- kirim ----------
 
   /** Notifier: kirim ke chat `wa:<jid>`; tombol → pilihan bernomor (disimpan untuk balasan berikutnya) */
-  send(chatId: string, text: string, buttons?: Button[][]): Promise<void> {
+  send(chatId: string, text: string, buttons?: Button[][], quoted?: any): Promise<void> {
     const jid = chatId.replace(/^wa:/, "");
     const b = waButtons(buttons);
     const body = waFormat(text) + b.text;
@@ -230,8 +318,8 @@ export class WhatsApp {
     const p = this.sendChain.then(async () => {
       const sock = this.sock;
       if (!sock) throw new Error("WhatsApp belum tersambung");
-      for (const part of waChunks(body)) {
-        await sock.sendMessage(jid, { text: part });
+      for (const [i, part] of waChunks(body).entries()) {
+        await sock.sendMessage(jid, { text: part }, i === 0 && quoted ? { quoted } : undefined);
         if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
       }
     });
@@ -252,7 +340,8 @@ export class WhatsApp {
   /** satu pesan masuk (dipisah supaya bisa dites tanpa jaringan) */
   async handle(m: any) {
     const key = m?.key ?? {};
-    if (key.fromMe || !isPersonalJid(key.remoteJid)) return;
+    const group = isGroupJid(key.remoteJid);
+    if (key.fromMe || (!group && !isPersonalJid(key.remoteJid))) return;
     if (key.id) {
       if (this.seen.has(key.id)) return;
       this.seen.add(key.id);
@@ -260,6 +349,7 @@ export class WhatsApp {
     }
     const ts = Number(m.messageTimestamp ?? 0) * 1000;
     if (ts && Date.now() - ts > MAX_AGE_MS) return;
+    if (group) return this.handleGroup(m);
     if (!waAllowed(this.a.cfg.whatsapp.allowNumbers, key)) {
       const who = [key.remoteJid, key.remoteJidAlt].map(parseJid).filter(Boolean).map((j) => j!.user).join(" / ");
       setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, rejected: who, rejectedAt: Date.now() });

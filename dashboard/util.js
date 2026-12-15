@@ -61,8 +61,8 @@ export const get = (path) =>
     return j;
   });
 
-export const CH_ICON = { dashboard: "▣", telegram: "✈", whatsapp: "✆", discord: "◆", cli: "›_" };
-export const CH_LABEL = { dashboard: "dashboard", telegram: "Telegram", whatsapp: "WhatsApp", discord: "Discord", cli: "terminal" };
+export const CH_ICON = { dashboard: "▣", telegram: "✈", whatsapp: "✆", whatsapp_group: "✆", discord: "◆", cli: "›_" };
+export const CH_LABEL = { dashboard: "dashboard", telegram: "Telegram", whatsapp: "WhatsApp", whatsapp_group: "WhatsApp grup", discord: "Discord", cli: "terminal" };
 
 /** Bangun HTML <option> + <optgroup> untuk selector model dari payload /api/models. */
 export function modelOptions(modelsData, firstLabel, current) {

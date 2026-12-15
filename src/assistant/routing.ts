@@ -13,17 +13,20 @@ import { writeAtomic } from "../memory.ts";
 import { delegationScope, isValidName, listProfiles, loadProfile, workerProfiles } from "../profiles.ts";
 import { listWorkspaces } from "./workspaces.ts";
 
-export const CHAT_CHANNELS = ["telegram", "whatsapp", "discord", "dashboard", "cli"] as const;
+export const CHAT_CHANNELS = ["telegram", "whatsapp", "whatsapp_group", "discord", "dashboard", "cli"] as const;
 export type ChatChannel = (typeof CHAT_CHANNELS)[number];
 
 /** WhatsApp (nomor pribadi, rawan pesan terusan) default-nya tanpa akses ke proyek */
-export const DEFAULT_CHANNEL_PROFILES: Partial<Record<ChatChannel, string>> = { whatsapp: "pribadi" };
+export const DEFAULT_CHANNEL_PROFILES: Partial<Record<ChatChannel, string>> = { whatsapp: "pribadi", whatsapp_group: "grup" };
+
+/** channel yang dibaca banyak orang: kalau profilenya rusak, JANGAN jatuh ke profile asisten penuh */
+export const SHARED_CHANNELS: readonly ChatChannel[] = ["whatsapp_group"];
 
 export function channelOfChat(chatId: string): ChatChannel {
   if (chatId === "cli") return "cli";
   if (chatId === "web") return "dashboard";
   if (chatId.startsWith("dc:")) return "discord";
-  if (chatId.startsWith("wa:")) return "whatsapp";
+  if (chatId.startsWith("wa:")) return chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp";
   return "telegram";
 }
 
