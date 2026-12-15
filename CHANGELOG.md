@@ -12,7 +12,7 @@ serta backup, pemantauan, dan update yang bisa dibatalkan.
 ### Perlu diperhatikan saat upgrade
 - Login dashboard lewat token sekarang menyimpan **cookie sesi bertanda tangan**; cookie `pralite_token` lama tidak diterima lagi → buka sekali `http://<ip>:18790/?token=<token>` atau login dengan PIN.
 - PIN **baru** minimal 6 digit (PIN lama 4–5 digit tetap bisa dipakai login).
-- `pralite.config.json` di workspace tidak bisa lagi mengubah `gateway`, `discord`, `telegram`, `assistant`, `pricing`, sandbox (`tools.sandbox*`), `tools.web.allowPrivate`/`searxngUrl`/`braveKey`, `provider.opencodeGo.baseUrl`, maupun menyalakan `tools.shell` — atur di `~/.pralite/config.json`. Kunci yang diabaikan / salah ketik / bertipe salah dicetak sebagai peringatan saat start (`pralite doctor` juga menampilkannya). JSON config yang rusak sekarang menghentikan start dengan pesan yang menyebut file-nya (sebelumnya diam-diam diabaikan).
+- `pralite.config.json` di workspace tidak bisa lagi mengubah `gateway`, `discord`, `telegram`, `whatsapp`, `assistant`, `pricing`, sandbox (`tools.sandbox*`), `tools.web.allowPrivate`/`searxngUrl`/`braveKey`, `provider.opencodeGo.baseUrl`, maupun menyalakan `tools.shell` — atur di `~/.pralite/config.json`. Kunci yang diabaikan / salah ketik / bertipe salah dicetak sebagai peringatan saat start (`pralite doctor` juga menampilkannya). JSON config yang rusak sekarang menghentikan start dengan pesan yang menyebut file-nya (sebelumnya diam-diam diabaikan).
 - Delegasi dengan perintah cek (`check_cmd`) selalu minta konfirmasi, walau profile worker-nya tanpa shell.
 - Goal yang jalan bersamaan dibatasi 3 (`goal.maxConcurrent`), tambahan budget otomatis maksimal 3 kali (`goal.maxBudgetExtensions`).
 

@@ -24,7 +24,7 @@ export function alertFor(e: HarnessEvent): Alert | undefined {
   if (e.type === "goal.daily_limit")
     return { key: "daily", text: `💸 Batas token harian (${d.limit}) tercapai — goal ditunda dan dicoba lagi otomatis. Naikkan goal.dailyTokenLimit kalau perlu.` };
   if (e.type === "assistant.down")
-    return { key: "assistant-down", text: `🛑 Proses asisten (pralite assistant) tidak memberi kabar sejak ${d.age_min} menit — reminder & Telegram tidak jalan. Cek: systemctl status pralite-assistant` };
+    return { key: "assistant-down", text: `🛑 Proses asisten (pralite assistant) tidak memberi kabar sejak ${d.age_min} menit — reminder & chat Telegram/WhatsApp tidak jalan. Cek: systemctl status pralite-assistant` };
   return undefined;
 }
 

@@ -452,7 +452,8 @@ describe("gambar", () => {
     expect(gi[0].content[1].image_url).toStartWith("data:image/png;base64,");
   });
 
-  test("provider claude-code: ada gambar → input stream-json dengan blok gambar", async () => {
+  // CLI palsu berupa skrip sh — tidak bisa dieksekusi di Windows
+  test.skipIf(process.platform === "win32")("provider claude-code: ada gambar → input stream-json dengan blok gambar", async () => {
     const { chmodSync, readFileSync } = await import("node:fs");
     const { ClaudeCodeProvider } = await import("../src/providers/claude-code.ts");
     const { saveImage } = await import("../src/assistant/media.ts");

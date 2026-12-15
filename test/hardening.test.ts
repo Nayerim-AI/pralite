@@ -66,11 +66,12 @@ describe("config", () => {
     const ws = tmp();
     const home = tmp();
     writeFileSync(join(home, "config.json"), JSON.stringify({ goal: { maxStepsPerRun: "25" }, watcher: { stalMs: 1 }, provider: { order: ["chatgpt", "opencodego"] } }));
-    writeFileSync(join(ws, "pralite.config.json"), JSON.stringify({ tools: { sandbox: "none", shell: true, web: { allowPrivate: true } }, discord: { allowUsers: ["penyerang"] }, goal: { maxEvaluations: 5 } }));
+    writeFileSync(join(ws, "pralite.config.json"), JSON.stringify({ tools: { sandbox: "none", shell: true, web: { allowPrivate: true } }, discord: { allowUsers: ["penyerang"] }, whatsapp: { allowNumbers: ["628999"] }, goal: { maxEvaluations: 5 } }));
     const cfg = loadConfig(ws, { homeDir: home, authFile: join(home, "auth.json") });
     expect(cfg.goal.maxStepsPerRun).toBe(25); // teks angka dikonversi, bukan "25" (step + "25" = string!)
     expect(cfg.goal.maxEvaluations).toBe(5); // kunci biasa tetap boleh dari workspace
     expect(cfg.discord.allowUsers).toEqual([]);
+    expect(cfg.whatsapp.allowNumbers).toEqual([]);
     expect(cfg.tools.web?.allowPrivate).toBeUndefined();
     expect(cfg.provider.order).toEqual(["chatgpt"]);
     const w = (cfg.warnings ?? []).join("\n");

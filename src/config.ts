@@ -237,7 +237,7 @@ function readJson(f: string): any {
  * request model ke server lain. Atur di ~/.pralite/config.json.
  */
 const WORKSPACE_PROTECTED = [
-  "gateway", "discord", "telegram", "assistant", "pricing", "homeDir", "dataDir", "authFile", "globalLookDir",
+  "gateway", "discord", "telegram", "whatsapp", "assistant", "pricing", "homeDir", "dataDir", "authFile", "globalLookDir",
   "tools.sandbox", "tools.sandboxImage", "tools.sandboxNetwork", "tools.web.allowPrivate", "tools.web.searxngUrl", "tools.web.braveKey",
   "provider.opencodeGo.baseUrl",
 ];
@@ -260,7 +260,7 @@ function stripProtected(local: any, warnings: string[], file: string) {
 
 /** kunci opsional yang tidak ada di DEFAULTS (subtree bebas ditandai "*") */
 const OPTIONAL: Record<string, "*" | true> = {
-  "gateway.token": true, "gateway.pin": true, "discord.channelId": true, "assistant.nagEveryMin": true, "assistant.nagMax": true,
+  "gateway.token": true, "gateway.pin": true, "discord.channelId": true, "whatsapp.notifyLifecycle": true, "whatsapp.notifyLifecycleGroups": true, "assistant.nagEveryMin": true, "assistant.nagMax": true,
   "provider.chatgpt": "*", "provider.opencodeGo.effort": true, "provider.claudeCode.effort": true, "provider.opencodeGoCheap": true,
   "provider.chatgptCheap": true, "watcher.llmStallMs": true, "tools.web": "*", "pricing": "*", "goal.dailyTokenLimit": true,
   "goal.budgetUsd": true, "workspace": true, "dataDir": true, "authFile": true, "homeDir": true, "globalLookDir": true,
