@@ -22,6 +22,25 @@ import { alertTimes, firstOccurrence, nextOccurrence, normalizeRepeat, parseAler
 export type ItemKind = "reminder" | "todo" | "note";
 export type ItemStatus = "pending" | "sending" | "sent" | "done" | "cancelled";
 
+/**
+ * Lingkup daftar item: `{ chat }` = hanya milik chat bersama itu (grup), "private" = milik pemilik (tanpa item grup),
+ * undefined = semua (dashboard, pengiriman).
+ */
+export type ItemScope = { chat: string } | "private" | undefined;
+/** chat bersama (grup WhatsApp): itemnya terpisah dari milik pemilik */
+export const isSharedChat = (chatId: string | null | undefined) => /^wa:[\d-]+@g\.us$/.test(chatId ?? "");
+function scopeSql(s: ItemScope): [string, string[]] {
+  if (!s) return ["", []];
+  if (s === "private") return [" AND (chat_id IS NULL OR chat_id NOT LIKE 'wa:%@g.us')", []];
+  return [" AND chat_id = ?", [s.chat]];
+}
+/** item boleh diakses dari lingkup ini? */
+export function inScope(it: { chat_id: string | null }, s: ItemScope): boolean {
+  if (!s) return true;
+  if (s === "private") return !isSharedChat(it.chat_id);
+  return it.chat_id === s.chat;
+}
+
 export interface Item {
   id: string;
   kind: ItemKind;
@@ -295,20 +314,23 @@ export class Items {
     return this.get(id)!;
   }
 
-  reminders(opts: { from?: number; to?: number; includeDone?: boolean } = {}): Item[] {
+  reminders(opts: { from?: number; to?: number; includeDone?: boolean; scope?: ItemScope } = {}): Item[] {
+    const [sw, sp] = scopeSql(opts.scope);
     const rows = this.db
-      .query(`SELECT * FROM items WHERE kind='reminder' ${opts.includeDone ? "" : "AND status IN ('pending','sending')"} AND due_at >= ? AND due_at <= ? ORDER BY due_at`)
-      .all(opts.from ?? 0, opts.to ?? 8.64e15) as Item[];
+      .query(`SELECT * FROM items WHERE kind='reminder' ${opts.includeDone ? "" : "AND status IN ('pending','sending')"} AND due_at >= ? AND due_at <= ?${sw} ORDER BY due_at`)
+      .all(opts.from ?? 0, opts.to ?? 8.64e15, ...sp) as Item[];
     return rows;
   }
 
-  todos(status: "open" | "all" = "open"): Item[] {
+  todos(status: "open" | "all" = "open", scope?: ItemScope): Item[] {
+    const [sw, sp] = scopeSql(scope);
     return this.db
-      .query(`SELECT * FROM items WHERE kind='todo' ${status === "open" ? "AND status='pending'" : ""} ORDER BY created_at`)
-      .all() as Item[];
+      .query(`SELECT * FROM items WHERE kind='todo' ${status === "open" ? "AND status='pending'" : ""}${sw} ORDER BY created_at`)
+      .all(...sp) as Item[];
   }
 
-  searchNotes(q: string, limit = 10): Item[] {
+  searchNotes(q: string, limit = 10, scope?: ItemScope): Item[] {
+    const [sw, sp] = scopeSql(scope);
     const query = q.trim();
     if (!query) return [];
     const terms = [...new Set(query.split(/\s+/))];
@@ -318,9 +340,9 @@ export class Items {
     const matches = terms.map(() => `${text} LIKE ? ESCAPE '\\'`).join(" AND ");
     return this.db.query(
       `SELECT * FROM items WHERE kind='note' AND status<>'cancelled'
-       AND ${matches}
+       AND ${matches}${sw}
        ORDER BY (title = ? COLLATE NOCASE) DESC, updated_at DESC, rowid DESC LIMIT ?`,
-    ).all(...patterns, query, limit) as Item[];
+    ).all(...patterns, ...sp, query, limit) as Item[];
   }
 
   // ---------- pengiriman reminder ----------

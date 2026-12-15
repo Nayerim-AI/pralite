@@ -256,7 +256,10 @@ describe("whatsapp grup", () => {
     expect(prompt).toContain("chat bersama");
     expect(prompt).not.toContain("# MEMORI");
     expect(prompt).not.toContain("# AGENDA");
-    expect((req.tools ?? []).map((t: any) => t.name).sort()).toEqual(["web_fetch", "web_search"]);
+    const names = (req.tools ?? []).map((t: any) => t.name);
+    expect(names).toContain("reminder_add");
+    expect(names).toContain("note_search");
+    for (const n of ["memory_learn", "memory_search", "search_history", "delegate", "goal_list"]) expect(names).not.toContain(n);
     expect(a.profile("wa:1203@g.us").name).toBe("grup");
 
     // perintah pribadi tidak jalan di grup
@@ -265,5 +268,50 @@ describe("whatsapp grup", () => {
     await w.handle(g("1203@g.us", "@62899 /today", "62899@s.whatsapp.net"));
     expect(sent[0].text).not.toMatch(/Hari ini|RAHASIA/);
     expect(sent[0].text).toBe("echo [Budi]: /today");
+  });
+});
+
+describe("item per grup", () => {
+  test("grup hanya melihat & mengubah itemnya sendiri; daftar pemilik tanpa item grup", async () => {
+    const { a } = await assistant(() => ({ text: "ok" }), { whatsapp: { allowNumbers: [], allowGroups: ["1203@g.us"], enabled: true } });
+    const { assistantTools } = await import("../src/assistant/tools.ts");
+    const tools = assistantTools();
+    const G = "wa:1203@g.us", G2 = "wa:4444@g.us";
+    const run = async (chatId: string, name: string, args: any) => {
+      const t = tools.find((x) => x.def.name === name)!;
+      return t.run(args, { assistant: a, chatId } as any);
+    };
+    const mine = a.items.addReminder({ title: "RAHASIA-OWNER", dueAt: Date.now() + 3600_000, tz: "Asia/Jakarta", chatId: "42" });
+    const myNote = a.items.addNote({ title: "PIN-RAHASIA", body: "1234", chatId: "42" });
+    a.items.addTodo({ title: "todo-owner", chatId: "42" });
+
+    await run(G, "reminder_add", { when: "2h", title: "Rapat grup" });
+    await run(G, "todo_add", { title: "beli konsumsi" });
+    await run(G, "note_add", { title: "PIN wifi kantor", body: "abc" });
+    const gr = a.items.reminders({ scope: { chat: G } });
+    expect(gr.map((r) => r.title)).toEqual(["Rapat grup"]);
+    expect(gr[0].chat_id).toBe(G); // dikirim ke grup
+    expect(gr[0].nag_max).toBe(0); // grup: tanpa follow-up berulang
+
+    const list = String(await run(G, "reminder_list", {}));
+    expect(list).toContain("Rapat grup");
+    expect(list).not.toContain("RAHASIA-OWNER");
+    expect(String(await run(G, "todo_list", {}))).not.toContain("todo-owner");
+    expect(String(await run(G, "note_search", { query: "PIN" }))).not.toContain("PIN-RAHASIA");
+    expect(String(await run(G2, "reminder_list", {}))).not.toContain("Rapat grup"); // grup lain terpisah
+
+    for (const [n, args] of [
+      ["reminder_cancel", { id: mine.id }],
+      ["reminder_snooze", { id: mine.id, minutes: 10 }],
+      ["reminder_update", { id: mine.id, title: "x" }],
+      ["note_get", { id: myNote.id }],
+      ["note_delete", { id: myNote.id }],
+    ] as const) await expect(run(G, n, args)).rejects.toThrow(/tidak ditemukan/);
+    expect(a.items.must(mine.id).status).toBe("pending");
+
+    // pemilik: tanpa item grup
+    expect(String(await run("42", "reminder_list", {}))).not.toContain("Rapat grup");
+    expect(a.items.todos("open", "private").map((x) => x.title)).toEqual(["todo-owner"]);
+    await expect(run("42", "reminder_cancel", { id: gr[0].id })).rejects.toThrow(/tidak ditemukan/);
   });
 });

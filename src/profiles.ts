@@ -47,6 +47,12 @@ export interface DelegatePolicy {
 const MEM = ["memory_add", "memory_replace", "memory_remove", "memory_search"];
 const KB = ["kb_search", "kb_read"];
 const WEB = ["web_search", "web_fetch"];
+/** tool item untuk chat bersama: datanya terisolasi per grup (lihat ItemScope) */
+const GROUP_ITEMS = [
+  "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",
+  "todo_add", "todo_list", "todo_update",
+  "note_add", "note_search", "note_get", "note_update", "note_delete",
+];
 export const ASSISTANT_TOOLS = [
   "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",
   "todo_add", "todo_list", "todo_update",
@@ -118,11 +124,12 @@ export const BUILTIN: Record<string, Profile> = {
   grup: {
     name: "grup",
     mode: "chat",
-    description: "Asisten di grup: tanya-jawab & cari di web — tanpa akses ke data pribadi pemilik, proyek, atau worker",
+    description: "Asisten di grup: tanya-jawab, cari di web, plus reminder/todo/catatan milik grup — tanpa akses ke data pribadi pemilik, proyek, atau worker",
     persona:
       "Kamu asisten di sebuah grup WhatsApp, ngobrol santai dalam bahasa Indonesia sehari-hari, singkat dan jelas. " +
-      "Kamu menjawab pertanyaan apa saja dari anggota grup (dari pengetahuanmu, atau cari sendiri di web untuk info terkini).",
-    tools: [...WEB],
+      "Kamu menjawab pertanyaan apa saja dari anggota grup (dari pengetahuanmu, atau cari sendiri di web untuk info terkini), " +
+      "dan mengurus reminder, todo, dan catatan bersama grup.",
+    tools: [...WEB, ...GROUP_ITEMS],
     askBack: "when_ambiguous",
     shared: true,
   },
