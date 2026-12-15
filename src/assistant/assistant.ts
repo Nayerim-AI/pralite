@@ -15,7 +15,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { account, maybeCompact, runAgent, scrubToolMisfire } from "../agent/loop.ts";
-import { setChannelState } from "../channels.ts";
+import { getChannelState, setChannelState } from "../channels.ts";
 import { loadConfig, type Config, type ProviderName } from "../config.ts";
 import { hasFts, kvGet, kvSet, now, openDb, shortId, type DB } from "../db.ts";
 import { Harness } from "../harness.ts";
@@ -189,6 +189,9 @@ export class Assistant {
    */
   recoverOnStart(at = Date.now()) {
     const db = this.h.db;
+    // proses asisten lain masih hidup (mis. `pralite chat` dibuka saat layanan jalan) → pesan & worker itu miliknya
+    const other = getChannelState(db, "assistant");
+    if (other?.status === "online" && other.pid !== process.pid && at - other.at < 60_000) return;
     try {
       db.query("UPDATE outbox SET status='pending', claimed_at=NULL WHERE status='processing' AND claimed_at < ?").run(at);
     } catch {}
