@@ -24,10 +24,10 @@ export function waFormat(md: string): string {
 }
 
 /** tombol → daftar pilihan bernomor di akhir pesan */
-export function waButtons(buttons: Button[][] | undefined): { text: string; options: Button[] } {
+export function waButtons(buttons: Button[][] | undefined, hint = "Balas angka:"): { text: string; options: Button[] } {
   const options = (buttons ?? []).flat();
   if (!options.length) return { text: "", options };
-  return { text: `\n\nBalas angka:\n${options.map((b, i) => `${i + 1}. ${b.text}`).join("\n")}`, options };
+  return { text: `\n\n${hint}\n${options.map((b, i) => `${i + 1}. ${b.text}`).join("\n")}`, options };
 }
 
 const plain = (s: string) => s.normalize("NFKD").replace(/[^\p{L}\p{N} ]/gu, "").replace(/\s+/g, " ").trim().toLowerCase();

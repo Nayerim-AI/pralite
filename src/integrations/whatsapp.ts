@@ -358,6 +358,18 @@ export class WhatsApp {
     }
     try { await this.sock?.readMessages?.([key]); } catch {}
     const who = String(m.pushName || parseJid(key.participantAlt ?? key.participant)?.user || "anggota").replace(/[\[\]\n]/g, "").slice(0, 40);
+    // reply angka/label ke pesan bot bertombol (mis. reminder grup) → langsung dijalankan, tanpa model
+    const qOpts = this.quotedButtons(chatId, m);
+    const picked = qOpts.length && !images.refs.length ? pickButton(text, qOpts) : undefined;
+    if (picked) {
+      let reply: string;
+      try {
+        reply = await this.groupAction(chatId, picked.data, who);
+      } catch (e: any) {
+        reply = `⚠ ${e?.message ?? e}`;
+      }
+      return this.send(chatId, reply, undefined, m);
+    }
     if (/^\/new\b/i.test(text)) {
       await this.a.newSession(chatId);
       return this.send(chatId, "🧹 Oke, obrolan baru di grup ini.", undefined, m);
@@ -369,6 +381,15 @@ export class WhatsApp {
       const { text: out, mentions } = this.withMentions(gid, reply);
       await this.send(chatId, out, undefined, m, mentions);
     });
+  }
+
+  /** tombol di grup: hanya aksi reminder/todo, dan hanya untuk item milik grup ini */
+  private async groupAction(chatId: string, data: string, who: string): Promise<string> {
+    const [kind, id] = data.split(":");
+    if (!["ack", "done", "snz", "snc", "skip"].includes(kind)) throw new Error("pilihan ini tidak berlaku di grup");
+    const it = this.a.items.get(id);
+    if (!it || it.chat_id !== chatId) throw new Error("item tidak ditemukan di grup ini");
+    return `${await this.a.action(chatId, data)} — oleh ${who}`;
   }
 
   /**
@@ -467,20 +488,49 @@ export class WhatsApp {
   /** Notifier: kirim ke chat `wa:<jid>`; tombol → pilihan bernomor (disimpan untuk balasan berikutnya) */
   send(chatId: string, text: string, buttons?: Button[][], quoted?: any, mentions?: string[]): Promise<void> {
     const jid = chatId.replace(/^wa:/, "");
-    const b = waButtons(buttons);
+    const group = isGroupJid(jid);
+    // grup: angka hanya terbaca kalau me-reply pesan ini (pesan tanpa tag/reply diabaikan bot)
+    const b = waButtons(buttons, group ? "Reply pesan ini dengan angka:" : undefined);
     const body = waFormat(text) + b.text;
-    // pilihan hanya untuk pesan terakhir: pesan tanpa tombol menghapus pilihan lama supaya "1" tidak salah tekan
-    try { kvSet(this.a.h.db, `wa:btn:${chatId}`, b.options.length ? JSON.stringify({ at: Date.now(), options: b.options }) : ""); } catch {}
+    // pilihan "1" tanpa reply hanya untuk pesan terakhir: pesan tanpa tombol menghapus pilihan lama supaya "1" tidak salah tekan
+    if (!group) try { kvSet(this.a.h.db, `wa:btn:${chatId}`, b.options.length ? JSON.stringify({ at: Date.now(), options: b.options }) : ""); } catch {}
     const p = this.sendChain.then(async () => {
       const sock = this.sock;
       if (!sock) throw new Error("WhatsApp belum tersambung");
+      let last: any;
       for (const [i, part] of waChunks(body).entries()) {
-        await sock.sendMessage(jid, mentions?.length ? { text: part, mentions } : { text: part }, i === 0 && quoted ? { quoted } : undefined);
+        last = await sock.sendMessage(jid, mentions?.length ? { text: part, mentions } : { text: part }, i === 0 && quoted ? { quoted } : undefined);
         if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
       }
+      // pilihan juga diingat per pesan → reply ke pesan lama yang bertombol tetap bisa dipakai
+      const id = last?.key?.id;
+      if (b.options.length && id) this.rememberButtons(chatId, id, b.options);
     });
     this.sendChain = p.catch(() => {});
     return p as Promise<void>;
+  }
+
+  /** pesan bot bertombol terakhir per chat: id pesan → pilihan (maks 20, 24 jam) */
+  private rememberButtons(chatId: string, id: string, options: Button[]) {
+    try {
+      const k = `wa:btnmsg:${chatId}`;
+      const list = this.buttonMsgs(chatId).filter((x) => x.id !== id).slice(-19);
+      list.push({ id, at: Date.now(), options });
+      kvSet(this.a.h.db, k, JSON.stringify(list));
+    } catch {}
+  }
+
+  private buttonMsgs(chatId: string): { id: string; at: number; options: Button[] }[] {
+    try {
+      const v = JSON.parse(kvGet(this.a.h.db, `wa:btnmsg:${chatId}`) || "[]");
+      return Array.isArray(v) ? v.filter((x) => x && Date.now() - x.at < BUTTONS_TTL_MS && Array.isArray(x.options)) : [];
+    } catch { return []; }
+  }
+
+  /** pilihan dari pesan bot yang di-reply (kalau ada) */
+  private quotedButtons(chatId: string, m: any): Button[] {
+    const id = quotedOf(m)?.id;
+    return (id && this.buttonMsgs(chatId).find((x) => x.id === id)?.options) || [];
   }
 
   private pendingButtons(chatId: string): Button[] {
@@ -527,7 +577,8 @@ export class WhatsApp {
     }
     if (!text) text = "(mengirim gambar)";
     // balasan untuk pilihan bernomor dari pesan bot terakhir
-    const opts = this.pendingButtons(chatId);
+    const qOpts = this.quotedButtons(chatId, m);
+    const opts = qOpts.length ? qOpts : this.pendingButtons(chatId);
     const picked = opts.length ? pickButton(text, opts) : undefined;
     if (picked) {
       let reply: string;

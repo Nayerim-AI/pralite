@@ -55,7 +55,7 @@ function fakeSock() {
   const sock: WaSocket = {
     ev: { on() {} },
     user: { id: "62899:3@s.whatsapp.net" },
-    sendMessage: async (jid, c) => void sent.push(c.mentions ? { jid, text: c.text, mentions: c.mentions } : { jid, text: c.text }),
+    sendMessage: async (jid, c) => (sent.push(c.mentions ? { jid, text: c.text, mentions: c.mentions } : { jid, text: c.text }), { key: { id: `out${sent.length}` } }),
     sendPresenceUpdate: async (t) => void presence.push(t),
     readMessages: async () => {},
   };
@@ -477,4 +477,39 @@ echo '${res}'
     expect(input.message.content.map((b: any) => b.type)).toEqual(["text", "image"]);
     expect(input.message.content[0].text).not.toContain(ref.path); // path lokal tidak bocor ke model
   });
+});
+
+test("grup: reply angka ke reminder bertombol → langsung dijalankan tanpa model, hanya item grup ini", async () => {
+  const { a, p } = await assistant(() => ({ text: "harusnya tidak dipanggil" }), { whatsapp: { allowNumbers: ["628111"], allowGroups: ["1203@g.us"], enabled: true } });
+  const w = new WhatsApp(a);
+  w.sendGapMs = 0;
+  const { sock, sent } = fakeSock();
+  (sock as any).user = { id: "62899:3@s.whatsapp.net", lid: "777:3@lid" };
+  (sock as any).groupMetadata = async () => ({ id: "1203@g.us", subject: "Tim" });
+  w.sock = sock;
+  const gchat = "wa:1203@g.us";
+  const r = a.items.addReminder({ title: "Diskusi logo", dueAt: Date.now() + 60_000, tz: "Asia/Jakarta", chatId: gchat, nagMax: 0 });
+  const mine = a.items.addReminder({ title: "Rahasia", dueAt: Date.now() + 60_000, tz: "Asia/Jakarta", chatId: "wa:628111@s.whatsapp.net" });
+  await w.send(gchat, "⏰ Diskusi logo", [[{ text: "✓ Selesai", data: `done:${r.id}` }, { text: "+10 mnt", data: `snz:${r.id}:10` }]]);
+  expect(sent.at(-1)!.text).toContain("Reply pesan ini dengan angka:");
+  const outId = `out${sent.length}`;
+  const reply = (text: string, stanzaId = outId) => msg({ remoteJid: "1203@g.us", participant: "555@lid" }, undefined, { pushName: "Evan", message: { extendedTextMessage: { text, contextInfo: { participant: "777@lid", stanzaId, quotedMessage: { conversation: "⏰ Diskusi logo" } } } } });
+
+  await w.handle(reply("2"));
+  expect(sent.at(-1)!.text).toContain("ditunda");
+  expect(sent.at(-1)!.text).toContain("oleh Evan");
+  await w.handle(reply("1"));
+  expect(sent.at(-1)!.text).toContain("ditandai selesai");
+  expect(a.items.get(r.id)!.status).toBe("done");
+  expect(p.reqs).toHaveLength(0);
+
+  // tombol palsu yang menunjuk item pribadi pemilik → ditolak
+  await w.send(gchat, "x", [[{ text: "Selesai", data: `done:${mine.id}` }]]);
+  await w.handle(reply("1", `out${sent.length}`));
+  expect(sent.at(-1)!.text).toContain("tidak ditemukan");
+  expect(a.items.get(mine.id)!.status).toBe("pending");
+
+  // reply biasa (bukan angka) ke pesan bertombol → tetap ke model
+  await w.handle(reply("ini jam berapa ya?"));
+  expect(p.reqs).toHaveLength(1);
 });
