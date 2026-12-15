@@ -382,7 +382,8 @@ export async function baileysSocket(cfg: Pick<Config, "homeDir">): Promise<WaSoc
  * kode di HP → server memutus dengan restartRequired (515) → sambung ulang → "open" = tertaut.
  */
 export async function loginWhatsApp(cfg: Pick<Config, "homeDir">, phone: string, log: (s: string) => void = console.log, timeoutMs = 5 * 60_000): Promise<string> {
-  const digits = phone.replace(/\D/g, "");
+  // 08xx (format lokal Indonesia) → 628xx
+  const digits = phone.replace(/\D/g, "").replace(/^0(?=8)/, "62");
   if (digits.length < 8 || digits.length > 15) throw new Error("nomor tidak valid — pakai format internasional tanpa +, mis. 628123456789");
   if (waLoggedIn(cfg)) throw new Error("WhatsApp sudah tertaut. Untuk ganti nomor: pralite logout whatsapp, lalu login lagi");
   waLogout(cfg); // sisa login yang gagal
