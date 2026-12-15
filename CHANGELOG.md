@@ -6,6 +6,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Diperbaiki
+- Kabar proaktif (mis. hasil delegasi) untuk chat terminal `cli` tidak lagi dikirim ke API Telegram saat `pralite assistant` jalan dengan Telegram — sebelumnya gagal "chat not found" dan dicoba ulang tiap tick; sekarang dicetak ke log/konsol.
+
 ## [0.15.0] — 2026-12-15
 
 Bot WhatsApp grup kini punya **memori sendiri per grup**.

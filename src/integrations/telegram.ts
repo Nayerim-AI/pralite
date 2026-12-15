@@ -78,7 +78,11 @@ export class Telegram implements Notifier {
 
   private bot?: string;
 
+  /** notifier sebelumnya (konsol) — untuk chat non-Telegram seperti "cli" */
+  private fallback?: Notifier;
+
   start() {
+    if (this.a.notifier !== this) this.fallback = this.a.notifier;
     this.a.notifier = this;
     void this.api("getMe", {})
       .then((me) => {
@@ -126,11 +130,15 @@ export class Telegram implements Notifier {
   }
 
   async send(chatId: string, text: string, buttons?: Button[][]) {
+    // chat non-Telegram (mis. "cli" dari `pralite chat`/outbox) tidak punya ID Telegram → jangan ke API (400 "chat not found",
+    // kabar delegasinya dicoba ulang terus); teruskan ke notifier sebelumnya (konsol)
+    if (!/^-?\d+$/.test(chatId)) return this.fallback?.send(chatId, text, buttons);
     return sendTelegramMessage(this.token, chatId, text, buttons, this.fetcher);
   }
 
   /** kirim file lokal sebagai dokumen (multipart, maks 50 MB menurut Bot API) */
   async sendFile(chatId: string, path: string, caption?: string) {
+    if (!/^-?\d+$/.test(chatId)) return;
     const f = Bun.file(path);
     const form = new FormData();
     form.append("chat_id", chatId);
