@@ -275,6 +275,23 @@ describe("whatsapp grup", () => {
     }));
     expect(JSON.stringify(p.reqs.at(-1)!.messages)).toContain("[Budi]: founder kita @Youhan ya");
     expect(sent.at(-1)).toMatchObject({ text: "Siap, @888 founder.", mentions: ["888@lid"] });
+    // reply ke pesan bot tanpa tag → dijawab; reply ke anggota lain + tag → kutipan ikut
+    await w.handle(msg({ remoteJid: "1203@g.us", participant: "555@lid" }, undefined, {
+      pushName: "Budi",
+      message: { extendedTextMessage: { text: "besok aja", contextInfo: { participant: "777@lid", quotedMessage: { conversation: "Siap" } } } },
+    }));
+    expect(JSON.stringify(p.reqs.at(-1)!.messages)).toContain("[Budi]: besok aja");
+    await w.handle(msg({ remoteJid: "1203@g.us", participant: "555@lid" }, undefined, {
+      pushName: "Budi",
+      message: { extendedTextMessage: { text: "@777 ingetin ini", contextInfo: { mentionedJid: ["777@lid"], participant: "888@lid", quotedMessage: { conversation: "rapat jumat jam 3" } } } },
+    }));
+    expect(JSON.stringify(p.reqs.at(-1)!.messages)).toContain('membalas pesan Youhan: \\"rapat jumat jam 3\\"');
+    const n = p.reqs.length;
+    await w.handle(msg({ remoteJid: "1203@g.us", participant: "555@lid" }, undefined, {
+      pushName: "Budi",
+      message: { extendedTextMessage: { text: "oke", contextInfo: { participant: "888@lid", quotedMessage: { conversation: "x" } } } },
+    }));
+    expect(p.reqs.length).toBe(n); // reply ke anggota lain tanpa tag → diam
     a.chat = orig;
 
     // perintah pribadi tidak jalan di grup

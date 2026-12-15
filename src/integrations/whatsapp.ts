@@ -55,19 +55,29 @@ export function waGroupAllowed(allow: string[] | undefined, jid: string): boolea
   return (allow ?? []).some((g) => String(g).trim().replace(/@g\.us$/, "") === id);
 }
 
-/** ID mention di pesan (contextInfo.mentionedJid), dari jenis pesan apa pun */
-export function mentionedJids(m: any): string[] {
+/** contextInfo pesan (mention, kutipan), dari jenis pesan apa pun */
+function contextInfo(m: any): any {
   let msg = m?.message;
   for (let i = 0; i < 3 && msg; i++) {
     const inner = msg.ephemeralMessage?.message ?? msg.viewOnceMessage?.message ?? msg.viewOnceMessageV2?.message ?? msg.documentWithCaptionMessage?.message;
     if (!inner) break;
     msg = inner;
   }
-  for (const v of Object.values(msg ?? {}) as any[]) {
-    const list = v?.contextInfo?.mentionedJid;
-    if (Array.isArray(list) && list.length) return list.filter((x) => typeof x === "string");
-  }
-  return [];
+  for (const v of Object.values(msg ?? {}) as any[]) if (v?.contextInfo) return v.contextInfo;
+  return undefined;
+}
+
+/** ID mention di pesan (contextInfo.mentionedJid) */
+export function mentionedJids(m: any): string[] {
+  const list = contextInfo(m)?.mentionedJid;
+  return Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
+}
+
+/** pesan yang dibalas (reply): pengirim + teksnya */
+export function quotedOf(m: any): { participant?: string; text?: string } | undefined {
+  const c = contextInfo(m);
+  if (!c?.quotedMessage) return undefined;
+  return { participant: c.participant ?? undefined, text: messageText({ message: c.quotedMessage }) ?? undefined };
 }
 
 /** chat pribadi dengan orang (bukan grup/status/broadcast/channel) */
@@ -261,10 +271,12 @@ export class WhatsApp {
   /** pesan menyebut bot? (mention berisi nomor atau LID bot) */
   private mentionsMe(m: any): boolean {
     const me = [this.sock?.user?.id, this.sock?.user?.lid].map(parseJid).filter(Boolean).map((j) => j!.user);
-    return mentionedJids(m).some((j) => me.includes(parseJid(j)?.user ?? "\0"));
+    const isMe = (j?: string | null) => me.includes(parseJid(j)?.user ?? "\0");
+    // di-@mention, atau membalas (reply) pesan bot
+    return mentionedJids(m).some(isMe) || isMe(quotedOf(m)?.participant);
   }
 
-  /** pesan di grup: hanya grup yang diizinkan, hanya kalau bot di-@mention; tanpa perintah pribadi & tanpa tombol */
+  /** pesan di grup: hanya grup yang diizinkan, hanya kalau bot di-@mention atau pesannya di-reply; tanpa perintah pribadi & tanpa tombol */
   private async handleGroup(m: any) {
     const key = m.key;
     const gid: string = key.remoteJid;
@@ -298,13 +310,20 @@ export class WhatsApp {
       if (name) text = text.split(`@${u}`).join(`@${name}`);
     }
     if (!text) return;
+    // reply ke pesan anggota lain + tag bot → sertakan pesan yang dibalas (pesan bot sendiri sudah ada di riwayat)
+    const q = quotedOf(m);
+    const qUser = parseJid(q?.participant)?.user;
+    if (q?.text && qUser && !me.includes(qUser)) {
+      const qName = (members[qUser]?.name ?? "anggota").replace(/[\[\]\n]/g, "");
+      text = `(membalas pesan ${qName}: "${q.text.replace(/\s+/g, " ").slice(0, 500)}") ${text}`;
+    }
     try { await this.sock?.readMessages?.([key]); } catch {}
     const who = String(m.pushName || parseJid(key.participantAlt ?? key.participant)?.user || "anggota").replace(/[\[\]\n]/g, "").slice(0, 40);
     if (/^\/new\b/i.test(text)) {
       await this.a.newSession(chatId);
       return this.send(chatId, "🧹 Oke, obrolan baru di grup ini.", undefined, m);
     }
-    if (/^\/(help|start)\b/i.test(text)) return this.send(chatId, "Mention gua + pertanyaan, mis. “@bot cuaca Jakarta hari ini?”. /new — mulai obrolan baru.", undefined, m);
+    if (/^\/(help|start)\b/i.test(text)) return this.send(chatId, "Mention gua + pertanyaan (mis. “@bot cuaca Jakarta hari ini?”), atau reply pesan gua. /new — mulai obrolan baru.", undefined, m);
     await this.typing(gid, async () => {
       const reply = await this.a.chat(chatId, `[${who}]: ${text}`, "whatsapp_group");
       if (!reply) return;
