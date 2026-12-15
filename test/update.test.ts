@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyUpdate, exec, planUpdate, praliteUnits, releasesBetween, restartUnits, type Exec } from "../src/update.ts";
+import { applyUpdate, exec, planUpdate, praliteUnits, readHistory, recordUpdate, releasesBetween, restartUnits, rollbackUpdate, type Exec } from "../src/update.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -89,16 +89,49 @@ describe("pralite update", () => {
     expect(() => planUpdate(tmp())).toThrow(/releases/);
   }, 30_000);
 
+  test("rollback: kembali ke commit sebelum update terakhir, riwayat dibersihkan, upstream tetap bisa diambil lagi", () => {
+    const { dev, server } = setup();
+    release(dev, "0.2.0");
+    git(dev, "push", "-q", "origin", "main");
+    const p = planUpdate(server);
+    const noInstall: Exec = (cmd, o) => (cmd[1] === "install" ? { code: 0, out: "", err: "" } : exec(cmd, o));
+    applyUpdate(p, noInstall);
+    const hist = join(tmp(), "update-history.json");
+    recordUpdate(hist, { at: new Date().toISOString(), dir: server, mode: p.mode, branch: p.branch, from: p.from, to: p.to });
+    const r = rollbackUpdate(hist, server, noInstall);
+    expect(r.record.from.version).toBe("0.1.0");
+    expect(git(server, "rev-parse", "HEAD")).toBe(p.from.commit);
+    expect(git(server, "symbolic-ref", "--short", "HEAD")).toBe("main"); // tetap di branch
+    expect(readHistory(hist)).toEqual([]);
+    expect(() => rollbackUpdate(hist, server, noInstall)).toThrow(/belum ada riwayat/);
+    expect(planUpdate(server, { fetch: false }).behind).toBe(1);
+  }, 30_000);
+
   test("restart unit systemd pralite*: user langsung, sistem lewat sudo -n, gagal → perintah manual", () => {
     const fake: Exec = (cmd) => {
       const s = cmd.join(" ");
       if (s.includes("--user list-units")) return { code: 0, out: "pralite-serve.service loaded active running Pralite", err: "" };
       if (s.includes("list-units")) return { code: 0, out: "pralite-assistant.service loaded active running X\n", err: "" };
       if (s.startsWith("sudo -n")) return { code: 1, out: "", err: "sudo: a password is required" };
+      if (s.includes("is-active")) return { code: 0, out: "active", err: "" };
       return { code: 0, out: "", err: "" };
     };
     const units = praliteUnits(fake);
     expect(units).toEqual([{ scope: "user", unit: "pralite-serve.service" }, { scope: "system", unit: "pralite-assistant.service" }]);
-    expect(restartUnits(units, fake)).toEqual({ ok: ["pralite-serve.service"], manual: ["sudo systemctl restart pralite-assistant.service"] });
+    expect(restartUnits(units, fake, { own: "" })).toEqual({ ok: ["pralite-serve.service"], manual: ["sudo systemctl restart pralite-assistant.service"], failed: [] });
+    // semua unit satu panggilan; unit sendiri terakhir & --no-block; unit yang tidak hidup lagi dilaporkan
+    const calls: string[] = [];
+    const fake2: Exec = (cmd) => {
+      const s = cmd.join(" ");
+      calls.push(s);
+      if (s.includes("is-active pralite-worker")) return { code: 3, out: "failed", err: "" };
+      if (s.includes("is-active")) return { code: 0, out: "active", err: "" };
+      return { code: 0, out: "", err: "" };
+    };
+    const three = ["pralite-serve.service", "pralite-assistant.service", "pralite-worker.service"].map((unit) => ({ scope: "user" as const, unit }));
+    const r = restartUnits(three, fake2, { own: "pralite-serve.service" });
+    expect(calls[0]).toBe("systemctl --user restart pralite-assistant.service pralite-worker.service");
+    expect(calls[1]).toBe("systemctl --user restart --no-block pralite-serve.service");
+    expect(r).toEqual({ ok: ["pralite-assistant.service", "pralite-serve.service"], manual: [], failed: ["pralite-worker.service"] });
   }, 30_000);
 });

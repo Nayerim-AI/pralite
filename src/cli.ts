@@ -20,9 +20,15 @@ const HELP = `pralite ${VERSION} — agent harness ringan
 
   pralite version                           tampilkan versi
   pralite whatsnew [versi]                  yang baru di versi ini (atau sejak <versi>)
-  pralite update [--dry-run] [--tag] [--restart]   perbarui kode Pralite (git): branch → fast-forward ke upstream,
-                                            detached/--tag → tag rilis terbaru; --restart = restart unit systemd pralite*
+  pralite update [--dry-run] [--tag] [--restart] [--no-backup]   perbarui kode Pralite (git): branch → fast-forward ke
+                                            upstream, detached/--tag → tag rilis terbaru; backup data dulu; --restart = restart
+                                            unit systemd pralite* lalu cek hidup lagi
+  pralite update --rollback [--restart]     kembalikan kode ke versi sebelum update terakhir
 
+  pralite backup [--out DIR] [--keep 7]      arsip .tar.gz: snapshot DB, ~/.pralite, memori & beads semua workspace
+  pralite backup list                       daftar backup
+  pralite maintenance                       bersihkan percakapan agen lama (retention.days), arsipkan bead, VACUUM
+  pralite doctor [--offline]                cek config, DB, login provider (dicoba sungguhan), sandbox, disk, asisten
   pralite serve [--port 18790] [--host H]   gateway + dashboard + watcher + scheduler (+ bot Discord)
                                             --host selain 127.0.0.1 otomatis pakai token
   pralite login chatgpt                     Sign in with ChatGPT (pakai ChatGPT plan)
@@ -93,6 +99,11 @@ const { values: o, positionals: a } = parseArgs({
     "dry-run": { type: "boolean" },
     tag: { type: "boolean" },
     restart: { type: "boolean" },
+    rollback: { type: "boolean" },
+    "no-backup": { type: "boolean" },
+    offline: { type: "boolean" },
+    keep: { type: "string" },
+    out: { type: "string" },
     version: { type: "boolean", short: "v" },
   },
 });
@@ -104,7 +115,7 @@ const cfg = (() => {
     return loadConfig(o.workspace ?? process.cwd());
   } catch (e: any) {
     configError = e?.message ?? String(e);
-    if (!["version", "update", "whatsnew", "doctor", undefined].includes(a[0]) && !o.version && !o.help) {
+    if (!["version", "update", "whatsnew", "doctor", "backup", undefined].includes(a[0]) && !o.version && !o.help) {
       console.error(`✗ ${configError}`);
       process.exit(2);
     }
@@ -115,12 +126,47 @@ const cfg = (() => {
 const warnConfig = () => { for (const w of cfg.warnings ?? []) console.error(`⚠ config: ${w}`); };
 const store = new AuthStore(cfg.authFile);
 const [cmd, sub, ...rest] = a;
+// proses jangka panjang: satu promise yang lupa di-catch (provider, Discord, kirim Telegram) tidak boleh
+// mematikan gateway/asisten — dicatat ke stderr (journald) lalu jalan terus
+if (cmd === "serve" || cmd === "assistant") {
+  process.on("unhandledRejection", (e: any) => console.error(`⚠ unhandled rejection: ${e?.stack ?? e}`));
+  process.on("uncaughtException", (e: any) => console.error(`⚠ uncaught exception: ${e?.stack ?? e}`));
+}
 
 async function update() {
   const { CODE_DIR } = await import("./sysinfo.ts");
-  const { applyUpdate, planUpdate, praliteUnits, releasesBetween, restartUnits } = await import("./update.ts");
+  const { applyUpdate, planUpdate, praliteUnits, recordUpdate, releasesBetween, restartUnits, rollbackUpdate } = await import("./update.ts");
   const { whatsNewText } = await import("./whatsnew.ts");
   const short = (c: string) => c.slice(0, 7);
+  const histFile = join(cfg.homeDir, "update-history.json");
+  const restart = () => {
+    const units = praliteUnits();
+    if (!units.length) return console.log("Restart semua proses Pralite (serve & assistant) supaya kode baru dipakai.");
+    if (!o.restart)
+      return console.log(`Restart supaya kode baru dipakai: pralite update --restart, atau\n  ${units.map((u) => (u.scope === "user" ? `systemctl --user restart ${u.unit}` : `sudo systemctl restart ${u.unit}`)).join("\n  ")}`);
+    const r = restartUnits(units);
+    if (r.ok.length) console.log(`✓ Direstart: ${r.ok.join(", ")}`);
+    if (r.failed.length) {
+      console.log(`✗ Tidak hidup lagi setelah restart: ${r.failed.join(", ")} — cek: journalctl -u ${r.failed[0]} -n 50 (rollback: pralite update --rollback --restart)`);
+      process.exitCode = 1;
+    }
+    if (r.manual.length) {
+      console.log(`Belum bisa direstart otomatis (butuh sudo) — jalankan:\n  ${r.manual.join("\n  ")}`);
+      process.exitCode = 1;
+    }
+  };
+  if (o.rollback) {
+    try {
+      const r = rollbackUpdate(histFile, CODE_DIR);
+      console.log(`✓ Kode dikembalikan ke v${r.record.from.version} (${short(r.record.from.commit)})${r.installed ? " · dependensi dipasang ulang" : ""}`);
+      if (r.record.backup) console.log(`  Data tidak diubah. Kalau perlu memulihkan data sebelum update: ${r.record.backup} (lihat README → Backup & pulihkan)`);
+    } catch (e: any) {
+      console.error(`✗ ${e.message}`);
+      process.exitCode = 1;
+      return;
+    }
+    return restart();
+  }
   let p;
   try {
     p = planUpdate(CODE_DIR, { tag: !!o.tag });
@@ -133,6 +179,22 @@ async function update() {
   if (p.upToDate) return console.log(`✓ Sudah terbaru: v${p.from.version} (${short(p.from.commit)}, ${where}).`);
   console.log(`Update tersedia (${where}): v${p.from.version} ${short(p.from.commit)} → v${p.to.version} ${short(p.to.commit)} · ${p.behind} commit baru`);
   if (o["dry-run"]) return console.log("Jalankan `pralite update` untuk memasang.");
+  // snapshot data dulu: migrasi DB versi baru tidak bisa dibatalkan dengan rollback kode saja
+  let snapshot: string | undefined;
+  if (!o["no-backup"]) {
+    try {
+      const { backup } = await import("./backup.ts");
+      const { listWorkspaces } = await import("./assistant/workspaces.ts");
+      let workspaces: Record<string, string> = {};
+      try { workspaces = listWorkspaces(cfg); } catch {}
+      snapshot = backup(cfg, { workspaces, label: `pre-${p.from.version}`, keep: Number(o.keep ?? 7) }).file;
+      console.log(`✓ Backup sebelum update: ${snapshot}`);
+    } catch (e: any) {
+      console.error(`✗ backup sebelum update gagal: ${e.message} — update dibatalkan (lewati dengan --no-backup)`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   let installed = false;
   try {
     installed = applyUpdate(p).installed;
@@ -141,21 +203,15 @@ async function update() {
     process.exitCode = 1;
     return;
   }
-  console.log(`✓ Kode diperbarui ke v${p.to.version} (${short(p.to.commit)})${installed ? " · dependensi dipasang ulang (bun install)" : ""}`);
+  try {
+    recordUpdate(histFile, { at: new Date().toISOString(), dir: CODE_DIR, mode: p.mode, ...(p.branch ? { branch: p.branch } : {}), from: p.from, to: p.to, ...(snapshot ? { backup: snapshot } : {}) });
+  } catch {}
+  console.log(`✓ Kode diperbarui ke v${p.to.version} (${short(p.to.commit)})${installed ? " · dependensi dipasang ulang (bun install)" : ""} · batalkan: pralite update --rollback`);
   if (p.to.version !== p.from.version) {
     const rel = releasesBetween(CODE_DIR, p.from.version, p.to.version);
     if (rel.length) console.log(`\n${whatsNewText(rel, 6000)}\n`);
   }
-  const units = praliteUnits();
-  if (!units.length) return console.log("Restart semua proses Pralite (serve & assistant) supaya kode baru dipakai.");
-  if (!o.restart)
-    return console.log(`Restart supaya kode baru dipakai: pralite update --restart, atau\n  ${units.map((u) => (u.scope === "user" ? `systemctl --user restart ${u.unit}` : `sudo systemctl restart ${u.unit}`)).join("\n  ")}`);
-  const r = restartUnits(units);
-  if (r.ok.length) console.log(`✓ Direstart: ${r.ok.join(", ")}`);
-  if (r.manual.length) {
-    console.log(`Belum bisa direstart otomatis (butuh sudo) — jalankan:\n  ${r.manual.join("\n  ")}`);
-    process.exitCode = 1;
-  }
+  restart();
 }
 
 async function main() {
@@ -166,6 +222,33 @@ async function main() {
   }
   if (cmd === "update") return update();
   if (!cmd || o.help) return console.log(HELP);
+  if (cmd === "backup") {
+    const { backup, backupDir, listBackups } = await import("./backup.ts");
+    if (sub === "list") return console.log(listBackups(o.out ?? backupDir(cfg)).join("\n") || "(belum ada backup)");
+    const { listWorkspaces } = await import("./assistant/workspaces.ts");
+    let workspaces: Record<string, string> = {};
+    try { workspaces = listWorkspaces(cfg); } catch {}
+    const r = backup(cfg, { out: o.out, keep: o.keep ? Number(o.keep) : undefined, workspaces });
+    console.log(`✓ ${r.file} (${(r.bytes / 1e6).toFixed(1)} MB) · workspace: ${r.workspaces.length}${r.removed.length ? ` · ${r.removed.length} backup lama dihapus` : ""}`);
+    return console.log("  Berisi kredensial (auth.json) — simpan di tempat aman. Pulihkan: lihat README → Backup & pulihkan.");
+  }
+  if (cmd === "maintenance") {
+    const { maintain } = await import("./maintenance.ts");
+    const hm = new Harness(cfg);
+    try {
+      const r = maintain(hm);
+      return console.log(`✓ perawatan: ${r.messages} pesan agen lama dihapus · ${r.outbox} outbox · ${r.archived} bead diarsipkan · ${r.vacuumed ? "DB dipadatkan (VACUUM)" : "VACUUM tidak perlu"}`);
+    } finally {
+      hm.db.close();
+    }
+  }
+  if (cmd === "doctor") {
+    const { doctor, formatChecks } = await import("./doctor.ts");
+    const checks = await doctor(cfg, { configError: configError ?? undefined, online: !o.offline });
+    console.log(formatChecks(checks));
+    if (checks.some((c) => c.level === "fail")) process.exitCode = 1;
+    return;
+  }
 
   if (cmd === "login") {
     if (sub === "chatgpt") {
@@ -330,6 +413,7 @@ async function main() {
     markLifecycleOnline(h.db, "gateway", lifecycleStartedAt);
     const lifecycleHeartbeat = setInterval(() => touchLifecycle(h.db, "gateway"), 30_000);
     warnConfig();
+    (await import("./events.ts")).Bus.logToStderr = true;
     h.start();
     try {
       const { addWorkspace } = await import("./assistant/workspaces.ts");
@@ -374,11 +458,32 @@ async function main() {
       workspace: cfg.workspace,
       dashboardUrl: shown === "<ip-mesin>" ? undefined : `http://${shown}:${s.port}/`,
     })));
+    // peringatan operasional (provider ditolak, semua provider gagal, batas harian, asisten mati) → Telegram/Discord
+    const { alertDue, alertFor } = await import("./alerts.ts");
+    h.bus.on((e) => {
+      const al = alertFor(e);
+      if (al && alertDue(h.db, al.key)) void sendBestEffort(lifecycleSinks(al.text));
+    });
+    const { getChannelState } = await import("./channels.ts");
+    const { assistantDb } = await import("./monitor.ts");
+    let asstDown = false;
+    const asstWatch = setInterval(() => {
+      try {
+        const hb = getChannelState(assistantDb(h), "assistant");
+        if (!hb || hb.status === "stopped") return void (asstDown = false); // tidak dipakai / dimatikan sengaja
+        const age = Date.now() - hb.at;
+        if (age > 5 * 60_000 && !asstDown) {
+          asstDown = true;
+          h.bus.emit("assistant.down", {}, { age_min: Math.round(age / 60_000) });
+        } else if (age < 120_000) asstDown = false;
+      } catch {}
+    }, 60_000);
     let byeStarted = false;
     const bye = async (signal: string) => {
       if (byeStarted) return;
       byeStarted = true;
       clearInterval(lifecycleHeartbeat);
+      clearInterval(asstWatch);
       markLifecycleStopped(h.db, "gateway", lifecycleStartedAt, signal);
       await sendBestEffort(lifecycleSinks(formatLifecycleShutdown({
         kind: "gateway",
@@ -543,6 +648,7 @@ async function main() {
 async function runAssistant(mode: "assistant" | "chat") {
   const { Assistant } = await import("./assistant/assistant.ts");
   const a = Assistant.load();
+  if (mode === "assistant") (await import("./events.ts")).Bus.logToStderr = true;
   if (mode === "assistant") for (const w of [...(cfg.warnings ?? []), ...(a.cfg.warnings ?? [])].filter((x, i, arr) => arr.indexOf(x) === i)) console.error(`⚠ config: ${w}`);
   const consoleNotifier = { send: async (_chat: string, text: string, buttons?: { text: string; data: string }[][]) => console.log(`\n${text}${buttons?.length ? `\n  [tombol] ${buttons.flat().map((b) => `${b.text} → /act ${b.data}`).join("  ")}` : ""}`) };
   a.notifier = consoleNotifier;

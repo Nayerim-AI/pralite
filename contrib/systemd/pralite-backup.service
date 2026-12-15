@@ -1,0 +1,10 @@
+# Backup harian (dipicu pralite-backup.timer). Arsip di ~/.pralite/backups, 7 terakhir disimpan.
+[Unit]
+Description=Pralite backup
+
+[Service]
+Type=oneshot
+ExecStart=%h/.bun/bin/bun %h/Projects/pralite/src/cli.ts backup --keep 7
+Environment=PATH=%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Nice=10
+IOSchedulingClass=idle

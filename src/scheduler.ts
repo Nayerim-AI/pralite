@@ -8,6 +8,7 @@
  * - Heartbeat (opsional, heartbeat.everyMin > 0): baca HEARTBEAT.md tiap N menit;
  *   kalau agen menjawab HEARTBEAT_OK, run-nya dibuang (tidak menambah riwayat).
  */
+import { maybeMaintain } from "./maintenance.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runAgent } from "./agent/loop.ts";
@@ -32,6 +33,11 @@ export class Scheduler {
     try {
       await this.fireDue();
       await this.heartbeat();
+      try {
+        maybeMaintain(this.h);
+      } catch (e: any) {
+        this.h.bus.emit("maintenance.error", {}, { error: e?.message ?? String(e) });
+      }
     } catch (e) {
       this.h.bus.emit("scheduler.error", {}, { error: String(e) });
     } finally {
@@ -57,13 +63,13 @@ export class Scheduler {
         if (["waiting", "needs_review", "done"].includes(goal.status)) h.goals.setStatus(goal.id, "active");
         if (goal.status !== "paused") void h.goals.start(goal.id);
       } else {
-        void runAgent(h, {
+        runAgent(h, {
           kind: "followup",
           toolset: "followup",
           ...h.goals.prompt("followup"),
           prompt: `Follow-up terjadwal jatuh tempo (${f.id}): ${f.note}`,
           beadId: bead?.id,
-        });
+        }).catch((e) => h.bus.emit("scheduler.error", {}, { error: `follow-up ${f.id}: ${e?.message ?? e}` }));
       }
     }
   }

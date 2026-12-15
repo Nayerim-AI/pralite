@@ -6,6 +6,44 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+Pengerasan untuk produksi: keamanan dashboard & tool agen, proses yang pulih sendiri setelah gangguan, rem biaya,
+serta backup, pemantauan, dan update yang bisa dibatalkan.
+
+### Perlu diperhatikan saat upgrade
+- Login dashboard lewat token sekarang menyimpan **cookie sesi bertanda tangan**; cookie `pralite_token` lama tidak diterima lagi → buka sekali `http://<ip>:18790/?token=<token>` atau login dengan PIN.
+- PIN **baru** minimal 6 digit (PIN lama 4–5 digit tetap bisa dipakai login).
+- `pralite.config.json` di workspace tidak bisa lagi mengubah `gateway`, `discord`, `telegram`, `assistant`, `pricing`, sandbox (`tools.sandbox*`), `tools.web.allowPrivate`/`searxngUrl`/`braveKey`, `provider.opencodeGo.baseUrl`, maupun menyalakan `tools.shell` — atur di `~/.pralite/config.json`. Kunci yang diabaikan / salah ketik / bertipe salah dicetak sebagai peringatan saat start (`pralite doctor` juga menampilkannya). JSON config yang rusak sekarang menghentikan start dengan pesan yang menyebut file-nya (sebelumnya diam-diam diabaikan).
+- Delegasi dengan perintah cek (`check_cmd`) selalu minta konfirmasi, walau profile worker-nya tanpa shell.
+- Goal yang jalan bersamaan dibatasi 3 (`goal.maxConcurrent`), tambahan budget otomatis maksimal 3 kali (`goal.maxBudgetExtensions`).
+
+### Keamanan
+- Dashboard: celah XSS di renderer markdown (URL di dalam tautan bisa menyisipkan atribut) ditutup; Content-Security-Policy tanpa script inline, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`.
+- Tool file agen: symlink yang mengarah ke luar workspace (atau rusak) ditolak saat baca & tulis; `.git` tidak bisa ditulis lewat `write_file`. Git yang dijalankan harness di host (dashboard, `git_diff`, notebook) mematikan `core.fsmonitor`, hooks, `ext::`, textconv & external diff — `.git/config` buatan agen tidak bisa menjalankan program di host. Di sandbox bwrap/docker `.git/config` & `.git/hooks` read-only, dan file kredensial lain (`.git-credentials`, `.netrc`, `.npmrc`, `~/.claude`, `~/.docker`, `~/.kube`, gcloud, gnupg) ikut ditutup; env berbau rahasia (`*_TOKEN`, `*_SECRET`, `*_API_KEY`, …) tidak diwariskan ke shell.
+- `web_fetch`: semua alamat hasil DNS diperiksa (nama publik yang mengarah ke 127.0.0.1/10.x, DNS rebinding, IPv4-in-IPv6, multicast, `.lan`, titik di akhir nama) — jaringan lokal tetap tertutup.
+- Login: batas percobaan gagal global lintas IP (selain per IP), body `/api/login` maks 4 KB, koneksi menganggur ditutup, path workspace tidak lagi tampil di halaman login, arsip unduhan folder tidak menyertakan token/DB/`.git`.
+
+### Diperbaiki
+- Internet putus / DNS gagal / koneksi diputus di tengah jawaban dianggap gangguan sementara: provider berikutnya dicoba, lalu goal menunggu dan dicoba lagi otomatis — tidak lagi langsung "gagal". Berlaku juga untuk Claude Code CLI ("Connection error") dan refresh token ChatGPT saat server OpenAI 5xx.
+- Setelah restart/mati listrik: worker untuk delegasi yang masih berjalan dihidupkan lagi, pesan dashboard yang sedang diproses diantre ulang (bukan hilang), dan kabar delegasi yang belum sempat terkirim dikirim ulang. Kabar delegasi yang gagal terkirim (Telegram/internet putus) dicoba lagi tiap 10 menit; event yang sudah terpangkas tidak lagi membuat kabar "selesai" hilang.
+- `.beads/issues.jsonl` dan `auth.json` aman ditulis beberapa proses sekaligus (kunci file, baca ulang sebelum mengubah, tulis atomik) — sebelumnya serve, asisten, dan worker bisa saling menimpa langkah/kredensial. `auth.json` yang rusak tidak lagi ditimpa kosong; refresh token ChatGPT diserialisasi lintas proses.
+- Proses yang lease goal-nya direbut proses lain berhenti mengerjakan goal itu (tidak dikerjakan dobel); run tidak lagi ditandai mati hanya karena heartbeat telat sebentar.
+- Shell agen: timeout/abort membunuh seluruh grup proses (termasuk proses latar), kontainer docker ikut dihentikan, output dibatasi 1 MB per stream.
+- Goal "menunggu" tanpa follow-up & tanpa jadwal bangun tidak lagi diam selamanya — dieskalasi ke user.
+- Reminder tidak terkirim dua kali kalau pencatatan sesudah kirim gagal. Ringkasan sesi & kabar delegasi diberi batas waktu dan tidak lagi menahan reminder.
+- Bot Discord menyambung ulang kalau heartbeat tidak dibalas (koneksi zombie setelah Wi-Fi/NAT putus), dengan jeda bertahap; status "dijeda" ikut dilaporkan.
+- `unhandledRejection` / `uncaughtException` di `serve`/`assistant` dicatat ke log, tidak mematikan proses.
+- Git di dashboard dibatasi waktu dan tidak mengambil kunci index (tidak bertabrakan dengan git agen). Laporan pemakaian di dashboard di-cache 30 detik dan memakai indeks baru.
+
+### Ditambahkan
+- **Rem biaya**: budget goal dicek di setiap langkah (run dihentikan di tengah dan bisa dilanjutkan), tambahan budget otomatis dibatasi (`goal.maxBudgetExtensions`), batas token harian (`goal.dailyTokenLimit`), batas goal bersamaan (`goal.maxConcurrent`), batas 40 panggilan web per run dan penolakan panggilan web yang sama persis berulang.
+- **Peringatan** ke Telegram & Discord: provider menolak login, semua provider gagal, batas token harian tercapai, proses asisten mati > 5 menit. Peringatan & error ditulis ke journald dengan awalan `[pralite]`.
+- `pralite doctor`: cek config, DB, login provider (dicoba sungguhan), sandbox, disk, unit systemd, proses asisten.
+- `GET /healthz` tanpa login untuk monitor uptime.
+- `pralite backup` (+ `backup list`): satu arsip berisi snapshot DB konsisten, `~/.pralite`, dan data semua workspace terdaftar; 7 terakhir disimpan. `pralite update` membuat backup dulu.
+- `pralite update --rollback`: kode kembali ke versi sebelum update terakhir. `--restart` me-restart semua unit sekaligus (unit tempat perintah berjalan paling akhir) lalu mengecek unit-nya hidup lagi.
+- Perawatan harian otomatis (`retention.days`, default 30; `pralite maintenance` untuk manual): percakapan agen goal lama dihapus, epic selesai diarsipkan ke `.beads/archive.jsonl`, VACUUM kalau perlu.
+- Contoh unit systemd di `contrib/systemd/` (serve, assistant, backup harian).
+
 ## [0.14.0] — 2026-12-15
 
 Asisten hadir di WhatsApp — chat pribadi dan grup (dengan reminder, todo, catatan milik grup), bisa melihat dan menyimpan gambar — plus akses per channel dengan batas delegasi, dan `pralite update` untuk memperbarui tanpa git manual.
