@@ -405,7 +405,7 @@ export async function loginWhatsApp(cfg: Pick<Config, "homeDir">, phone: string,
       sock = B.default({ auth: state, logger: waLogger(), markOnlineOnConnect: false, syncFullHistory: false, shouldSyncHistoryMessage: () => false });
       sock.ev.on("creds.update", saveCreds);
       sock.ev.on("connection.update", async (u: any) => {
-        if ((u.qr || u.connection === "connecting") && !asked && !state.creds.registered) {
+        if (u.qr && !asked && !state.creds.registered) { // qr = websocket & handshake siap
           asked = true;
           try {
             const code: string = await sock.requestPairingCode(digits);
