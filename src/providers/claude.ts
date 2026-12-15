@@ -16,6 +16,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AuthStore } from "./auth-store.ts";
+import { pickImages } from "./images.ts";
 import { ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider } from "./types.ts";
 
 type Beta = Anthropic.Beta.Messages.BetaMessageParam;
@@ -105,8 +106,13 @@ export class ClaudeProvider implements Provider {
       if (last?.role === role && Array.isArray(last.content)) (last.content as Block[]).push(...blocks);
       else out.push({ role, content: [...blocks] });
     };
+    const imgs = pickImages(messages);
     for (const m of messages) {
-      if (m.role === "user") push("user", [{ type: "text", text: m.content || "(kosong)" }]);
+      if (m.role === "user")
+        push("user", [
+          { type: "text", text: m.content || "(kosong)" },
+          ...(imgs.get(m) ?? []).map((i) => ({ type: "image", source: { type: "base64", media_type: i.mime, data: i.data } }) as Block),
+        ]);
       else if (m.role === "tool")
         push("user", [{ type: "tool_result", tool_use_id: m.toolCallId, content: m.content || "(kosong)", ...(m.content.startsWith("ERROR:") ? { is_error: true } : {}) }]);
       else if (m.raw?.provider === "claude") push("assistant", m.raw.content as Block[]);

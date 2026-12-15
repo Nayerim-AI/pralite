@@ -144,6 +144,34 @@ bun src/cli.ts chat "jam 10 ingetin standup"       # coba dari terminal tanpa Te
 - **Sesi**: reset jam 04:00 (zona waktu user), setelah diam 3 jam, atau `/new`. Ringkasan sesi (model murah) dibawa ke sesi berikutnya dan bisa dicari (`search_history`).
 - Perintah: `/today`, `/todo`, `/usage [hari]`, `/new`, `/help`.
 
+### WhatsApp
+
+Asisten yang sama bisa dipakai dari WhatsApp lewat [Baileys](https://github.com/WhiskeySockets/Baileys) (WhatsApp Web multi-device, gratis, tanpa browser). **Tidak resmi** — pakai nomor sekunder, ada risiko nomor diblokir WhatsApp.
+
+```bash
+pralite login whatsapp --phone 628xxxxxxxxx   # nomor BOT; kode pairing diketik di HP: Perangkat tertaut → Tautkan dengan nomor telepon
+# ~/.pralite/config.json
+#   { "whatsapp": { "allowNumbers": ["628<nomor kamu>"] } }
+pralite assistant                              # WhatsApp ikut tersambung kalau sudah tertaut
+pralite logout whatsapp                        # hapus sesi lokal
+```
+
+- Hanya chat pribadi dari `whatsapp.allowNumbers`; grup, status, dan nomor lain diabaikan diam-diam (nomor yang ditolak terlihat di halaman sistem). `whatsapp.enabled: false` mematikan tanpa logout.
+- Tombol (konfirmasi delegasi, snooze reminder) jadi pilihan bernomor — balas `1`, `2`, atau labelnya.
+- Sesi tertaut disimpan di `~/.pralite/whatsapp/auth` (folder 700) — setara password, jangan dibagikan. Satu sesi hanya boleh dipakai satu proses.
+- Teks saja untuk sekarang; voice note/gambar dibalas "kirim sebagai teks".
+- **Grup**: masukkan bot ke grup, lalu isi `whatsapp.allowGroups` dengan ID grupnya (`1203…@g.us`, daftar grup tempat bot berada tampil di kartu WhatsApp halaman sistem). Semua anggota grup bisa bertanya, tapi bot **hanya menjawab kalau di-@mention atau pesannya di-reply** (reply ke pesan anggota lain sambil tag bot → isi pesan yang dibalas ikut terbaca; mention anggota dibaca sebagai nama dan `@Nama` di balasan jadi mention), dan memakai profile `grup`: tanya-jawab + web, plus **reminder, todo, dan catatan milik grup itu sendiri** (reminder dikirim ke grup, tanpa follow-up berulang). Tiap grup terisolasi: grup tidak bisa melihat/mengubah item pribadi pemilik atau grup lain, dan `/today`, `/todo`, serta agenda asisten pribadi tidak menampilkan item grup. Prompt grup tanpa memori, knowledge base, atau info server pemilik. `/today` & `/todo` tidak berlaku di grup.
+- **Notif nyala/mati**: saat asisten nyala, mau berhenti, atau ketahuan sempat mati mendadak, `whatsapp.allowNumbers` dikabari (teks lengkap; matikan dengan `whatsapp.notifyLifecycle: false`). Grup ikut dapat kabar singkat ("🟢 Bot nyala lagi" / "🔴 Bot berhenti sebentar") kalau `whatsapp.notifyLifecycleGroups: true`. Notif mati mendadak baru terkirim saat bot nyala lagi.
+- **Gambar** (chat pribadi & grup): foto/gambar yang dikirim ikut dilihat model (Claude API, ChatGPT, Claude Code CLI; OpenCode Go hanya teks). Di grup, foto yang dikirim tanpa tag ikut terlampir kalau pengirimnya men-tag bot dalam ±3 menit (album lalu "@bot simpan ini"), dan reply ke foto sambil tag juga melampirkan foto itu. Gambar disimpan di `<dataDir>/media` (600) dan bisa ditempel ke catatan (`note_add`/`note_update` `images`) lalu dikirim ulang dengan `image_send`. Hemat token: hanya gambar dari 3 pesan user terakhir (maks 4) yang dikirim ke model; gambar lama cukup jadi penanda teks `[gambar terlampir: img_…]`. Maks 5 MB & 4 gambar per pesan.
+
+### Akses per channel
+
+Tiap channel (Telegram, WhatsApp, Discord, dashboard, terminal) bisa memakai profile asisten berbeda, dan tiap profile chat punya batas delegasi sendiri. Atur di dashboard: **asisten → akses**.
+
+- Default: WhatsApp memakai profile `pribadi`, grup WhatsApp memakai `grup` (reminder, todo, catatan, web — **tanpa** akses ke proyek/worker); channel lain memakai `assistant.profile`.
+- Batas delegasi per profile: boleh/tidak mendelegasikan, workspace mana, worker mana (`profile.json` → `"delegate": { "workspaces": ["a"], "profiles": ["coder"] }`, `null` = semua). Ditegakkan di server, bukan hanya di prompt.
+- Disimpan di `~/.pralite/channel-profiles.json` dan berlaku di pesan berikutnya tanpa restart.
+
 **Sebelum jalan di VPS:** set `tools.sandbox` ke `bwrap` (atau `docker`) di config worker, jalankan sebagai user Unix tanpa sudo, dan biarkan dashboard di `127.0.0.1` (akses lewat SSH tunnel / Tailscale).
 
 ## Menjalankan di server (systemd)

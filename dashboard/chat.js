@@ -3,7 +3,7 @@
 // outbox proses asisten. Pesan yang baru dikirim langsung tampil, disusul indikator "mengetik / menjalankan tool".
 import { $, ago, api, CH_ICON, CH_LABEL, dayKey, dayTitle, esc, get, md, modelOptions, short, stamp, usd } from "./util.js";
 
-const CHANNELS = [["", "semua"], ["telegram", "Telegram"], ["discord", "Discord"], ["cli", "terminal"], ["dashboard", "dashboard"]];
+const CHANNELS = [["", "semua"], ["telegram", "Telegram"], ["whatsapp", "WhatsApp"], ["whatsapp_group", "WA grup"], ["discord", "Discord"], ["cli", "terminal"], ["dashboard", "dashboard"]];
 const VIA = { dashboard: "dari dashboard", discord: "dari Discord" };
 
 export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspector }) {

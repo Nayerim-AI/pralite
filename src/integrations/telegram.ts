@@ -212,7 +212,7 @@ export class Telegram implements Notifier {
       case "today": {
         const { lastBoundary, fmtLocal } = await import("../time.ts");
         const start = lastBoundary(Date.now(), a.tz, 0);
-        const list = a.items.reminders({ from: start, to: start + 864e5 });
+        const list = a.items.reminders({ from: start, to: start + 864e5, scope: "private" });
         return list.length ? `📅 Hari ini:\n${list.map((r) => `• ${fmtLocal(r.due_at!, a.tz, false)} ${r.title}`).join("\n")}` : "📅 Tidak ada reminder hari ini.";
       }
       case "usage": {
@@ -225,7 +225,7 @@ export class Telegram implements Notifier {
         return whatsNewText(whatsNew({ limit: 1 }).releases);
       }
       case "todo": {
-        const list = a.items.todos();
+        const list = a.items.todos("open", "private");
         return list.length ? `📋 Todo:\n${list.map((t) => `• ${t.title}${t.progress ? ` (${t.progress})` : ""}`).join("\n")}` : "📋 Todo kosong.";
       }
     }

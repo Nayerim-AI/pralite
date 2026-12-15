@@ -22,6 +22,30 @@ import { alertTimes, firstOccurrence, nextOccurrence, normalizeRepeat, parseAler
 export type ItemKind = "reminder" | "todo" | "note";
 export type ItemStatus = "pending" | "sending" | "sent" | "done" | "cancelled";
 
+/**
+ * Lingkup daftar item: `{ chat }` = hanya milik chat bersama itu (grup), "private" = milik pemilik (tanpa item grup),
+ * undefined = semua (dashboard, pengiriman).
+ */
+export type ItemScope = { chat: string } | "private" | undefined;
+/** chat bersama (grup WhatsApp): itemnya terpisah dari milik pemilik */
+export const isSharedChat = (chatId: string | null | undefined) => /^wa:[\d-]+@g\.us$/.test(chatId ?? "");
+function scopeSql(s: ItemScope): [string, string[]] {
+  if (!s) return ["", []];
+  if (s === "private") return [" AND (chat_id IS NULL OR chat_id NOT LIKE 'wa:%@g.us')", []];
+  return [" AND chat_id = ?", [s.chat]];
+}
+/** item boleh diakses dari lingkup ini? */
+export function inScope(it: { chat_id: string | null }, s: ItemScope): boolean {
+  if (!s) return true;
+  if (s === "private") return !isSharedChat(it.chat_id);
+  return it.chat_id === s.chat;
+}
+
+/** ID gambar lampiran catatan */
+export const noteImages = (it: { attachments?: string | null }): string[] => {
+  try { const v = JSON.parse(it.attachments ?? "[]"); return Array.isArray(v) ? v.filter((x) => typeof x === "string") : []; } catch { return []; }
+};
+
 export interface Item {
   id: string;
   kind: ItemKind;
@@ -38,6 +62,8 @@ export interface Item {
   progress: string | null;
   tags: string | null;
   chat_id: string | null;
+  /** JSON array ID gambar (catatan) */
+  attachments?: string | null;
   attempts: number;
   retry_at: number;
   claimed_at: number;
@@ -191,13 +217,13 @@ export class Items {
     return this.get(id)!;
   }
 
-  addNote(n: { title: string; body?: string; tags?: string; chatId?: string | null }) {
+  addNote(n: { title: string; body?: string; tags?: string; chatId?: string | null; images?: string[] }) {
     const title = n.title.trim();
     if (!title) throw new Error("judul catatan wajib");
     const id = shortId("n");
     this.db
-      .query("INSERT INTO items (id,kind,title,body,tags,status,chat_id,created_at,updated_at) VALUES (?,'note',?,?,?,'done',?,?,?)")
-      .run(id, title, n.body ?? null, n.tags ?? null, n.chatId ?? null, now(), now());
+      .query("INSERT INTO items (id,kind,title,body,tags,status,chat_id,attachments,created_at,updated_at) VALUES (?,'note',?,?,?,'done',?,?,?,?)")
+      .run(id, title, n.body ?? null, n.tags ?? null, n.chatId ?? null, n.images?.length ? JSON.stringify(n.images) : null, now(), now());
     return this.get(id)!;
   }
 
@@ -207,15 +233,16 @@ export class Items {
     return note;
   }
 
-  updateNote(id: string, patch: { title?: string; body?: string; tags?: string }): Item {
+  updateNote(id: string, patch: { title?: string; body?: string; tags?: string; images?: string[] }): Item {
     const title = patch.title?.trim();
     if (title === "") throw new Error("judul catatan wajib");
-    if (title === undefined && patch.body === undefined && patch.tags === undefined) {
-      throw new Error("isi judul, badan, atau tag yang mau diubah");
+    if (title === undefined && patch.body === undefined && patch.tags === undefined && patch.images === undefined) {
+      throw new Error("isi judul, badan, tag, atau gambar yang mau diubah");
     }
+    const att = patch.images === undefined ? null : JSON.stringify(patch.images);
     const note = this.db.query(
-      "UPDATE items SET title=COALESCE(?,title), body=COALESCE(?,body), tags=COALESCE(?,tags), updated_at=? WHERE id=? AND kind='note' AND status<>'cancelled' RETURNING *",
-    ).get(title ?? null, patch.body ?? null, patch.tags ?? null, now(), id) as Item | null;
+      "UPDATE items SET title=COALESCE(?,title), body=COALESCE(?,body), tags=COALESCE(?,tags), attachments=COALESCE(?,attachments), updated_at=? WHERE id=? AND kind='note' AND status<>'cancelled' RETURNING *",
+    ).get(title ?? null, patch.body ?? null, patch.tags ?? null, att, now(), id) as Item | null;
     if (!note) throw new Error(`catatan ${id} tidak ditemukan`);
     return note;
   }
@@ -295,20 +322,23 @@ export class Items {
     return this.get(id)!;
   }
 
-  reminders(opts: { from?: number; to?: number; includeDone?: boolean } = {}): Item[] {
+  reminders(opts: { from?: number; to?: number; includeDone?: boolean; scope?: ItemScope } = {}): Item[] {
+    const [sw, sp] = scopeSql(opts.scope);
     const rows = this.db
-      .query(`SELECT * FROM items WHERE kind='reminder' ${opts.includeDone ? "" : "AND status IN ('pending','sending')"} AND due_at >= ? AND due_at <= ? ORDER BY due_at`)
-      .all(opts.from ?? 0, opts.to ?? 8.64e15) as Item[];
+      .query(`SELECT * FROM items WHERE kind='reminder' ${opts.includeDone ? "" : "AND status IN ('pending','sending')"} AND due_at >= ? AND due_at <= ?${sw} ORDER BY due_at`)
+      .all(opts.from ?? 0, opts.to ?? 8.64e15, ...sp) as Item[];
     return rows;
   }
 
-  todos(status: "open" | "all" = "open"): Item[] {
+  todos(status: "open" | "all" = "open", scope?: ItemScope): Item[] {
+    const [sw, sp] = scopeSql(scope);
     return this.db
-      .query(`SELECT * FROM items WHERE kind='todo' ${status === "open" ? "AND status='pending'" : ""} ORDER BY created_at`)
-      .all() as Item[];
+      .query(`SELECT * FROM items WHERE kind='todo' ${status === "open" ? "AND status='pending'" : ""}${sw} ORDER BY created_at`)
+      .all(...sp) as Item[];
   }
 
-  searchNotes(q: string, limit = 10): Item[] {
+  searchNotes(q: string, limit = 10, scope?: ItemScope): Item[] {
+    const [sw, sp] = scopeSql(scope);
     const query = q.trim();
     if (!query) return [];
     const terms = [...new Set(query.split(/\s+/))];
@@ -318,9 +348,9 @@ export class Items {
     const matches = terms.map(() => `${text} LIKE ? ESCAPE '\\'`).join(" AND ");
     return this.db.query(
       `SELECT * FROM items WHERE kind='note' AND status<>'cancelled'
-       AND ${matches}
+       AND ${matches}${sw}
        ORDER BY (title = ? COLLATE NOCASE) DESC, updated_at DESC, rowid DESC LIMIT ?`,
-    ).all(...patterns, query, limit) as Item[];
+    ).all(...patterns, ...sp, query, limit) as Item[];
   }
 
   // ---------- pengiriman reminder ----------

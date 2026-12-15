@@ -1,0 +1,750 @@
+/**
+ * Channel WhatsApp untuk asisten lewat Baileys (WhatsApp Web multi-device, TIDAK resmi — pakai nomor sekunder,
+ * ada risiko nomor diblokir WhatsApp).
+ *
+ * - Login sekali: `pralite login whatsapp --phone <nomor-bot>` → kode pairing 8 karakter diketik di HP
+ *   (WhatsApp → Perangkat tertaut → Tautkan dengan nomor telepon). Sesi disimpan di ~/.pralite/whatsapp/auth
+ *   (setara kredensial: folder 700, jangan dibagikan).
+ * - Hanya nomor di `whatsapp.allowNumbers` yang dilayani, hanya chat pribadi (grup, status, channel diabaikan).
+ *   Pesan dari nomor lain diabaikan diam-diam (dicatat di status channel supaya ID-nya bisa ditemukan).
+ * - chat_id asisten = `wa:<jid>` (jid nomor `…@s.whatsapp.net`, atau `…@lid` kalau nomornya tidak diketahui).
+ * - Tombol tidak didukung WhatsApp Web tak resmi → jadi pilihan bernomor; balasan "1"/"jalankan" = tekan tombol.
+ *   Pilihan hanya berlaku untuk pesan bot terakhir di chat itu.
+ * - Koneksi putus → sambung ulang otomatis (backoff); logout dari HP → berhenti, status channel error.
+ */
+import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import type { Assistant, Button } from "../assistant/assistant.ts";
+import { setChannelState } from "../channels.ts";
+import type { Config } from "../config.ts";
+import { kvGet, kvSet } from "../db.ts";
+import { pickButton, waButtons, waChunks, waFormat } from "./wa-format.ts";
+import { isImageMime, MAX_IMAGE_BYTES, saveImage, type ImageRef } from "../assistant/media.ts";
+
+export const waDir = (cfg: Pick<Config, "homeDir">) => join(cfg.homeDir, "whatsapp");
+export const waAuthDir = (cfg: Pick<Config, "homeDir">) => join(waDir(cfg), "auth");
+
+/** sudah pernah login (kredensial tertaut ke akun)? */
+export function waLoggedIn(cfg: Pick<Config, "homeDir">): boolean {
+  try {
+    const c = JSON.parse(readFileSync(join(waAuthDir(cfg), "creds.json"), "utf8"));
+    return !!c?.me?.id;
+  } catch {
+    return false;
+  }
+}
+
+export function waLogout(cfg: Pick<Config, "homeDir">) {
+  rmSync(waAuthDir(cfg), { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- JID
+
+/** "628123:12@s.whatsapp.net" → { user: "628123", server: "s.whatsapp.net" } */
+export function parseJid(jid: string | null | undefined): { user: string; server: string } | null {
+  const m = /^([^@:]+)(?::\d+)?@([\w.]+)$/.exec(jid ?? "");
+  return m ? { user: m[1], server: m[2] } : null;
+}
+const isPn = (j: { server: string } | null) => j?.server === "s.whatsapp.net" || j?.server === "c.us";
+const isLid = (j: { server: string } | null) => j?.server === "lid";
+
+export const isGroupJid = (jid: string | null | undefined) => /^[\d-]+@g\.us$/.test(jid ?? "");
+
+/** grup diizinkan? allowGroups berisi ID grup (`1203…@g.us` atau angkanya saja) */
+export function waGroupAllowed(allow: string[] | undefined, jid: string): boolean {
+  const id = jid.replace(/@g\.us$/, "");
+  return (allow ?? []).some((g) => String(g).trim().replace(/@g\.us$/, "") === id);
+}
+
+/** contextInfo pesan (mention, kutipan), dari jenis pesan apa pun */
+function contextInfo(m: any): any {
+  let msg = m?.message;
+  for (let i = 0; i < 3 && msg; i++) {
+    const inner = msg.ephemeralMessage?.message ?? msg.viewOnceMessage?.message ?? msg.viewOnceMessageV2?.message ?? msg.documentWithCaptionMessage?.message;
+    if (!inner) break;
+    msg = inner;
+  }
+  for (const v of Object.values(msg ?? {}) as any[]) if (v?.contextInfo) return v.contextInfo;
+  return undefined;
+}
+
+/** ID mention di pesan (contextInfo.mentionedJid) */
+export function mentionedJids(m: any): string[] {
+  const list = contextInfo(m)?.mentionedJid;
+  return Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
+}
+
+/** isi pesan setelah membuka pembungkus (pesan sementara, sekali lihat, dokumen ber-caption) */
+function unwrap(msg: any): any {
+  for (let i = 0; i < 3 && msg; i++) {
+    const inner = msg.ephemeralMessage?.message ?? msg.viewOnceMessage?.message ?? msg.viewOnceMessageV2?.message ?? msg.documentWithCaptionMessage?.message;
+    if (!inner) break;
+    msg = inner;
+  }
+  return msg;
+}
+
+/** gambar di pesan (foto, atau dokumen bertipe gambar): mime + ukuran */
+export function imageInfo(message: any): { mime: string; size: number } | undefined {
+  const msg = unwrap(message);
+  const im = msg?.imageMessage ?? (isImageMime(msg?.documentMessage?.mimetype) ? msg.documentMessage : undefined);
+  if (!im) return undefined;
+  return { mime: String(im.mimetype || "image/jpeg").split(";")[0], size: Number(im.fileLength ?? 0) };
+}
+
+/** pesan yang dibalas (reply): pengirim + teksnya */
+export function quotedOf(m: any): { participant?: string; text?: string; id?: string; message?: any } | undefined {
+  const c = contextInfo(m);
+  if (!c?.quotedMessage) return undefined;
+  return { participant: c.participant ?? undefined, text: messageText({ message: c.quotedMessage }) ?? undefined, id: c.stanzaId ?? undefined, message: c.quotedMessage };
+}
+
+/** chat pribadi dengan orang (bukan grup/status/broadcast/channel) */
+export function isPersonalJid(jid: string | null | undefined) {
+  const j = parseJid(jid);
+  return !!j && (isPn(j) || isLid(j));
+}
+
+/**
+ * JID kanonik sebuah chat pribadi: nomor (`…@s.whatsapp.net`) kalau diketahui — dari remoteJid atau remoteJidAlt
+ * (WhatsApp makin sering mengirim ID @lid) — selain itu @lid. Supaya satu orang = satu chat_id yang stabil.
+ */
+export function canonicalJid(key: { remoteJid?: string | null; remoteJidAlt?: string | null }): string | null {
+  const cands = [key.remoteJid, key.remoteJidAlt].map(parseJid);
+  const pn = cands.find(isPn);
+  if (pn) return `${pn.user}@s.whatsapp.net`;
+  const lid = cands.find(isLid);
+  return lid ? `${lid.user}@lid` : null;
+}
+
+/** pengirim diizinkan? allowNumbers berisi nomor (angka saja) atau ID @lid (angka) */
+export function waAllowed(allow: string[], key: { remoteJid?: string | null; remoteJidAlt?: string | null }): boolean {
+  const want = new Set(allow.map((n) => String(n).replace(/\D/g, "")).filter(Boolean));
+  if (!want.size) return false;
+  return [key.remoteJid, key.remoteJidAlt].some((j) => {
+    const p = parseJid(j);
+    return !!p && (isPn(p) || isLid(p)) && want.has(p.user);
+  });
+}
+
+/** teks dari pesan (termasuk pesan sementara/disappearing dan balasan dengan kutipan) */
+export function messageText(m: any): string | null {
+  let msg = m?.message;
+  for (let i = 0; i < 3 && msg; i++) {
+    const inner = msg.ephemeralMessage?.message ?? msg.viewOnceMessage?.message ?? msg.viewOnceMessageV2?.message ?? msg.documentWithCaptionMessage?.message;
+    if (!inner) break;
+    msg = inner;
+  }
+  const t = msg?.conversation ?? msg?.extendedTextMessage?.text ?? msg?.imageMessage?.caption ?? msg?.videoMessage?.caption ?? msg?.documentMessage?.caption;
+  return typeof t === "string" && t.trim() ? t.trim() : null;
+}
+
+/** jenis pesan non-teks yang belum didukung (untuk balasan sopan) */
+function unsupportedKind(m: any): string | null {
+  const msg = m?.message ?? {};
+  if (msg.audioMessage) return "voice note";
+  if (msg.imageMessage) return "gambar";
+  if (msg.videoMessage) return "video";
+  if (msg.documentMessage) return "file";
+  if (msg.stickerMessage) return "stiker";
+  if (msg.locationMessage || msg.liveLocationMessage) return "lokasi";
+  if (msg.contactMessage || msg.contactsArrayMessage) return "kontak";
+  return null;
+}
+
+// ---------------------------------------------------------------- adapter
+
+/** bagian socket Baileys yang dipakai (dipisah supaya bisa dites tanpa jaringan) */
+export interface WaSocket {
+  ev: { on(event: string, fn: (x: any) => void): void };
+  sendMessage(jid: string, content: any, opts?: { quoted?: any }): Promise<unknown>;
+  user?: { id: string; name?: string; lid?: string } | null;
+  groupFetchAllParticipating?(): Promise<Record<string, { id: string; subject?: string }>>;
+  groupMetadata?(jid: string): Promise<{ id: string; subject?: string }>;
+  sendPresenceUpdate?(type: "composing" | "paused" | "available" | "unavailable", jid?: string): Promise<void>;
+  readMessages?(keys: any[]): Promise<void>;
+  end?(err?: Error): void;
+}
+
+/** logger Baileys: diam, kecuali PRALITE_WA_DEBUG=1 */
+export function waLogger(): any {
+  const debug = process.env.PRALITE_WA_DEBUG === "1";
+  const log = (lvl: string) => (debug ? (o: unknown, msg?: string) => console.error(`[wa:${lvl}]`, msg ?? "", typeof o === "object" ? JSON.stringify(o)?.slice(0, 500) : o) : () => {});
+  const l: any = { level: debug ? "debug" : "silent", child: () => l, trace: () => {}, debug: log("debug"), info: log("info"), warn: log("warn"), error: log("error"), fatal: log("fatal") };
+  return l;
+}
+
+const TYPING_MS = 8000;
+const SEND_GAP_MS = 600;
+/** pesan offline yang lebih tua dari ini (mis. proses mati lama) tidak dibalas */
+const MAX_AGE_MS = 6 * 3600_000;
+/** foto tanpa mention di grup dianggap bagian dari pesan "@bot …" berikutnya dari pengirim yang sama dalam jangka ini */
+const PENDING_IMAGE_MS = 3 * 60_000;
+const MAX_IMAGES_PER_MSG = 4;
+const BUTTONS_TTL_MS = 24 * 3600_000;
+
+export class WhatsApp {
+  sock?: WaSocket;
+  private stopped = false;
+  private retries = 0;
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private sendChain: Promise<unknown> = Promise.resolve();
+  private seen = new Set<string>();
+  private bot?: string;
+  private groupNames = new Map<string, string>();
+  /** jeda antar-pesan (anti-spam/ban); tes memakai 0 */
+  sendGapMs = SEND_GAP_MS;
+  /** foto tanpa mention di grup (album sebelum "@bot simpan ini"): gid → pesan terbaru */
+  private pendingImages = new Map<string, { who: string; m: any; at: number }[]>();
+  /** unduh isi media pesan (bisa diganti di test) */
+  download = async (msg: any): Promise<Uint8Array> => {
+    const B = await import("baileys");
+    return (await B.downloadMediaMessage(msg, "buffer", {}, { logger: waLogger(), reuploadRequest: (this.sock as any)?.updateMediaMessage })) as Uint8Array;
+  };
+
+  constructor(
+    private a: Assistant,
+    /** pembuat socket (default: Baileys); dipanggil ulang tiap sambung ulang */
+    private connect: (w: WhatsApp) => Promise<WaSocket> = (w) => baileysSocket(w.a.cfg),
+  ) {}
+
+  /** dipanggil sekali saat koneksi pertama terbuka (notif lifecycle "nyala") */
+  onOnline?: () => void;
+  private wasOnline = false;
+  private connected = false;
+  /** koneksi sedang terbuka (bisa kirim) */
+  get online(): boolean {
+    return this.connected && !!this.sock;
+  }
+
+  async start() {
+    this.a.waNotifier = this;
+    this.stopped = false;
+    await this.open();
+  }
+
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.reconnectTimer);
+    try { this.sock?.end?.(undefined); } catch {}
+    this.sock = undefined;
+    if (this.a.waNotifier === this) this.a.waNotifier = undefined;
+    setChannelState(this.a.h.db, "whatsapp", { status: "stopped", bot: this.bot });
+  }
+
+  private state(status: "online" | "error" | "stopped", detail?: string) {
+    setChannelState(this.a.h.db, "whatsapp", { status, bot: this.bot, detail });
+  }
+
+  private async open() {
+    let sock: WaSocket;
+    try {
+      sock = await this.connect(this);
+    } catch (e: any) {
+      this.state("error", `gagal membuka koneksi: ${String(e?.message ?? e).slice(0, 200)}`);
+      return this.scheduleReconnect();
+    }
+    this.sock = sock;
+    sock.ev.on("connection.update", (u: any) => this.onConnection(sock, u));
+    sock.ev.on("messages.upsert", (u: any) => {
+      if (u?.type !== "notify") return;
+      for (const m of u.messages ?? []) void this.handle(m).catch((e) => this.a.h.bus.emit("whatsapp.error", {}, { error: e?.message ?? String(e) }));
+    });
+  }
+
+  private onConnection(sock: WaSocket, u: any) {
+    if (sock !== this.sock) return;
+    if (u.qr) {
+      // socket asisten tidak pernah menampilkan QR: sesi hilang/tidak valid → harus login ulang dari CLI
+      this.state("error", "belum tertaut — jalankan: pralite login whatsapp --phone <nomor-bot>");
+      this.stopped = true;
+      try { sock.end?.(undefined); } catch {}
+      return;
+    }
+    if (u.connection === "open") {
+      this.retries = 0;
+      this.connected = true;
+      const p = parseJid(sock.user?.id);
+      this.bot = p ? `+${p.user}` : undefined;
+      this.state("online");
+      this.a.h.bus.emit("whatsapp.online", {}, { bot: this.bot });
+      void this.listGroups(sock);
+      if (!this.wasOnline) {
+        this.wasOnline = true;
+        try { this.onOnline?.(); } catch {}
+      }
+      return;
+    }
+    if (u.connection === "close") {
+      this.connected = false;
+      const code = u.lastDisconnect?.error?.output?.statusCode;
+      this.sock = undefined;
+      if (this.stopped) return;
+      if (code === 401) {
+        this.stopped = true;
+        this.state("error", "logout dari HP — tautkan lagi: pralite login whatsapp --phone <nomor-bot>");
+        this.a.h.bus.emit("whatsapp.error", {}, { error: "logged out" });
+        return;
+      }
+      const why = code === 440 ? "sesi dipakai proses lain (login/asisten kedua?)" : `koneksi putus${code ? ` (${code})` : ""}`;
+      this.state("error", `${why} — menyambung ulang…`);
+      this.scheduleReconnect(code === 440 ? 60_000 : undefined);
+    }
+  }
+
+  /** catat grup tempat bot berada (ID + nama) di status channel, supaya ID untuk allowGroups mudah ditemukan */
+  private async listGroups(sock: WaSocket) {
+    try {
+      const all = await sock.groupFetchAllParticipating?.();
+      if (!all) return;
+      const groups = Object.values(all).map((g) => {
+        this.groupNames.set(g.id, g.subject ?? "");
+        return { id: g.id, subject: g.subject ?? "", allowed: waGroupAllowed(this.a.cfg.whatsapp.allowGroups, g.id) };
+      });
+      setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, groups });
+    } catch {}
+  }
+
+  private async groupName(jid: string): Promise<string> {
+    if (!this.groupNames.has(jid)) {
+      try { this.groupNames.set(jid, (await this.sock?.groupMetadata?.(jid))?.subject ?? ""); } catch { this.groupNames.set(jid, ""); }
+    }
+    return this.groupNames.get(jid) ?? "";
+  }
+
+  /** pesan menyebut bot? (mention berisi nomor atau LID bot) */
+  private mentionsMe(m: any): boolean {
+    const me = [this.sock?.user?.id, this.sock?.user?.lid].map(parseJid).filter(Boolean).map((j) => j!.user);
+    const isMe = (j?: string | null) => me.includes(parseJid(j)?.user ?? "\0");
+    // di-@mention, atau membalas (reply) pesan bot
+    return mentionedJids(m).some(isMe) || isMe(quotedOf(m)?.participant);
+  }
+
+  /** pesan di grup: hanya grup yang diizinkan, hanya kalau bot di-@mention atau pesannya di-reply; tanpa perintah pribadi & tanpa tombol */
+  private async handleGroup(m: any) {
+    const key = m.key;
+    const gid: string = key.remoteJid;
+    const allowed = waGroupAllowed(this.a.cfg.whatsapp.allowGroups, gid);
+    // nama anggota dari pesan mereka (termasuk yang tidak me-mention bot) → mention bisa dibaca sebagai nama
+    if (allowed && key.participant && m.pushName) this.rememberMembers(gid, [[key.participant, String(m.pushName)]]);
+    if (!this.mentionsMe(m)) {
+      if (allowed && key.participant && imageInfo(m.message)) {
+        const list = (this.pendingImages.get(gid) ?? []).filter((x) => Date.now() - x.at < PENDING_IMAGE_MS).slice(-7);
+        list.push({ who: key.participant, m, at: Date.now() });
+        this.pendingImages.set(gid, list);
+      }
+      return;
+    }
+    if (!allowed) {
+      const subject = await this.groupName(gid);
+      setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, rejectedGroup: `${gid}${subject ? ` (${subject})` : ""}`, rejectedAt: Date.now() });
+      this.a.h.bus.emit("whatsapp.rejected", {}, { group: gid, subject });
+      return;
+    }
+    const chatId = `wa:${gid}`;
+    const subject = await this.groupName(gid);
+    try {
+      const v = JSON.stringify({ name: subject ? `${subject} (grup)` : `grup ${gid.split("@")[0]}`, username: null, type: "group" });
+      if (kvGet(this.a.h.db, `chat:${chatId}`) !== v) kvSet(this.a.h.db, `chat:${chatId}`, v);
+    } catch {}
+    const me = [this.sock?.user?.id, this.sock?.user?.lid].map(parseJid).filter(Boolean).map((j) => j!.user);
+    // buang "@<nomor-bot>" dari teks
+    const raw = messageText(m) ?? "";
+    let text = me.reduce((t, u) => t.split(`@${u}`).join(" "), raw).replace(/\s+/g, " ").trim();
+    // "@5098159771692" (LID) → "@Youhan" kalau namanya pernah terlihat
+    const others = mentionedJids(m).filter((j) => !me.includes(parseJid(j)?.user ?? "\0"));
+    this.rememberMembers(gid, others.map((j) => [j, undefined]));
+    const members = this.members(gid);
+    for (const j of others) {
+      const u = parseJid(j)?.user;
+      const name = u && members[u]?.name;
+      if (name) text = text.split(`@${u}`).join(`@${name}`);
+    }
+    const images = await this.collectImages(m, gid, key.participant);
+    if (images.failed) text = `${text} (${images.failed} gambar gagal diambil${images.reason ? `: ${images.reason}` : ""})`.trim();
+    if (!text && !images.refs.length) return;
+    if (!text) text = "(mengirim gambar)";
+    // reply ke pesan anggota lain + tag bot → sertakan pesan yang dibalas (pesan bot sendiri sudah ada di riwayat)
+    const q = quotedOf(m);
+    const qUser = parseJid(q?.participant)?.user;
+    if (q?.text && qUser && !me.includes(qUser)) {
+      const qName = (members[qUser]?.name ?? "anggota").replace(/[\[\]\n]/g, "");
+      text = `(membalas pesan ${qName}: "${q.text.replace(/\s+/g, " ").slice(0, 500)}") ${text}`;
+    }
+    try { await this.sock?.readMessages?.([key]); } catch {}
+    const who = String(m.pushName || parseJid(key.participantAlt ?? key.participant)?.user || "anggota").replace(/[\[\]\n]/g, "").slice(0, 40);
+    // reply angka/label ke pesan bot bertombol (mis. reminder grup) → langsung dijalankan, tanpa model
+    const qOpts = this.quotedButtons(chatId, m);
+    const picked = qOpts.length && !images.refs.length ? pickButton(text, qOpts) : undefined;
+    if (picked) {
+      let reply: string;
+      try {
+        reply = await this.groupAction(chatId, picked.data, who);
+      } catch (e: any) {
+        reply = `⚠ ${e?.message ?? e}`;
+      }
+      return this.send(chatId, reply, undefined, m);
+    }
+    if (/^\/new\b/i.test(text)) {
+      await this.a.newSession(chatId);
+      return this.send(chatId, "🧹 Oke, obrolan baru di grup ini.", undefined, m);
+    }
+    if (/^\/(help|start)\b/i.test(text)) return this.send(chatId, "Mention gua + pertanyaan (mis. “@bot cuaca Jakarta hari ini?”), atau reply pesan gua. /new — mulai obrolan baru.", undefined, m);
+    await this.typing(gid, async () => {
+      const reply = await this.a.chat(chatId, `[${who}]: ${text}`, "whatsapp_group", images.refs);
+      if (!reply) return;
+      const { text: out, mentions } = this.withMentions(gid, reply);
+      await this.send(chatId, out, undefined, m, mentions);
+    });
+  }
+
+  /** tombol di grup: hanya aksi reminder/todo, dan hanya untuk item milik grup ini */
+  private async groupAction(chatId: string, data: string, who: string): Promise<string> {
+    const [kind, id] = data.split(":");
+    if (!["ack", "done", "snz", "snc", "skip"].includes(kind)) throw new Error("pilihan ini tidak berlaku di grup");
+    const it = this.a.items.get(id);
+    if (!it || it.chat_id !== chatId) throw new Error("item tidak ditemukan di grup ini");
+    return `${await this.a.action(chatId, data)} — oleh ${who}`;
+  }
+
+  /**
+   * Gambar untuk pesan ini (maks 4): foto di pesan itu sendiri, foto yang di-reply, dan (grup) foto tanpa mention
+   * dari pengirim yang sama beberapa menit terakhir. Disimpan ke <dataDir>/media.
+   */
+  private async collectImages(m: any, gid?: string, sender?: string): Promise<{ refs: ImageRef[]; failed: number; reason?: string }> {
+    const cands: any[] = [];
+    if (imageInfo(m.message)) cands.push(m);
+    const q = quotedOf(m);
+    if (q?.message && imageInfo(q.message))
+      cands.push({ key: { remoteJid: m.key?.remoteJid, id: q.id, participant: q.participant, fromMe: false }, message: q.message });
+    if (gid && sender) {
+      const list = this.pendingImages.get(gid) ?? [];
+      const mine = list.filter((x) => x.who === sender && Date.now() - x.at < PENDING_IMAGE_MS);
+      if (mine.length) {
+        cands.push(...mine.map((x) => x.m));
+        this.pendingImages.set(gid, list.filter((x) => !mine.includes(x)));
+      }
+    }
+    const refs: ImageRef[] = [];
+    let failed = 0;
+    let reason: string | undefined;
+    for (const c of cands.slice(0, MAX_IMAGES_PER_MSG)) {
+      const info = imageInfo(c.message)!;
+      try {
+        if (info.size > MAX_IMAGE_BYTES) throw new Error("lebih dari 5 MB");
+        refs.push(saveImage(this.a.h.cfg.dataDir, await this.download(c), info.mime));
+      } catch (e: any) {
+        failed++;
+        reason = String(e?.message ?? e).slice(0, 80);
+      }
+    }
+    return { refs, failed, reason };
+  }
+
+  /** kirim file (gambar → foto, selain itu dokumen) ke chat `wa:<jid>` */
+  sendFile(chatId: string, path: string, caption?: string): Promise<void> {
+    const jid = chatId.replace(/^wa:/, "");
+    const ext = path.split(".").pop()?.toLowerCase() ?? "";
+    const mime = ({ jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif" } as Record<string, string>)[ext];
+    const p = this.sendChain.then(async () => {
+      const sock = this.sock;
+      if (!sock) throw new Error("WhatsApp belum tersambung");
+      const buf = readFileSync(path);
+      const cap = caption ? waFormat(caption).slice(0, 1000) : undefined;
+      await sock.sendMessage(jid, mime
+        ? { image: buf, mimetype: mime, ...(cap ? { caption: cap } : {}) }
+        : { document: buf, fileName: path.split("/").pop() || "file", mimetype: "application/octet-stream", ...(cap ? { caption: cap } : {}) });
+      if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
+    });
+    this.sendChain = p.catch(() => {});
+    return p as Promise<void>;
+  }
+
+  /** anggota grup yang pernah terlihat: user → { jid, name? } (kv, maks 300 entri) */
+  private members(gid: string): Record<string, { jid: string; name?: string }> {
+    try { return JSON.parse(kvGet(this.a.h.db, `wa:members:${gid}`) || "{}"); } catch { return {}; }
+  }
+  private rememberMembers(gid: string, list: [string, string | undefined][]) {
+    if (!list.length) return;
+    const all = this.members(gid);
+    let changed = false;
+    for (const [jid, rawName] of list) {
+      const u = parseJid(jid)?.user;
+      if (!u) continue;
+      const name = rawName?.replace(/[\[\]\n@]/g, "").trim().slice(0, 40) || all[u]?.name;
+      if (all[u]?.jid === jid && all[u]?.name === name) continue;
+      all[u] = { jid, ...(name ? { name } : {}) };
+      changed = true;
+    }
+    if (!changed) return;
+    const keys = Object.keys(all);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete all[k];
+    try { kvSet(this.a.h.db, `wa:members:${gid}`, JSON.stringify(all)); } catch {}
+  }
+  /** "@Nama" / "@<nomor>" anggota yang dikenal di balasan → mention WhatsApp sungguhan */
+  withMentions(gid: string, text: string): { text: string; mentions: string[] } {
+    const members = Object.entries(this.members(gid));
+    const byName = members.filter(([, v]) => v.name).sort((a, b) => b[1].name!.length - a[1].name!.length);
+    for (const [u, v] of byName) text = text.split(`@${v.name}`).join(`@${u}`);
+    const known = new Map(members);
+    const mentions = [...new Set([...text.matchAll(/@(\d+)/g)].map((x) => known.get(x[1])?.jid).filter((j): j is string => !!j))];
+    return { text, mentions };
+  }
+
+  private scheduleReconnect(ms?: number) {
+    if (this.stopped) return;
+    const wait = ms ?? Math.min(60_000, 2000 * 2 ** this.retries++);
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => void this.open(), wait);
+  }
+
+  // ---------- kirim ----------
+
+  /** Notifier: kirim ke chat `wa:<jid>`; tombol → pilihan bernomor (disimpan untuk balasan berikutnya) */
+  send(chatId: string, text: string, buttons?: Button[][], quoted?: any, mentions?: string[]): Promise<void> {
+    const jid = chatId.replace(/^wa:/, "");
+    const group = isGroupJid(jid);
+    // grup: angka hanya terbaca kalau me-reply pesan ini (pesan tanpa tag/reply diabaikan bot)
+    const b = waButtons(buttons, group ? "Reply pesan ini dengan angka:" : undefined);
+    const body = waFormat(text) + b.text;
+    // pilihan "1" tanpa reply hanya untuk pesan terakhir: pesan tanpa tombol menghapus pilihan lama supaya "1" tidak salah tekan
+    if (!group) try { kvSet(this.a.h.db, `wa:btn:${chatId}`, b.options.length ? JSON.stringify({ at: Date.now(), options: b.options }) : ""); } catch {}
+    const p = this.sendChain.then(async () => {
+      const sock = this.sock;
+      if (!sock) throw new Error("WhatsApp belum tersambung");
+      let last: any;
+      for (const [i, part] of waChunks(body).entries()) {
+        last = await sock.sendMessage(jid, mentions?.length ? { text: part, mentions } : { text: part }, i === 0 && quoted ? { quoted } : undefined);
+        if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
+      }
+      // pilihan juga diingat per pesan → reply ke pesan lama yang bertombol tetap bisa dipakai
+      const id = last?.key?.id;
+      if (b.options.length && id) this.rememberButtons(chatId, id, b.options);
+    });
+    this.sendChain = p.catch(() => {});
+    return p as Promise<void>;
+  }
+
+  /** pesan bot bertombol terakhir per chat: id pesan → pilihan (maks 20, 24 jam) */
+  private rememberButtons(chatId: string, id: string, options: Button[]) {
+    try {
+      const k = `wa:btnmsg:${chatId}`;
+      const list = this.buttonMsgs(chatId).filter((x) => x.id !== id).slice(-19);
+      list.push({ id, at: Date.now(), options });
+      kvSet(this.a.h.db, k, JSON.stringify(list));
+    } catch {}
+  }
+
+  private buttonMsgs(chatId: string): { id: string; at: number; options: Button[] }[] {
+    try {
+      const v = JSON.parse(kvGet(this.a.h.db, `wa:btnmsg:${chatId}`) || "[]");
+      return Array.isArray(v) ? v.filter((x) => x && Date.now() - x.at < BUTTONS_TTL_MS && Array.isArray(x.options)) : [];
+    } catch { return []; }
+  }
+
+  /** pilihan dari pesan bot yang di-reply (kalau ada) */
+  private quotedButtons(chatId: string, m: any): Button[] {
+    const id = quotedOf(m)?.id;
+    return (id && this.buttonMsgs(chatId).find((x) => x.id === id)?.options) || [];
+  }
+
+  private pendingButtons(chatId: string): Button[] {
+    try {
+      const v = JSON.parse(kvGet(this.a.h.db, `wa:btn:${chatId}`) || "null");
+      if (v && Date.now() - v.at < BUTTONS_TTL_MS && Array.isArray(v.options)) return v.options;
+    } catch {}
+    return [];
+  }
+
+  // ---------- terima ----------
+
+  /** satu pesan masuk (dipisah supaya bisa dites tanpa jaringan) */
+  async handle(m: any) {
+    const key = m?.key ?? {};
+    const group = isGroupJid(key.remoteJid);
+    if (key.fromMe || (!group && !isPersonalJid(key.remoteJid))) return;
+    if (key.id) {
+      if (this.seen.has(key.id)) return;
+      this.seen.add(key.id);
+      if (this.seen.size > 1000) this.seen.delete(this.seen.values().next().value!);
+    }
+    const ts = Number(m.messageTimestamp ?? 0) * 1000;
+    if (ts && Date.now() - ts > MAX_AGE_MS) return;
+    if (group) return this.handleGroup(m);
+    if (!waAllowed(this.a.cfg.whatsapp.allowNumbers, key)) {
+      const who = [key.remoteJid, key.remoteJidAlt].map(parseJid).filter(Boolean).map((j) => j!.user).join(" / ");
+      setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, rejected: who, rejectedAt: Date.now() });
+      this.a.h.bus.emit("whatsapp.rejected", {}, { from: who });
+      return;
+    }
+    const jid = canonicalJid(key);
+    if (!jid) return;
+    const chatId = `wa:${jid}`;
+    this.remember(chatId, m);
+    try { await this.sock?.readMessages?.([key]); } catch {}
+    const images = await this.collectImages(m);
+    let text = messageText(m) ?? "";
+    if (images.failed) text = `${text} (${images.failed} gambar gagal diambil${images.reason ? `: ${images.reason}` : ""})`.trim();
+    if (!text && !images.refs.length) {
+      const kind = unsupportedKind(m);
+      if (kind) await this.send(chatId, `Maaf, ${kind} belum bisa gua baca — kirim sebagai teks ya.`);
+      return;
+    }
+    if (!text) text = "(mengirim gambar)";
+    // balasan untuk pilihan bernomor dari pesan bot terakhir
+    const qOpts = this.quotedButtons(chatId, m);
+    const opts = qOpts.length ? qOpts : this.pendingButtons(chatId);
+    const picked = opts.length ? pickButton(text, opts) : undefined;
+    if (picked) {
+      let reply: string;
+      try {
+        reply = await this.a.action(chatId, picked.data);
+      } catch (e: any) {
+        reply = `⚠ ${e?.message ?? e}`;
+      }
+      return this.send(chatId, reply);
+    }
+    const cmd = /^\/(\w+)\s*(.*)$/s.exec(text);
+    if (cmd) {
+      const reply = await this.command(chatId, cmd[1].toLowerCase());
+      if (reply !== undefined) return this.send(chatId, reply);
+    }
+    await this.typing(jid, async () => {
+      const reply = await this.a.chat(chatId, text, "whatsapp", images.refs);
+      if (reply) await this.send(chatId, reply); // kosong = sudah dibalas lewat kartu konfirmasi delegasi
+    });
+  }
+
+  private async typing(jid: string, fn: () => Promise<void>) {
+    const sock = this.sock;
+    const ping = () => void sock?.sendPresenceUpdate?.("composing", jid).catch(() => {});
+    ping();
+    const t = setInterval(ping, TYPING_MS);
+    try {
+      await fn();
+    } finally {
+      clearInterval(t);
+      void sock?.sendPresenceUpdate?.("paused", jid).catch(() => {});
+    }
+  }
+
+  /** nama kontak untuk dashboard (kv `chat:<id>`), ditulis hanya kalau berubah */
+  private remember(chatId: string, m: any) {
+    try {
+      const v = JSON.stringify({ name: m.pushName || null, username: null, type: "private" });
+      if (kvGet(this.a.h.db, `chat:${chatId}`) !== v) kvSet(this.a.h.db, `chat:${chatId}`, v);
+    } catch {}
+  }
+
+  private async command(chatId: string, cmd: string): Promise<string | undefined> {
+    const a = this.a;
+    switch (cmd) {
+      case "start":
+      case "help":
+        return [
+          "Halo! Gua asisten pribadimu. Ngobrol biasa aja, contoh:",
+          "• jam 10 ingetin a, b, c; jam 12 ada meeting",
+          "• catat: mau baca One Piece ch.10, nggak tau kapan",
+          "",
+          "/today — agenda hari ini · /todo — todo someday · /new — mulai obrolan baru",
+        ].join("\n");
+      case "new":
+        await a.newSession(chatId);
+        return "🧹 Oke, obrolan baru. Reminder & todo tetap tersimpan.";
+      case "today": {
+        const { lastBoundary, fmtLocal } = await import("../time.ts");
+        const start = lastBoundary(Date.now(), a.tz, 0);
+        const list = a.items.reminders({ from: start, to: start + 864e5, scope: "private" });
+        return list.length ? `📅 Hari ini:\n${list.map((r) => `• ${fmtLocal(r.due_at!, a.tz, false)} ${r.title}`).join("\n")}` : "📅 Tidak ada reminder hari ini.";
+      }
+      case "todo": {
+        const list = a.items.todos("open", "private");
+        return list.length ? `📋 Todo:\n${list.map((t) => `• ${t.title}${t.progress ? ` (${t.progress})` : ""}`).join("\n")}` : "📋 Todo kosong.";
+      }
+    }
+    return undefined; // perintah lain diteruskan ke asisten
+  }
+}
+
+// ---------------------------------------------------------------- Baileys
+
+async function authState(cfg: Pick<Config, "homeDir">) {
+  const { useMultiFileAuthState } = await import("baileys");
+  const dir = waAuthDir(cfg);
+  mkdirSync(dir, { recursive: true });
+  try { chmodSync(waDir(cfg), 0o700); chmodSync(dir, 0o700); } catch {}
+  return useMultiFileAuthState(dir);
+}
+
+/** socket Baileys untuk proses asisten (kredensial harus sudah ada) */
+export async function baileysSocket(cfg: Pick<Config, "homeDir">): Promise<WaSocket> {
+  const B = await import("baileys");
+  const { state, saveCreds } = await authState(cfg);
+  const sock = B.default({
+    auth: state,
+    logger: waLogger(),
+    markOnlineOnConnect: false,
+    syncFullHistory: false,
+    shouldSyncHistoryMessage: () => false,
+    getMessage: async () => undefined,
+  });
+  sock.ev.on("creds.update", saveCreds);
+  return sock as unknown as WaSocket;
+}
+
+/**
+ * Tautkan nomor bot dengan kode pairing (tanpa QR). Alur Baileys: minta kode saat socket siap → user mengetik
+ * kode di HP → server memutus dengan restartRequired (515) → sambung ulang → "open" = tertaut.
+ */
+export async function loginWhatsApp(cfg: Pick<Config, "homeDir">, phone: string, log: (s: string) => void = console.log, timeoutMs = 5 * 60_000): Promise<string> {
+  // 08xx (format lokal Indonesia) → 628xx
+  const digits = phone.replace(/\D/g, "").replace(/^0(?=8)/, "62");
+  if (digits.length < 8 || digits.length > 15) throw new Error("nomor tidak valid — pakai format internasional tanpa +, mis. 628123456789");
+  if (waLoggedIn(cfg)) throw new Error("WhatsApp sudah tertaut. Untuk ganti nomor: pralite logout whatsapp, lalu login lagi");
+  waLogout(cfg); // sisa login yang gagal
+  const B = await import("baileys");
+  let asked = false;
+  return await new Promise<string>((resolve, reject) => {
+    let sock: any;
+    const timer = setTimeout(() => {
+      try { sock?.end?.(undefined); } catch {}
+      reject(new Error("waktu habis menunggu kode dimasukkan di HP"));
+    }, timeoutMs);
+    const done = (err: Error | null, who?: string) => {
+      clearTimeout(timer);
+      try { sock?.end?.(undefined); } catch {}
+      err ? reject(err) : resolve(who!);
+    };
+    const open = async () => {
+      const { state, saveCreds } = await authState(cfg);
+      sock = B.default({ auth: state, logger: waLogger(), markOnlineOnConnect: false, syncFullHistory: false, shouldSyncHistoryMessage: () => false });
+      sock.ev.on("creds.update", saveCreds);
+      sock.ev.on("connection.update", async (u: any) => {
+        if (u.qr && !asked && !state.creds.registered) { // qr = websocket & handshake siap
+          asked = true;
+          try {
+            const code: string = await sock.requestPairingCode(digits);
+            log(`Kode pairing: ${code.slice(0, 4)}-${code.slice(4)}`);
+            log("Di HP nomor bot: WhatsApp → Perangkat tertaut → Tautkan perangkat → Tautkan dengan nomor telepon, lalu ketik kode di atas.");
+          } catch (e: any) {
+            done(new Error(`gagal meminta kode pairing: ${e?.message ?? e}`));
+          }
+        }
+        if (u.connection === "open") {
+          const p = parseJid(sock.user?.id);
+          // beri waktu creds terakhir tersimpan
+          setTimeout(() => done(null, p ? `+${p.user}` : digits), 1500);
+        }
+        if (u.connection === "close") {
+          const code = u.lastDisconnect?.error?.output?.statusCode;
+          if (code === 515) return void open().catch((e) => done(e)); // restartRequired setelah pairing: normal
+          if (code === 401) return done(new Error("ditolak/logout — coba lagi"));
+          if (!asked) return done(new Error(`koneksi gagal (${code ?? "?"})`));
+          void open().catch((e) => done(e));
+        }
+      });
+    };
+    open().catch((e) => done(e));
+  });
+}
+

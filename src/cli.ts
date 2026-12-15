@@ -11,7 +11,7 @@ import { hashPin, resolvePin } from "./pin.ts";
 import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chatgpt.ts";
 import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.ts";
 import { Discord } from "./integrations/discord.ts";
-import { formatLifecycleShutdown, formatLifecycleStartup, markLifecycleOnline, markLifecycleStopped, readPreviousLifecycle, sendBestEffort, touchLifecycle } from "./lifecycle.ts";
+import { formatLifecycleShort, formatLifecycleShutdown, formatLifecycleStartup, markLifecycleOnline, markLifecycleStopped, readPreviousLifecycle, sendBestEffort, touchLifecycle } from "./lifecycle.ts";
 import { checkGalleryFiles, cloneGalleryItem } from "./themes.ts";
 import { VERSION } from "./version.ts";
 import type { MemoryTarget } from "./memory.ts";
@@ -33,7 +33,8 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   claude auth login --claudeai              login resmi untuk provider claude-code
   pralite login discord --key <bot-token>   bot Discord (atau env DISCORD_BOT_TOKEN)
   pralite login telegram --key <bot-token>  bot Telegram untuk asisten (atau env TELEGRAM_BOT_TOKEN)
-  pralite logout chatgpt | claude | discord | telegram
+  pralite login whatsapp --phone <nomor-bot>   tautkan nomor WhatsApp (sekunder!) untuk asisten via kode pairing
+  pralite logout chatgpt | claude | discord | telegram | whatsapp
   pralite pin [set [PIN] | clear | status]  atur PIN login dashboard (4–12 digit)
   pralite model [provider/model | auto]     lihat / ganti model default (mis. opencode-go/kimi-k3)
   pralite model goal <id> <provider/model|default>
@@ -69,6 +70,7 @@ const { values: o, positionals: a } = parseArgs({
     port: { type: "string" },
     host: { type: "string" },
     key: { type: "string" },
+    phone: { type: "string" },
     "from-opencode": { type: "boolean" },
     pin: { type: "string" },
     criteria: { type: "string" },
@@ -180,6 +182,18 @@ async function main() {
       store.update((d) => (d.telegram = { token }));
       return console.log(`✓ token bot Telegram disimpan. Isi telegram.allowUsers (ID user Telegram kamu) di ${join(cfg.homeDir, "config.json")}, lalu: pralite assistant`);
     }
+  }
+  if (cmd === "login" && sub === "whatsapp") {
+    const { loginWhatsApp } = await import("./integrations/whatsapp.ts");
+    const phone = o.phone ?? prompt("Nomor WhatsApp bot (format 628…):") ?? "";
+    const who = await loginWhatsApp(cfg, phone);
+    console.log(`✓ WhatsApp tertaut sebagai ${who}. Isi whatsapp.allowNumbers (nomor kamu, mis. ["628…"]) di ${join(cfg.homeDir, "config.json")}, lalu restart: pralite assistant`);
+    return process.exit(0);
+  }
+  if (cmd === "logout" && sub === "whatsapp") {
+    const { waLogout } = await import("./integrations/whatsapp.ts");
+    waLogout(cfg);
+    return console.log("✓ logout whatsapp (sesi lokal dihapus; hapus juga perangkat tertaut di HP kalau masih ada)");
   }
   if (cmd === "logout" && sub === "telegram") return (store.update((d) => delete d.telegram), console.log("✓ logout telegram"));
 
@@ -549,6 +563,15 @@ async function runAssistant(mode: "assistant" | "chat") {
     if (!t || a.cfg.telegram.notifyLifecycle === false) return [] as Array<() => Promise<unknown>>;
     return [...new Set(a.cfg.telegram.allowUsers)].map((chatId) => () => t.send(chatId, text));
   };
+  // WhatsApp: teks lengkap ke allowNumbers, teks singkat ke allowGroups (opt-in)
+  const waLifecycleSinks = (text: string, short: string) => {
+    const w = wa;
+    const c = a.cfg.whatsapp;
+    if (!w) return [] as Array<() => Promise<unknown>>;
+    const nums = c.notifyLifecycle === false ? [] : [...new Set(c.allowNumbers)].map((n) => `wa:${n.replace(/\D/g, "")}@s.whatsapp.net`);
+    const groups = c.notifyLifecycleGroups ? [...new Set(c.allowGroups ?? [])].map((g) => `wa:${g}`) : [];
+    return [...nums.map((id) => () => w.send(id, text)), ...groups.map((id) => () => w.send(id, short))];
+  };
   if (token) {
     const { Telegram } = await import("./integrations/telegram.ts");
     tg = new Telegram(a, token);
@@ -565,9 +588,30 @@ async function runAssistant(mode: "assistant" | "chat") {
     tg.start();
     console.log(`telegram: aktif${a.cfg.telegram.allowUsers.length ? "" : " — PERINGATAN: telegram.allowUsers kosong, semua pesan ditolak"}`);
   } else console.log("telegram: belum ada token (pralite login telegram) — reminder hanya dicetak ke konsol");
+  let wa: import("./integrations/whatsapp.ts").WhatsApp | undefined;
+  {
+    const { WhatsApp, waLoggedIn } = await import("./integrations/whatsapp.ts");
+    if (a.cfg.whatsapp.enabled === false) console.log("whatsapp: dimatikan (whatsapp.enabled=false)");
+    else if (!waLoggedIn(a.cfg)) console.log("whatsapp: belum tertaut (pralite login whatsapp --phone <nomor-bot>)");
+    else {
+      wa = new WhatsApp(a);
+      wa.onOnline = () => {
+        void sendBestEffort(waLifecycleSinks(formatLifecycleStartup({
+          kind: "assistant",
+          at: lifecycleStartedAt,
+          tz: a.cfg.timezone,
+          prev: lifecyclePrev,
+          profile: a.cfg.assistant.profile,
+        }), formatLifecycleShort(lifecyclePrev)), 15_000);
+      };
+      await wa.start();
+      const w = a.cfg.whatsapp;
+      console.log(`whatsapp: menyambung (${w.allowNumbers.length} nomor, ${w.allowGroups?.length ?? 0} grup diizinkan)${w.allowNumbers.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
+    }
+  }
   console.log(`asisten jalan (data: ${a.cfg.workspace}, zona waktu ${a.cfg.timezone}, profile ${a.cfg.assistant.profile})`);
   a.h.bus.on((e) => {
-    if (e.type.startsWith("reminder.") || e.type.startsWith("assistant.") || e.type.startsWith("telegram.")) console.log(`• ${e.type} ${JSON.stringify(e.data ?? {})}`);
+    if (e.type.startsWith("reminder.") || e.type.startsWith("assistant.") || e.type.startsWith("telegram.") || e.type.startsWith("whatsapp.")) console.log(`• ${e.type} ${JSON.stringify(e.data ?? {})}`);
   });
   let byeStarted = false;
   const bye = async (signal: string) => {
@@ -575,15 +619,17 @@ async function runAssistant(mode: "assistant" | "chat") {
     byeStarted = true;
     clearInterval(lifecycleHeartbeat);
     markLifecycleStopped(a.h.db, "assistant", lifecycleStartedAt, signal);
-    await sendBestEffort(lifecycleSinks(formatLifecycleShutdown({
+    const downText = formatLifecycleShutdown({
       kind: "assistant",
       at: Date.now(),
       tz: a.cfg.timezone,
       startedAt: lifecycleStartedAt,
       signal,
       profile: a.cfg.assistant.profile,
-    })));
+    });
+    await sendBestEffort([...lifecycleSinks(downText), ...(wa?.online ? waLifecycleSinks(downText, formatLifecycleShort()) : [])]);
     tg?.stop();
+    wa?.stop();
     a.close();
     process.exit(0);
   };

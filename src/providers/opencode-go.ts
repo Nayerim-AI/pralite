@@ -38,7 +38,7 @@ export class OpencodeGoProvider implements Provider {
   static toWire(system: string, messages: Msg[]) {
     const out: any[] = [{ role: "system", content: system }];
     for (const m of messages) {
-      if (m.role === "user") out.push({ role: "user", content: m.content });
+      if (m.role === "user") out.push({ role: "user", content: m.content }); // gambar: hanya penanda ID di teks (model belum tentu bisa melihat)
       else if (m.role === "assistant")
         out.push({
           role: "assistant",

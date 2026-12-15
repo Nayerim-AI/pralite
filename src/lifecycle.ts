@@ -160,6 +160,14 @@ export function formatLifecycleShutdown(o: LifecycleFormatOpts & { startedAt: nu
   return lines.join("\n");
 }
 
+/** teks singkat untuk grup chat (tanpa host/PID/versi): nyala → `prev`, mau berhenti → tanpa `prev` */
+export function formatLifecycleShort(prev?: PreviousLifecycle): string {
+  if (!prev) return "🔴 Bot berhenti sebentar (restart/maintenance) — nanti dikabari kalau sudah nyala lagi.";
+  if (prev.kind === "first") return "🟢 Bot nyala.";
+  if (prev.kind === "clean") return `🟢 Bot nyala lagi (berhenti ${formatDuration(prev.downMs)}).`;
+  return `🟢 Bot nyala lagi — sebelumnya mati mendadak ±${formatDuration(prev.downMs)}, pesan selama itu mungkin tidak terbaca.`;
+}
+
 /**
  * Jalankan semua sink pengiriman secara paralel, tunggu semua selesai atau `timeoutMs` habis —
  * mana yang lebih dulu. Error sink ditelan (notif lifecycle tidak boleh menggagalkan startup/shutdown).
