@@ -4,7 +4,7 @@
  */
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import type { Harness } from "./harness.ts";
-import { GIT_SAFE, isProtectedPath, resolveWorkspacePath, runGitSync } from "./workspace.ts";
+import { GIT_SAFE, GIT_SYNC_TIMEOUT_MS, gitEnv, isProtectedPath, resolveWorkspacePath, runGitSync } from "./workspace.ts";
 
 const DIFF_MAX_BYTES = 512 * 1024;
 const UNTRACKED_LINE_COUNT_MAX_FILES = 500;
@@ -259,7 +259,7 @@ export function gitChanges(h: Harness, opts: { mode?: "working" | "branch"; base
 }
 
 function readGitObjectText(workspace: string, spec: string): { text: string | null; binary: boolean } {
-  const proc = Bun.spawnSync(["git", "-C", workspace, ...GIT_SAFE, "show", "--no-textconv", spec], { stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawnSync(["git", "-C", workspace, ...GIT_SAFE, "show", "--no-textconv", spec], { stdout: "pipe", stderr: "pipe", env: gitEnv(), timeout: GIT_SYNC_TIMEOUT_MS });
   if (proc.exitCode !== 0) return { text: null, binary: false };
   const buf = Buffer.from(proc.stdout);
   if (buf.length > DIFF_MAX_BYTES) return { text: null, binary: false };

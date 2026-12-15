@@ -48,6 +48,7 @@ export class Harness {
     this.memory = new AgentMemory(cfg);
     this.followups = new Followups(this.db);
     this.provider = buildProvider(cfg, opts.providers);
+    this.provider.onEvent = (type, data) => this.bus.emit(type, {}, data);
     this.goals = new Goals(this);
     this.watcher = new Watcher(this);
     this.scheduler = new Scheduler(this);
@@ -248,7 +249,15 @@ export class Harness {
       },
       profiles: listProfiles(this.cfg).map((p) => ({ name: p.name, mode: p.mode, description: p.description, tools: p.tools ?? null, models: p.models ?? {}, effort: p.effort ?? null })),
       process: { rss: mem.rss, heapUsed: mem.heapUsed, heapTotal: mem.heapTotal },
-      tokens: this.usageSince(Date.now() - 864e5),
+      tokens: this.usage24h(),
     };
+  }
+
+  /** ringkasan pemakaian 24 jam untuk state(): dashboard memanggil state() sering, laporan ini cukup segar 30 dtk */
+  private usageCache?: { at: number; v: ReturnType<Harness["usageSince"]> };
+  private usage24h() {
+    const t = Date.now();
+    if (!this.usageCache || t - this.usageCache.at > 30_000) this.usageCache = { at: t, v: this.usageSince(t - 864e5) };
+    return this.usageCache.v;
   }
 }

@@ -7,7 +7,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { runAgent, scrubToolMisfire, type RunResult } from "./agent/loop.ts";
+import { dailyGoalTokens, runAgent, scrubToolMisfire, type RunResult } from "./agent/loop.ts";
 import { runShell } from "./agent/tools.ts";
 import { hasilPath } from "./notebook.ts";
 import type { Bead, Beads } from "./beads.ts";
@@ -45,6 +45,8 @@ export interface Goal {
   origin: string | null;
   /** jumlah langkah selesai saat budget terakhir ditambah (lihat extendBudget) */
   budget_mark?: number;
+  /** berapa kali budget ditambah otomatis sejak jatah terakhir dari user */
+  auto_extensions?: number;
   used_cost_usd: number;
   budget_usd: number | null;
   /** goal waiting yang dibangunkan otomatis pada waktu ini (mis. setelah provider kena limit) */
@@ -94,6 +96,7 @@ export function askQuestion(db: DB, beads: Beads, emit: Emit, goalId: string, q:
   if (!text) throw new Error("pertanyaan kosong");
   const options = (q.options ?? []).map((o) => String(o).trim()).filter(Boolean).slice(0, 5);
   const full: GoalQuestion = { text: text.slice(0, 1500), ...(options.length ? { options } : {}), bead_id: q.bead_id ?? null, source: q.source, at: Date.now() };
+  beads.reloadIfChanged();
   if (full.bead_id && beads.get(full.bead_id) && beads.get(full.bead_id)!.status !== "closed")
     beads.update(full.bead_id, { status: "blocked", note: `❓ menunggu jawaban user: ${full.text}` });
   db.query("UPDATE goals SET question=?, updated_at=? WHERE id=?").run(JSON.stringify(full), now(), goalId);
@@ -112,6 +115,7 @@ export function answerQuestion(db: DB, beads: Beads, emit: Emit, goalId: string,
   db.query("UPDATE goals SET question=NULL, updated_at=? WHERE id=?").run(now(), goalId);
   const qa = `Pertanyaan agen: ${q.text}\nJawaban user: ${answer}`;
   let bead: string | undefined;
+  beads.reloadIfChanged(); // instance beads bisa milik proses/worker lain yang belum melihat bead terbaru
   const b = q.bead_id ? beads.get(q.bead_id) : undefined;
   if (b && b.status !== "closed") {
     beads.update(b.id, { status: "open", description: `${b.description ?? ""}\n\n${qa}`.trim(), note: `jawaban user: ${answer}` });
@@ -139,6 +143,12 @@ export function autoQuestionText(blocked: Bead[]): string {
 
 export class Goals {
   private loops = new Map<string, Promise<void>>();
+  /** goal yang lease-nya direbut proses lain saat loop lokal masih jalan */
+  private lost = new Set<string>();
+  /** goal yang sedang antre karena batas goal.maxConcurrent (event goal.queued sekali saja) */
+  private queued = new Set<string>();
+  /** loop berhenti hanya untuk dimulai lagi (mis. setelah jatah budget ditambah di tengah run) */
+  private restart = new Set<string>();
   /** berapa kali berturut-turut goal ditunda karena provider (direset saat ada run yang berhasil) */
   private providerWaits = new Map<string, number>();
   constructor(private h: Harness) {}
@@ -289,10 +299,11 @@ export class Goals {
   }
 
   /** tambah satu jatah budget token (defaultBudgetTokens) di atas pemakaian sekarang */
-  private addBudget(g: Goal, reason: string) {
+  private addBudget(g: Goal, reason: string, auto = false) {
     const closed = this.h.beads.progress(g.epic_id).closed;
     const to = Math.max(g.budget_tokens, g.used_tokens) + this.h.cfg.goal.defaultBudgetTokens;
-    this.h.db.query("UPDATE goals SET budget_tokens=?, budget_mark=?, updated_at=? WHERE id=?").run(to, closed, now(), g.id);
+    // jatah dari user mereset hitungan tambahan otomatis
+    this.h.db.query(`UPDATE goals SET budget_tokens=?, budget_mark=?, auto_extensions=${auto ? "auto_extensions+1" : "0"}, updated_at=? WHERE id=?`).run(to, closed, now(), g.id);
     this.h.bus.emit("goal.budget_extended", { goal_id: g.id }, { from: g.budget_tokens, to, used: g.used_tokens, closed, reason });
   }
 
@@ -305,8 +316,29 @@ export class Goals {
     if (g.used_tokens < g.budget_tokens) return false;
     if (g.budget_usd != null && g.used_cost_usd >= g.budget_usd) return false;
     if (this.h.beads.progress(g.epic_id).closed <= (g.budget_mark ?? 0)) return false;
-    this.addBudget(g, "masih ada kemajuan");
+    // tambahan otomatis dibatasi: goal yang terus "maju sedikit" tidak boleh menghabiskan token tanpa batas
+    if ((g.auto_extensions ?? 0) >= this.h.cfg.goal.maxBudgetExtensions) return false;
+    this.addBudget(g, "masih ada kemajuan", true);
     return true;
+  }
+
+  /** budget habis → tambah jatah otomatis kalau masih maju, selain itu budget_exhausted. true = loop harus berhenti */
+  private exhausted(g: Goal): boolean {
+    const over = this.overBudget(g);
+    if (!over || this.extendBudget(g)) return false;
+    const capped = (g.auto_extensions ?? 0) >= this.h.cfg.goal.maxBudgetExtensions;
+    this.setStatus(g.id, "budget_exhausted", {
+      last_error: `${over}${this.h.cfg.goal.autoExtendBudget && g.used_tokens >= g.budget_tokens ? (capped ? ` — sudah ${g.auto_extensions}x ditambah otomatis; klik lanjutkan kalau mau memberi satu jatah lagi` : " — tidak ada langkah yang selesai sejak jatah terakhir; klik lanjutkan untuk memberi satu jatah lagi") : ""}`,
+    });
+    return true;
+  }
+
+  /** batas token harian (goal.dailyTokenLimit) tercapai → goal menunggu dan dicoba lagi sejam kemudian */
+  private waitDaily(id: string) {
+    const at = Date.now() + 3_600_000;
+    this.h.db.query("UPDATE goals SET wake_at=? WHERE id=?").run(at, id);
+    this.setStatus(id, "waiting", { last_error: `batas token harian (${this.h.cfg.goal.dailyTokenLimit}) tercapai — dicoba lagi otomatis ${isoLocal(at, this.h.cfg.timezone).slice(11, 16)}` });
+    this.h.bus.emit("goal.daily_limit", { goal_id: id }, { limit: this.h.cfg.goal.dailyTokenLimit, wake_at: at });
   }
 
   setBudget(id: string, tokens: number, usd?: number | null) {
@@ -346,13 +378,34 @@ export class Goals {
     if (this.get(id)?.status === "cancelled") return Promise.resolve();
     const existing = this.loops.get(id);
     if (existing) return existing;
+    // batas goal yang jalan bersamaan (hemat token & RAM); sisanya antre — watcher memulai saat ada slot kosong
+    const t = Date.now();
+    const running = (this.h.db.query("SELECT COUNT(*) n FROM goals WHERE id<>? AND status='active' AND owner IS NOT NULL AND lease_until >= ?").get(id, t) as any).n;
+    if (running >= this.h.cfg.goal.maxConcurrent) {
+      if (!this.queued.has(id)) {
+        this.queued.add(id);
+        this.h.bus.emit("goal.queued", { goal_id: id }, { running, max: this.h.cfg.goal.maxConcurrent });
+      }
+      return Promise.resolve();
+    }
+    this.queued.delete(id);
     if (!this.acquire(id)) return Promise.resolve();
-    const lease = setInterval(() => this.acquire(id), Math.max(1000, this.h.cfg.watcher.leaseMs / 3));
+    this.lost.delete(id);
+    const lease = setInterval(() => {
+      if (this.acquire(id)) return;
+      // lease direbut proses lain (proses ini sempat macet lama) → hentikan pekerjaan lokal supaya tidak dobel
+      if (this.lost.has(id)) return;
+      this.lost.add(id);
+      this.h.bus.emit("goal.lease_lost", { goal_id: id }, { owner: this.h.owner });
+      for (const r of this.h.db.query("SELECT id FROM runs WHERE goal_id=? AND status='running'").all(id) as any[]) this.h.aborts.get(r.id)?.abort("lease_lost");
+    }, Math.max(1000, this.h.cfg.watcher.leaseMs / 3));
     const p = this.loop(id)
       .catch((e) => { if (this.get(id)?.status !== "cancelled") this.setStatus(id, "failed", { last_error: e?.message ?? String(e) }); })
       .finally(() => {
         clearInterval(lease);
         this.release(id);
+        this.lost.delete(id);
+        if (this.restart.delete(id) && this.get(id)?.status === "active") queueMicrotask(() => void this.start(id));
         this.loops.delete(id);
         this.h.bus.emit("goal.loop.exit", { goal_id: id }, { status: this.get(id)?.status });
       });
@@ -366,11 +419,10 @@ export class Goals {
     while (true) {
       const g = this.get(id);
       if (!g || g.status !== "active") return;
-      const over = this.overBudget(g);
-      if (over && !this.extendBudget(g))
-        return this.setStatus(id, "budget_exhausted", {
-          last_error: `${over}${this.h.cfg.goal.autoExtendBudget && g.used_tokens >= g.budget_tokens ? " — tidak ada langkah yang selesai sejak jatah terakhir; klik lanjutkan untuk memberi satu jatah lagi" : ""}`,
-        });
+      if (this.lost.has(id)) return; // lease diambil proses lain: jangan kerjakan dobel
+      if (this.exhausted(g)) return;
+      const lim = this.h.cfg.goal.dailyTokenLimit;
+      if (lim && dailyGoalTokens(this.h) >= lim) return this.waitDaily(id);
       h.beads.reloadIfChanged();
       const kids = h.beads.children(g.epic_id);
 
@@ -441,6 +493,17 @@ export class Goals {
    *   supaya tidak dihitung sebagai kegagalan bead dan dilanjutkan dari titik terakhir
    */
   private stop(g: Goal, r: RunResult): boolean {
+    if (r.halt === "daily") {
+      this.waitDaily(g.id);
+      return true;
+    }
+    if (r.halt === "budget") {
+      // budget habis di tengah run: tambah jatah (masih maju) → loop dimulai lagi & run dilanjutkan dari checkpoint;
+      // selain itu budget_exhausted
+      const fresh = this.get(g.id);
+      if (fresh && !this.exhausted(fresh)) this.restart.add(g.id);
+      return true;
+    }
     if (r.status === "aborted") return true; // pause / stop dari user
     if (r.status === "done") this.providerWaits.delete(g.id);
     if (r.status !== "failed") return false;

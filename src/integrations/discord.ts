@@ -44,6 +44,7 @@ const STATUS_TEXT: Record<string, string> = {
   budget_exhausted: "💸 budget habis",
   cancelled: "🚫 dibatalkan",
   waiting: "⏳ menunggu",
+  paused: "⏸ dijeda",
 };
 /** status akhir yang juga diringkas di channel utama (bukan hanya di thread goal) */
 const FINAL = new Set(["done", "failed", "needs_review", "budget_exhausted", "cancelled"]);
@@ -83,6 +84,9 @@ export class Discord {
   private hb?: ReturnType<typeof setInterval>;
   private poller?: ReturnType<typeof setInterval>;
   private seq: number | null = null;
+  /** heartbeat terakhir belum di-ACK (op 11) → koneksi zombie: tutup & sambung ulang */
+  private awaitingAck = false;
+  private retryMs = 5_000;
   private stopped = false;
   private botId?: string;
   private appId?: string;
@@ -120,11 +124,14 @@ export class Discord {
     const ws = new WebSocket(GATEWAY);
     this.ws = ws;
     ws.onmessage = (m) => {
-      const p = JSON.parse(String(m.data));
+      let p: any;
+      try { p = JSON.parse(String(m.data)); } catch { return; }
       if (p.s != null) this.seq = p.s;
-      if (p.op === 10) {
+      if (p.op === 11) this.awaitingAck = false;
+      else if (p.op === 10) {
         const every = p.d.heartbeat_interval as number;
         clearInterval(this.hb);
+        this.awaitingAck = false;
         setTimeout(() => this.beat(), every * Math.random());
         this.hb = setInterval(() => this.beat(), every);
         ws.send(JSON.stringify({ op: 2, d: { token: this.token, intents: INTENTS, properties: { os: process.platform, browser: "pralite", device: "pralite" } } }));
@@ -132,6 +139,7 @@ export class Discord {
       else if (p.op === 7 || p.op === 9) ws.close(4000);
       else if (p.op === 0 && p.t === "INTERACTION_CREATE") void this.onInteraction(p.d);
       else if (p.op === 0 && p.t === "READY") {
+        this.retryMs = 5_000;
         this.botId = p.d.user.id;
         this.appId = p.d.application?.id ?? p.d.user.id;
         void this.registerCommands();
@@ -147,13 +155,29 @@ export class Discord {
         setChannelState(this.h.db, "discord", { status: "error", detail: fatal });
         return void this.h.bus.emit("discord.error", {}, { error: fatal, code: ev.code });
       }
-      setTimeout(() => this.connect(), 5_000);
+      // backoff bertahap (5 dtk → maks 2 mnt) supaya internet putus lama tidak membanjiri gateway
+      setTimeout(() => this.connect(), this.retryMs);
+      this.retryMs = Math.min(this.retryMs * 2, 120_000);
     };
     ws.onerror = () => {};
   }
 
   private beat() {
     if (this.ws?.readyState === WebSocket.OPEN) {
+      if (this.awaitingAck) {
+        // tidak ada ACK sejak heartbeat sebelumnya: koneksi mati diam-diam (NAT/Wi-Fi putus) → sambung ulang
+        this.h.bus.emit("discord.reconnect", {}, { reason: "heartbeat tidak di-ACK" });
+        clearInterval(this.hb);
+        // jangan menunggu onclose: di koneksi mati handshake penutupan bisa menggantung lama
+        const old = this.ws;
+        old.onclose = null;
+        old.onmessage = null;
+        try { old.close(4001); } catch {}
+        this.awaitingAck = false;
+        if (!this.stopped) setTimeout(() => this.connect(), 1_000);
+        return;
+      }
+      this.awaitingAck = true;
       this.ws.send(JSON.stringify({ op: 1, d: this.seq }));
       if (this.botId) setChannelState(this.h.db, "discord", { status: "online" }, 30_000);
     }

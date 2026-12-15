@@ -172,10 +172,19 @@ function naturalCompare(a: string, b: string): number {
  */
 export const GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${join(tmpdir(), "pralite-no-git-hooks")}`, "-c", "protocol.ext.allow=never"];
 
+/**
+ * git sinkron di proses gateway: dibatasi waktu (repo raksasa / NFS lambat tidak boleh membekukan dashboard) dan
+ * tanpa kunci opsional (status dashboard tidak bertabrakan dengan git agen di index.lock), tanpa prompt kredensial.
+ */
+export const GIT_SYNC_TIMEOUT_MS = 20_000;
+export const gitEnv = (base: Record<string, string | undefined> = process.env) => ({ ...base, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" });
+
 export function runGitSync(workspace: string, args: string[], input?: string) {
   const proc = Bun.spawnSync(["git", "-C", workspace, ...GIT_SAFE, "-c", "core.quotepath=false", ...args], {
     stdout: "pipe",
     stderr: "pipe",
+    timeout: GIT_SYNC_TIMEOUT_MS,
+    env: gitEnv(),
     stdin: input !== undefined ? Buffer.from(input, "utf8") : "ignore",
   });
   return {

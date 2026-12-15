@@ -64,7 +64,7 @@ export function classifyCliError(result: any, stderr = "", code: number | null =
   const status = Number(result?.api_error_status) || 0;
   const kind = status === 429 || /usage_limit|rate.limit|usage limit|hit your (\S+ )?limit|\b429\b|out of (extra usage|credits)/i.test(detail) ? "limit"
     : status === 401 || status === 403 || /not logged in|authenticat|unauthorized|\b40[13]\b/i.test(detail) ? "auth"
-    : status >= 500 || /overloaded|service unavailable|connection (reset|refused)|timed out|\b(500|502|503|504|529)\b/i.test(detail) ? "transient"
+    : status >= 500 || code === null || /overloaded|service unavailable|connection (reset|refused|error)|fetch failed|ENOTFOUND|EAI_AGAIN|ECONNRESET|socket hang up|network|timed out|\b(500|502|503|504|529)\b/i.test(detail) ? "transient"
     : "fatal";
   const said = String(result?.result ?? stderr ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
   const label = kind === "limit" ? "kuota Claude Code habis" : `Claude Code gagal (${result?.subtype ?? `exit ${code}`}, ${kind})`;
@@ -97,6 +97,9 @@ function cliEnv() {
   return Object.fromEntries(keys.flatMap((key) => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
 }
 
+/** batas waktu satu panggilan CLI (effort tinggi bisa lama, tapi tidak boleh menggantung selamanya) */
+const CLI_TIMEOUT_MS = 20 * 60_000;
+
 export class ClaudeCodeProvider implements Provider {
   readonly name = "claude-code";
   readonly handlesRetries = true;
@@ -124,7 +127,7 @@ export class ClaudeCodeProvider implements Provider {
     try {
       const env = cliEnv();
       const signal = req.signal;
-      const status = Bun.spawn([cli, "auth", "status", "--json"], { cwd, env, signal, stderr: "ignore" });
+      const status = Bun.spawn([cli, "auth", "status", "--json"], { cwd, env, signal, stderr: "ignore", timeout: 30_000, killSignal: "SIGKILL" });
       const [statusJson, statusCode] = await Promise.all([new Response(status.stdout).json().catch(() => null), status.exited]);
       signal?.throwIfAborted();
       if (statusCode !== 0 || !statusJson?.loggedIn || statusJson.authMethod !== "claude.ai" || statusJson.apiProvider !== "firstParty") {
@@ -182,7 +185,8 @@ export class ClaudeCodeProvider implements Provider {
         }) + "\n"
       : input;
     const cliArgs = stream ? args.map((a) => (a === "json" ? "stream-json" : a)).concat("--input-format", "stream-json", "--verbose") : args;
-    const proc = Bun.spawn([cli, ...cliArgs], { cwd, env, signal, stdin: new Blob([stdin]), stderr: "pipe" });
+    // batas keras: CLI yang menggantung (jaringan/login macet) dibunuh — exit tanpa kode → transient, goal menunggu & mencoba lagi
+    const proc = Bun.spawn([cli, ...cliArgs], { cwd, env, signal, stdin: new Blob([stdin]), stderr: "pipe", timeout: CLI_TIMEOUT_MS, killSignal: "SIGKILL" });
     const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     signal?.throwIfAborted();
     let result;

@@ -10,6 +10,7 @@
  *   Harness yang di-host asisten) mengambilnya lewat watcher + lease. Kabar balik dibaca dari
  *   tabel `events` workspace itu.
  */
+import { alertDue, alertFor } from "../alerts.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -75,6 +76,8 @@ export interface Delegation {
 const TZ_LABEL: Record<string, string> = { "Asia/Jakarta": "WIB", "Asia/Pontianak": "WIB", "Asia/Makassar": "WITA", "Asia/Jayapura": "WIT" };
 export const tzLabel = (tz: string) => TZ_LABEL[tz] ?? tz;
 
+/** batas waktu panggilan LLM sampingan (ringkasan sesi, rangkuman kabar delegasi) */
+const LLM_SIDE_TIMEOUT_MS = 120_000;
 const NOTIFY_STATUS: Record<string, string> = {
   done: "✅ selesai",
   failed: "❌ gagal",
@@ -110,6 +113,7 @@ export class Assistant {
   /** chat yang menerima kartu konfirmasi delegasi di giliran ini → balasan teks tambahan tidak dikirim */
   private cardSent = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
+  private alerting = false;
   private outboxTimer?: ReturnType<typeof setInterval>;
   private busy = false;
   private queues = new Map<string, Promise<unknown>>();
@@ -166,12 +170,84 @@ export class Assistant {
   }
 
   start(tickMs = this.cfg.watcher.tickMs) {
+    this.alerting = true;
+    for (const h of [this.h, ...this.workers.values()]) this.watchAlerts(h);
+    this.recoverOnStart();
     this.timer = setInterval(() => void this.tick(), tickMs);
     // pesan dari dashboard/Discord diambil tiap detik, terpisah dari tick (reminder/delegasi bisa lama)
     this.outboxTimer = setInterval(() => {
       try { this.processOutbox(); } catch {}
     }, 1000);
     void this.tick();
+  }
+
+  /**
+   * Setelah restart / mati listrik:
+   * - pesan dashboard/Discord yang tertinggal "processing" (proses lama mati) diantre ulang, bukan dibuang;
+   * - worker untuk delegasi yang masih berjalan dihidupkan lagi (kalau tidak, goal-nya yatim: tidak lanjut, tidak dikabari);
+   * - kabar delegasi yang belum sempat terkirim dikirim ulang.
+   */
+  recoverOnStart(at = Date.now()) {
+    const db = this.h.db;
+    try {
+      db.query("UPDATE outbox SET status='pending', claimed_at=NULL WHERE status='processing' AND claimed_at < ?").run(at);
+    } catch {}
+    if (this.cfg.assistant.hostWorkers) {
+      for (const r of db.query("SELECT DISTINCT path FROM delegations WHERE status='created' AND goal_id IS NOT NULL").all() as { path: string }[]) {
+        try {
+          if (existsSync(join(r.path, ".pralite"))) this.worker(r.path);
+        } catch (e: any) {
+          this.h.bus.emit("assistant.error", {}, { error: `worker ${r.path}: ${e?.message ?? e}` });
+        }
+      }
+    }
+    this.retryNotices(0, at);
+  }
+
+  /**
+   * Peringatan operasional dari harness asisten & worker yang di-host (provider ditolak login, semua provider gagal,
+   * batas token harian) → chat default (Telegram). Dibatasi per kunci (lihat alerts.ts).
+   */
+  private watchAlerts(h: Harness) {
+    h.bus.on((e) => {
+      const al = alertFor(e);
+      const chat = this.defaultChat();
+      if (!al || !chat || !alertDue(this.h.db, `tg:${al.key}`)) return;
+      this.out(chat, al.text).catch(() => {});
+    });
+  }
+
+  /** kirim ulang kabar delegasi yang belum terkirim (internet/Telegram sempat putus) — paling cepat tiap `minAgeMs` */
+  private retryNotices(minAgeMs = 10 * 60_000, at = Date.now()) {
+    const db = this.h.db;
+    for (const r of db.query("SELECT k, v FROM kv WHERE k LIKE 'dlgnotify:%'").all() as { k: string; v: string }[]) {
+      const id = r.k.slice("dlgnotify:".length);
+      const d = this.delegation(id);
+      try {
+        if (!d) throw new Error("delegasi hilang");
+        const data = JSON.parse(r.v);
+        if (this.sending.has(id) || at - (data._at ?? 0) < minAgeMs) continue;
+        kvSet(db, r.k, JSON.stringify({ ...data, _at: at }));
+        delete data._at;
+        this.background(this.sendDelegationNotice(d, data));
+      } catch {
+        db.query("DELETE FROM kv WHERE k=?").run(r.k);
+      }
+    }
+  }
+  private sending = new Set<string>();
+
+  /** kabar delegasi + penanda "belum terkirim" yang baru dihapus setelah benar-benar terkirim */
+  private async sendDelegationNotice(d: Delegation, data: { status: string; result?: string; last_error?: string }) {
+    this.sending.add(d.id);
+    try {
+      await this.notifyDelegation({ ...d }, data);
+      // hanya hapus penanda kalau isinya masih kabar yang ini (status baru bisa sudah menggantikannya)
+      const cur = kvGet(this.h.db, `dlgnotify:${d.id}`);
+      if (cur && JSON.parse(cur).status === data.status) this.h.db.query("DELETE FROM kv WHERE k=?").run(`dlgnotify:${d.id}`);
+    } finally {
+      this.sending.delete(d.id);
+    }
   }
 
   stop() {
@@ -313,6 +389,8 @@ export class Assistant {
           messages: [{ role: "user", content: fitTokens(msgs, 12_000) }],
           tools: [],
           sessionId: `${id}-summary`,
+          // provider macet tidak boleh menggantung tick (reminder) — ringkasan boleh gagal
+          signal: AbortSignal.timeout(LLM_SIDE_TIMEOUT_MS),
         },
         parsePick(profile.models?.summarize) ?? parsePick(profile.models?.main) ?? this.h.provider.preferred,
         { purpose: "summarize", explicit: !!profile.models?.summarize },
@@ -580,6 +658,7 @@ export class Assistant {
       const wcfg = loadConfig(path, { homeDir: this.cfg.homeDir, authFile: this.cfg.authFile });
       w = new Harness(wcfg, { providers: this.opts.providers });
       this.workers.set(path, w);
+      if (this.alerting) this.watchAlerts(w);
       if (this.cfg.assistant.hostWorkers) w.start();
     }
     return w;
@@ -765,33 +844,55 @@ export class Assistant {
     this.items.note(chat, `❓ agen goal ${g.id} ("${g.title}", workspace ${workspace}) bertanya ke user: ${q.text.slice(0, 500)} — kalau user menjawabnya, teruskan dengan goal_instruct(id="${g.id}", text=<jawaban user apa adanya>)`);
   }
 
-  /** kabar balik: event goal.status di workspace tujuan → pesan ke chat */
+  /**
+   * kabar balik: event goal.status di workspace tujuan → pesan ke chat. Satu delegasi bermasalah (folder dipindah,
+   * DB rusak) tidak boleh menghentikan yang lain. Event bisa terpangkas (tabel events dibatasi) saat asisten mati
+   * lama → status terakhir juga dicocokkan dengan tabel goals.
+   */
   async pollDelegations() {
+    this.retryNotices();
     for (const d of this.h.db.query("SELECT * FROM delegations WHERE status='created'").all() as Delegation[]) {
-      const db = this.wsDb(d.path);
-      const evs = db.query("SELECT id, type, data FROM events WHERE id > ? AND goal_id=? AND type='goal.status' ORDER BY id").all(d.last_event_id, d.goal_id) as any[];
-      let last = d.last_event_id;
-      let finished = false;
-      for (const e of evs) {
-        last = e.id;
-        const data = e.data ? JSON.parse(e.data) : {};
-        if (!NOTIFY_STATUS[data.status] || data.status === d.last_status) continue;
-        // berhenti karena pertanyaan agen → sudah dikabari lewat pollQuestions (pesan ❓ + tombol), jangan dobel
-        if (data.status === "needs_review" && String(data.last_error ?? "").startsWith("❓")) {
-          this.h.db.query("UPDATE delegations SET last_status=? WHERE id=?").run(data.status, d.id);
-          d.last_status = data.status;
-          continue;
+      try {
+        this.pollDelegation(d);
+      } catch (e: any) {
+        const key = `dlgerr:${d.id}`;
+        // satu peringatan per jam per delegasi, bukan tiap tick
+        const last = Number(kvGet(this.h.db, key) ?? 0);
+        if (Date.now() - last > 3_600_000) {
+          kvSet(this.h.db, key, String(Date.now()));
+          this.h.bus.emit("assistant.error", {}, { error: `delegasi ${d.id} (${d.workspace}): ${e?.message ?? e}` });
         }
-        // state dicatat dulu (tidak dikirim dua kali), kabarnya dikirim di latar: rangkuman LLM
-        // bisa makan puluhan detik dan tidak boleh menahan reminder
-        this.h.db.query("UPDATE delegations SET last_status=? WHERE id=?").run(data.status, d.id);
-        d.last_status = data.status;
-        this.background(this.notifyDelegation({ ...d }, data));
-        if (data.status === "done" || data.status === "failed") finished = true;
       }
-      if (last !== d.last_event_id || finished)
-        this.h.db.query(`UPDATE delegations SET last_event_id=?, ${finished ? "status='finished'," : ""} updated_at=? WHERE id=?`).run(last, now(), d.id);
     }
+  }
+
+  private pollDelegation(d: Delegation) {
+    const db = this.wsDb(d.path);
+    const evs = db.query("SELECT id, type, data FROM events WHERE id > ? AND goal_id=? AND type='goal.status' ORDER BY id").all(d.last_event_id, d.goal_id) as any[];
+    let last = d.last_event_id;
+    let finished = false;
+    const changes: { status: string; result?: string; last_error?: string }[] = evs.map((e) => {
+      last = e.id;
+      return e.data ? JSON.parse(e.data) : {};
+    });
+    if (!changes.length && d.goal_id) {
+      const g = db.query("SELECT status, result, last_error FROM goals WHERE id=?").get(d.goal_id) as any;
+      if (g && g.status !== d.last_status && NOTIFY_STATUS[g.status]) changes.push({ status: g.status, result: g.result ?? undefined, last_error: g.last_error ?? undefined });
+    }
+    for (const data of changes) {
+      if (!NOTIFY_STATUS[data.status] || data.status === d.last_status) continue;
+      this.h.db.query("UPDATE delegations SET last_status=? WHERE id=?").run(data.status, d.id);
+      d.last_status = data.status;
+      if (data.status === "done" || data.status === "failed" || data.status === "cancelled") finished = true;
+      // berhenti karena pertanyaan agen → sudah dikabari lewat pollQuestions (pesan ❓ + tombol), jangan dobel
+      if (data.status === "needs_review" && String(data.last_error ?? "").startsWith("❓")) continue;
+      // state dicatat dulu (tidak dikirim dua kali); penanda "belum terkirim" disimpan sampai kabarnya benar-benar
+      // terkirim — proses mati di tengah rangkuman LLM → dikirim ulang saat nyala lagi
+      kvSet(this.h.db, `dlgnotify:${d.id}`, JSON.stringify({ ...data, _at: Date.now() }));
+      this.background(this.sendDelegationNotice(d, data));
+    }
+    if (last !== d.last_event_id || finished)
+      this.h.db.query(`UPDATE delegations SET last_event_id=?, ${finished ? "status='finished'," : ""} updated_at=? WHERE id=?`).run(last, now(), d.id);
   }
 
   private inflight = new Set<Promise<unknown>>();
@@ -862,7 +963,8 @@ export class Assistant {
     const footer = report ? (canAttach ? "📎 laporan lengkap terlampir — tanya aja kalau mau detail" : `Laporan: ${report}`) : "";
     const msg = [header, body, footer].filter(Boolean).join("\n\n");
     if (chat) {
-      await this.out(chat, msg).catch(() => {});
+      // gagal kirim → error dilempar: penanda "belum terkirim" (kv dlgnotify:*) tetap ada dan dikirim ulang nanti
+      await this.out(chat, msg);
       if (canAttach) await sender!.sendFile!(chat, report!, d.title.slice(0, 200)).catch((e) =>
         this.h.bus.emit("assistant.error", {}, { error: `lampiran laporan ${d.id}: ${e?.message ?? e}` }),
       );
@@ -892,7 +994,7 @@ export class Assistant {
     const system = profile.persona ? `${profile.persona}\n\n${DIGEST_SYSTEM}` : DIGEST_SYSTEM;
     const t0 = Date.now();
     const res = await this.h.provider.chat(
-      { system, messages: [{ role: "user", content: input }], tools: [], sessionId: `${d.id}-digest-${data.status}` },
+      { system, messages: [{ role: "user", content: input }], tools: [], sessionId: `${d.id}-digest-${data.status}`, signal: AbortSignal.timeout(LLM_SIDE_TIMEOUT_MS) },
       parsePick(profile.models?.summarize) ?? parsePick(profile.models?.main) ?? this.h.provider.preferred,
       { purpose: "summarize", explicit: !!profile.models?.summarize },
     );
@@ -917,7 +1019,8 @@ export class Assistant {
       this.processOutbox(at);
       for (const s of this.h.db.query("SELECT id, last_at, started_at FROM chat_sessions WHERE closed_at IS NULL").all() as any[]) {
         const why = this.expired(s, at);
-        if (why) await this.closeSession(s.id, why);
+        // closed_at diisi di awal closeSession; ringkasan LLM-nya jalan di latar supaya tidak menahan reminder
+        if (why) this.background(this.closeSession(s.id, why));
       }
     } catch (e: any) {
       this.h.bus.emit("assistant.error", {}, { error: e?.message ?? String(e) });
@@ -935,12 +1038,19 @@ export class Assistant {
   processOutbox(at = Date.now()) {
     const db = this.h.db;
     db.query("UPDATE outbox SET status='failed', error='proses asisten terputus sebelum selesai', done_at=? WHERE status='processing' AND claimed_at < ?").run(at, at - 15 * 60_000);
-    const rows = db.query("SELECT * FROM outbox WHERE status='pending' ORDER BY id LIMIT 10").all() as any[];
+    const rows = db.query("SELECT * FROM outbox WHERE status='pending' ORDER BY id LIMIT 20").all() as any[];
     for (const r of rows) {
+      // satu pesan per chat sekaligus: pesan berikutnya baru diklaim saat giliran sebelumnya selesai, jadi
+      // claimed_at = saat mulai diproses (antrean panjang tidak dianggap "terputus")
+      if (this.outboxChain.has(r.chat_id)) continue;
       if (db.query("UPDATE outbox SET status='processing', claimed_at=? WHERE id=? AND status='pending'").run(at, r.id).changes !== 1) continue;
       // berurutan per chat: "chat baru" (new) harus selesai menutup sesi lama sebelum pesan berikutnya diproses
       const prev = this.outboxChain.get(r.chat_id) ?? Promise.resolve();
-      const next = prev.then(() => this.handleOutbox(r)).finally(() => { if (this.outboxChain.get(r.chat_id) === next) this.outboxChain.delete(r.chat_id); });
+      const next = prev.then(() => this.handleOutbox(r)).finally(() => {
+        if (this.outboxChain.get(r.chat_id) === next) this.outboxChain.delete(r.chat_id);
+        // pesan berikutnya di chat ini langsung diambil, tidak menunggu interval berikutnya
+        queueMicrotask(() => { try { this.processOutbox(); } catch {} });
+      });
       this.outboxChain.set(r.chat_id, next);
     }
   }
@@ -1029,36 +1139,45 @@ export class Assistant {
       if (!this.items.claim(it.id, at)) continue; // sudah diambil proses lain
       const chat = it.chat_id ?? this.defaultChat();
       const act = this.items.pendingAction(it, at);
+      const alert = act.kind === "alert";
+      // hanya kegagalan KIRIM yang membuat reminder dicoba ulang; error pencatatan sesudahnya tidak boleh
+      // membuat reminder yang sudah sampai terkirim dua kali
       try {
         if (!chat) throw new Error("tidak ada chat tujuan (isi telegram.allowUsers)");
-        if (act.kind === "alert") {
+        if (alert)
           // "udah beres" melewati jatuh tempo kemunculan ini; due_at di data tombol supaya tombol basi tidak melewati kemunculan lain
           await this.out(chat, this.alertText(it, at), [[
             { text: "✓ Udah beres", data: `skip:${it.id}:${it.due_at}` },
             { text: "Ingetin 1 jam lagi", data: `snc:${it.id}:60` },
           ]]);
-          this.items.markAlertSent(it, act.index);
-          this.items.note(chat, `⚠️ alert "${it.title}" terkirim (jatuh tempo ${this.fmt(it.due_at!)}) (${it.id})`, at);
+        else
+          await this.out(chat, this.reminderText(it, at), [[
+            { text: "✓ Selesai", data: `done:${it.id}` },
+            { text: "+10 mnt", data: `snz:${it.id}:10` },
+            { text: "+1 jam", data: `snz:${it.id}:60` },
+          ]]);
+      } catch (e: any) {
+        const retry = this.items.markFailed(it, at);
+        this.h.bus.emit("reminder.failed", {}, { id: it.id, error: e?.message ?? String(e), retry });
+        continue;
+      }
+      try {
+        if (alert) {
+          this.items.markAlertSent(it, (act as any).index);
+          this.items.note(chat!, `⚠️ alert "${it.title}" terkirim (jatuh tempo ${this.fmt(it.due_at!)}) (${it.id})`, at);
           this.h.bus.emit("reminder.alert", {}, { id: it.id, title: it.title, due_at: it.due_at });
           continue;
         }
-        const buttons: Button[][] = [[
-          { text: "✓ Selesai", data: `done:${it.id}` },
-          { text: "+10 mnt", data: `snz:${it.id}:10` },
-          { text: "+1 jam", data: `snz:${it.id}:60` },
-        ]];
-        await this.out(chat, this.reminderText(it, at), buttons);
         const next = this.items.markSent(it, at);
         // follow-up kalau tidak direspon (chat dashboard tidak punya kanal kirim → tidak di-nag)
         if (chat !== "web") {
           const { every, max } = this.nagSettings(it);
-          this.items.startNag(it, chat, at, every, max);
+          this.items.startNag(it, chat!, at, every, max);
         }
-        this.items.note(chat, `⏰ reminder "${it.title}" terkirim ke user${next ? `; berikutnya ${this.fmt(next)}` : ""} (${it.id})`, at);
+        this.items.note(chat!, `⏰ reminder "${it.title}" terkirim ke user${next ? `; berikutnya ${this.fmt(next)}` : ""} (${it.id})`, at);
         this.h.bus.emit("reminder.sent", {}, { id: it.id, title: it.title, next });
       } catch (e: any) {
-        const retry = this.items.markFailed(it, at);
-        this.h.bus.emit("reminder.failed", {}, { id: it.id, error: e?.message ?? String(e), retry });
+        this.h.bus.emit("assistant.error", {}, { error: `reminder ${it.id} terkirim tapi gagal dicatat: ${e?.message ?? e}` });
       }
     }
   }

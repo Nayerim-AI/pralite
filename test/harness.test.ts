@@ -359,6 +359,56 @@ describe("goals", () => {
     await h.goals.start(g.id);
     expect(h.goals.get(g.id)!.status).toBe("budget_exhausted");
   });
+
+  test("budget dicek tiap langkah: run dihentikan di tengah (bisa dilanjutkan), tidak menembus berlipat", async () => {
+    const { h, mock } = make(ws());
+    const g = h.goals.create({ title: "x", budget_tokens: 150 });
+    await h.goals.start(g.id);
+    expect(h.goals.get(g.id)!.status).toBe("budget_exhausted");
+    expect(mock.calls).toBe(2); // langkah ke-3 planner tidak dijalankan
+    const run = h.db.query("SELECT status, error FROM runs WHERE goal_id=?").get(g.id) as any;
+    expect(run).toEqual({ status: "interrupted", error: "budget goal habis" });
+    expect(h.bus.recent(100).some((e) => e.type === "run.halted")).toBe(true);
+  });
+
+  test("tambahan budget otomatis dibatasi goal.maxBudgetExtensions", async () => {
+    const { h } = make(ws({ goal: { ...loadConfig(".").goal, defaultBudgetTokens: 10, maxBudgetExtensions: 1 } }));
+    // 120 token/panggilan: planner 3 panggilan + bead A selesai, lalu budget habis di tengah bead B
+    const g = h.goals.create({ title: "Buat file", budget_tokens: 730 });
+    await h.goals.start(g.id);
+    for (let i = 0; i < 100 && h.goals.get(g.id)!.status === "active"; i++) await Bun.sleep(20);
+    const after = h.goals.get(g.id)!;
+    expect(after.status).toBe("budget_exhausted");
+    expect(after.auto_extensions).toBe(1);
+    expect(after.last_error).toContain("1x ditambah otomatis");
+    // jatah dari user mereset hitungan
+    void h.goals.resume(g.id);
+    expect(h.goals.get(g.id)!.auto_extensions).toBe(0);
+    h.goals.pause(g.id);
+  });
+
+  test("batas token harian → goal menunggu (dibangunkan lagi nanti), bukan gagal", async () => {
+    const { h } = make(ws({ goal: { ...loadConfig(".").goal, dailyTokenLimit: 200 } }));
+    const g = h.goals.create({ title: "Buat file" });
+    await h.goals.start(g.id);
+    const after = h.goals.get(g.id)!;
+    expect(after.status).toBe("waiting");
+    expect(after.wake_at).toBeGreaterThan(Date.now() + 50 * 60_000);
+    expect(after.last_error).toContain("batas token harian");
+  });
+
+  test("goal.maxConcurrent: goal lain antre sampai ada slot", async () => {
+    const { h, mock } = make(ws({ goal: { ...loadConfig(".").goal, maxConcurrent: 1 } }));
+    const a = h.goals.create({ title: "A" });
+    h.db.query("UPDATE goals SET owner='proses-lain', lease_until=? WHERE id=?").run(Date.now() + 60_000, a.id);
+    const b = h.goals.create({ title: "Buat file" });
+    await h.goals.start(b.id);
+    expect(mock.calls).toBe(0);
+    expect(h.bus.recent(50).some((e) => e.type === "goal.queued" && e.goal_id === b.id)).toBe(true);
+    h.db.query("UPDATE goals SET status='done', owner=NULL WHERE id=?").run(a.id);
+    await h.goals.start(b.id);
+    expect(h.goals.get(b.id)!.status).toBe("done");
+  });
 });
 
 describe("watcher", () => {

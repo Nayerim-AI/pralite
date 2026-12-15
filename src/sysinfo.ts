@@ -18,7 +18,10 @@ const PRALITE_ENTRIES = new Set([".pralite", ".beads", ".git", "hasil", "AGENTS.
 
 function git(dir: string, args: string[]): string | undefined {
   try {
-    const p = Bun.spawnSync(["git", "-C", dir, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+    // folder workspace bisa berisi .git/config buatan agen → tanpa fsmonitor/hooks, dibatasi waktu
+    const p = Bun.spawnSync(["git", "-C", dir, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", ...args], {
+      stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: 10_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+    });
     return p.exitCode === 0 ? p.stdout.toString().trim() : undefined;
   } catch {
     return undefined;

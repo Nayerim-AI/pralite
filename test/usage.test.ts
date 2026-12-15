@@ -11,6 +11,8 @@ import { cacheSavingsUsd, canonicalModel, priceFor } from "../src/pricing.ts";
 import { ClaudeCodeProvider, classifyCliError, parseCliUsage, splitForCli } from "../src/providers/claude-code.ts";
 import type { ChatRequest, ChatResponse, Provider } from "../src/providers/types.ts";
 import { usageReport, usageRuns, usageText } from "../src/usage.ts";
+/** perilaku khusus Unix (sh, symlink tanpa hak admin, line ending git, CLI palsu ber-shebang) — diuji di CI Linux */
+const WIN = process.platform === "win32";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const f of cleanup.splice(0).reverse()) try { f(); } catch {} });
@@ -61,7 +63,7 @@ describe("provider claude-code", () => {
     expect(splitForCli({ system: "semua", tools: [] }).volatile).toBe("");
   });
 
-  test("model memanggil tool lewat jalur native CLI → diulang sekali dengan teguran, usage dijumlah", async () => {
+  test.skipIf(WIN)("model memanggil tool lewat jalur native CLI → diulang sekali dengan teguran, usage dijumlah", async () => {
     const { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
@@ -119,7 +121,7 @@ else echo '${out({ text: "", toolCalls: [{ name: "bead_close", args: '{"id":"hx-
 });
 
 describe("laporan pemakaian", () => {
-  test("llm_calls per panggilan, alias & biaya dari provider, lintas sumber (workspace + asisten + terdaftar)", () => {
+  test.skipIf(WIN)("llm_calls per panggilan, alias & biaya dari provider, lintas sumber (workspace + asisten + terdaftar)", () => {
     const home = tmp();
     const h = harness(home);
     // asisten & workspace lain di DB terpisah

@@ -43,7 +43,7 @@ export class Watcher {
       });
     } catch {}
     this.h.bus.emit("watcher.started", {}, { owner: this.h.owner });
-    void this.tick();
+    this.tick().catch((e) => this.h.bus.emit("watcher.error", {}, { error: String(e) }));
   }
 
   stop() {
@@ -57,7 +57,11 @@ export class Watcher {
   /** Run "running" yang heartbeat-nya basi = prosesnya mati → interrupted */
   recover() {
     const dead = Date.now() - this.h.cfg.watcher.heartbeatMs * 3;
-    const rows = this.h.db.query("SELECT id, goal_id, bead_id FROM runs WHERE status='running' AND heartbeat_at < ?").all(dead) as any[];
+    // hanya run yang goal-nya juga sudah tidak dipegang siapa pun (lease habis): heartbeat yang telat sebentar
+    // (event loop proses lain sempat tersendat) tidak boleh membuat run hidup ditandai mati lalu dikerjakan dobel
+    const rows = this.h.db
+      .query("SELECT r.id, r.goal_id, r.bead_id FROM runs r LEFT JOIN goals g ON g.id = r.goal_id WHERE r.status='running' AND r.heartbeat_at < ? AND (g.id IS NULL OR g.owner IS NULL OR g.owner = ? OR g.lease_until < ?)")
+      .all(dead, this.h.owner, Date.now()) as any[];
     for (const r of rows) {
       if (this.h.aborts.has(r.id)) continue;
       this.h.db.query("UPDATE runs SET status='interrupted', error='proses berhenti' WHERE id=?").run(r.id);
@@ -85,17 +89,34 @@ export class Watcher {
     // 3a. goal yang ditunda (provider kena limit / gangguan) dan waktunya sudah tiba → bangunkan
     h.goals.wakeDue(t);
     // 3. goal aktif tanpa pemilik → lanjutkan
-    for (const g of h.db.query("SELECT id FROM goals WHERE status='active' AND (owner IS NULL OR lease_until < ?)").all(t) as any[]) {
+    for (const g of h.db.query("SELECT id FROM goals WHERE status='active' AND (owner IS NULL OR lease_until < ?) ORDER BY created_at").all(t) as any[]) {
       if (!h.goals.isRunningHere(g.id)) {
         h.bus.emit("goal.picked_up", { goal_id: g.id });
         void h.goals.start(g.id);
       }
     }
+    this.stuckWaiting(t);
     h.syncSettings();
     // 4. bead berubah dari luar
     if (h.beads.reloadIfChanged()) {
       h.bus.emit("beads.changed", {}, { source: "external" });
       this.wakeGoals();
+    }
+  }
+
+  /**
+   * Goal "waiting" tanpa follow-up dan tanpa jadwal bangun (follow-up dibatalkan/dihapus, DB dipulihkan, dll.)
+   * tidak akan pernah jalan lagi → eskalasikan ke user sebagai keputusan, jangan diam selamanya.
+   */
+  stuckWaiting(at = Date.now()) {
+    const h = this.h;
+    const rows = h.db.query("SELECT id, updated_at FROM goals WHERE status='waiting' AND wake_at IS NULL").all() as { id: string; updated_at: string }[];
+    for (const g of rows) {
+      if (at - Date.parse(g.updated_at) < 120_000) continue; // beri waktu follow-up/scheduler proses lain
+      if (h.followups.pending(g.id).length) continue;
+      const q = (() => { try { return h.goals.ensureQuestion(g.id); } catch { return null; } })();
+      h.goals.setStatus(g.id, "needs_review", { last_error: q ? `❓ menunggu jawaban: ${q.text.slice(0, 400)}` : "goal menunggu tapi tidak ada follow-up/jadwal yang akan membangunkannya — klik lanjutkan atau beri instruksi" });
+      h.bus.emit("goal.stuck_waiting", { goal_id: g.id });
     }
   }
 

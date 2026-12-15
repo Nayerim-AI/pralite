@@ -53,6 +53,27 @@ export interface RunResult {
   error?: string;
   /** jenis error provider (auth | limit | transient | fatal) kalau run gagal karena provider */
   errorKind?: ProviderErrorKind;
+  /** run dihentikan harness di tengah jalan karena budget goal / batas token harian habis (bisa dilanjutkan) */
+  halt?: "budget" | "daily";
+}
+
+/** token (input+output) yang dipakai goal di DB ini dalam 24 jam terakhir */
+export function dailyGoalTokens(h: Harness, at = Date.now()): number {
+  const r = h.db.query("SELECT COALESCE(SUM(tokens_in + tokens_out), 0) n FROM llm_calls WHERE ts >= ? AND goal_id IS NOT NULL").get(new Date(at - 864e5).toISOString()) as { n: number };
+  return r.n;
+}
+
+/**
+ * Rem biaya di tengah run: budget goal dicek tiap langkah, bukan hanya di awal loop goal — satu run panjang
+ * (puluhan langkah × konteks besar) tidak boleh menembus budget berlipat-lipat.
+ */
+function budgetHalt(h: Harness, goalId: string): "budget" | "daily" | null {
+  const g = h.db.query("SELECT used_tokens, budget_tokens, budget_usd, used_cost_usd FROM goals WHERE id=?").get(goalId) as any;
+  if (!g) return null;
+  if (g.used_tokens >= g.budget_tokens || (g.budget_usd != null && g.used_cost_usd >= g.budget_usd)) return "budget";
+  const lim = h.cfg.goal.dailyTokenLimit;
+  if (lim && dailyGoalTokens(h) >= lim) return "daily";
+  return null;
 }
 
 /**
@@ -317,6 +338,13 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     let correctingReply = false;
     while (step < maxSteps) {
       if (controller.signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      const halt = spec.goalId && spec.kind !== "chat" ? budgetHalt(h, spec.goalId) : null;
+      if (halt) {
+        const why = halt === "budget" ? "budget goal habis" : "batas token harian tercapai";
+        h.db.query("UPDATE runs SET status='interrupted', error=?, ended_at=? WHERE id=?").run(why, now(), runId);
+        h.bus.emit("run.halted", ref, { reason: halt, step });
+        return { runId: runId!, status: "aborted", text: "", error: why, halt };
+      }
       const goalModel = spec.goalId ? (h.db.query("SELECT model FROM goals WHERE id=?").get(spec.goalId) as any)?.model : null;
       const models: ModelChoice = { main: parsePick(goalModel ?? profile.models?.main), summarize: parsePick(profile.models?.summarize) };
       maybeStub(h, runId);

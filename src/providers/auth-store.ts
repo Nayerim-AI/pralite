@@ -1,5 +1,6 @@
 /** Penyimpanan kredensial global: ~/.pralite/auth.json (izin 0600, di luar repo). */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { withLock, withLockSync } from "../filelock.ts";
 import { dirname } from "node:path";
 
 export interface ChatgptAuth {
@@ -34,26 +35,51 @@ export interface AuthData {
 export class AuthStore {
   constructor(readonly file: string) {}
 
+  /** isi auth.json; file rusak → {} (provider dianggap belum login) — tapi tidak akan ditimpa, lihat update() */
   read(): AuthData {
-    if (!existsSync(this.file)) return {};
     try {
-      return JSON.parse(readFileSync(this.file, "utf8"));
+      return this.readStrict();
     } catch {
       return {};
     }
   }
 
-  write(data: AuthData) {
-    mkdirSync(dirname(this.file), { recursive: true });
-    writeFileSync(this.file, JSON.stringify(data, null, 2), { mode: 0o600 });
-    try { chmodSync(this.file, 0o600); } catch {}
+  /** seperti read(), tapi JSON rusak = error (supaya kredensial lain tidak terhapus oleh penulisan berikutnya) */
+  readStrict(): AuthData {
+    if (!existsSync(this.file)) return {};
+    const raw = readFileSync(this.file, "utf8");
+    if (!raw.trim()) return {};
+    try {
+      return JSON.parse(raw);
+    } catch (e: any) {
+      throw new Error(`${this.file} rusak (${e?.message ?? e}) — perbaiki atau pulihkan dari backup; tidak ditimpa supaya kredensial lain tidak hilang`);
+    }
   }
 
+  /** tulis atomik (file sementara 0600 → rename): proses mati di tengah tidak meninggalkan auth.json setengah jadi */
+  write(data: AuthData) {
+    mkdirSync(dirname(this.file), { recursive: true });
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+    try { chmodSync(tmp, 0o600); } catch {}
+    renameSync(tmp, this.file);
+  }
+
+  /** baca-ubah-tulis di bawah kunci file (serve, assistant & CLI bisa menulis bersamaan) */
   update(fn: (d: AuthData) => void) {
-    const d = this.read();
-    fn(d);
-    this.write(d);
-    return d;
+    mkdirSync(dirname(this.file), { recursive: true });
+    return withLockSync(this.file, () => {
+      const d = this.readStrict();
+      fn(d);
+      this.write(d);
+      return d;
+    });
+  }
+
+  /** jalankan fn (async) sambil memegang kunci auth.json — mis. refresh token yang berotasi */
+  locked<T>(fn: () => Promise<T>): Promise<T> {
+    mkdirSync(dirname(this.file), { recursive: true });
+    return withLock(this.file, fn);
   }
 
   /** ID host persisten untuk Sign in with ChatGPT (opaque, bukan kredensial). */
