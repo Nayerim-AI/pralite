@@ -6,6 +6,13 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.15.0] — 2026-12-15
+
+Bot WhatsApp grup kini punya **memori sendiri per grup**.
+
+### Perlu diperhatikan saat upgrade
+- Prompt grup dibekukan per sesi: kirim `@bot /new` sekali di tiap grup agar tool & memori grup aktif.
+
 ### Ditambahkan
 - **Memori per grup WhatsApp**: tool `group_memory` (add/replace/remove) di profile `grup` menyimpan fakta tahan lama tentang grup itu sendiri (kv `groupmem:<chat>`, maks 1.500 karakter, kredensial ditolak) dan menyuntikkannya ke prompt grup tersebut saja — tidak terlihat di grup lain maupun chat pribadi pemilik.
 
@@ -412,7 +419,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.14.1...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/Nayerim-AI/pralite/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/Nayerim-AI/pralite/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/Nayerim-AI/pralite/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Nayerim-AI/pralite/compare/v0.12.1...v0.13.0
