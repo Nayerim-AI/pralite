@@ -855,6 +855,23 @@ describe("delegasi asisten → worker", () => {
     expect(parts[0].body.reply_markup).toBeUndefined();
   });
 
+  test("telegram: chat non-Telegram (cli) tidak dikirim ke API, diteruskan ke notifier sebelumnya", async () => {
+    const { a } = await assistant(() => ({ text: "ok" }));
+    const calls: string[] = [];
+    const tg = new Telegram(a, "TOKEN", (async (url: string) => { calls.push(url); return new Response(JSON.stringify({ ok: true, result: {} })); }) as any);
+    const local: string[] = [];
+    a.notifier = { send: async (c: string, t: string) => { local.push(`${c}|${t}`); } };
+    (tg as any).loop = async () => {};
+    tg.start();
+    expect(a.notifier).toBe(tg);
+    await a.out("cli", "kabar delegasi");
+    await tg.sendFile("cli", __filename);
+    expect(local).toEqual(["cli|kabar delegasi"]);
+    expect(calls.filter((u) => /sendMessage|sendDocument/.test(u))).toHaveLength(0);
+    await a.out("42", "halo");
+    expect(calls.filter((u) => u.endsWith("/sendMessage"))).toHaveLength(1);
+  });
+
   test("telegram: indikator mengetik diperbarui selama menunggu dan berhenti setelah balasan atau kegagalan", async () => {
     const { a } = await assistant(() => ({ text: "ok" }), { telegram: { allowUsers: ["42", "43"], allowChats: [] } });
     const pending = Promise.withResolvers<string>();
