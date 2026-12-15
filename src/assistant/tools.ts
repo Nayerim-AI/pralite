@@ -14,6 +14,7 @@ import type { Assistant } from "./assistant.ts";
 import { describeOffset, describeRepeat, parseAlerts, repeatWarnings } from "../recur.ts";
 import { inScope, isSharedChat, noteImages, planReminder, previewEvents, type Item, type ItemScope } from "./items.ts";
 import { imageById } from "./media.ts";
+import { groupMemoryAdd, groupMemoryRemove, groupMemoryReplace } from "./group-memory.ts";
 import { listWorkspaces } from "./workspaces.ts";
 import { DELEGATION_TOOLS, type DelegationScope } from "../profiles.ts";
 
@@ -290,6 +291,23 @@ const noteTools: Tool[] = [
         sent.push(id);
       }
       return JSON.stringify({ sent: sent.length, ids: sent, note: "gambar sudah terkirim ke chat; cukup konfirmasi singkat" });
+    },
+  },
+  {
+    def: {
+      name: "group_memory",
+      description:
+        "Memori jangka panjang GRUP INI (bukan milik pribadi siapa pun): fakta yang berguna di obrolan berikutnya — nama/tujuan tim, siapa mengurus apa, keputusan, kebiasaan, preferensi grup. Simpan hanya kalau diminta atau jelas penting dan tahan lama; jangan simpan hal sekali pakai atau data sensitif. Isinya sudah tampil di prompt (bagian MEMORI GRUP).",
+      parameters: obj({ action: { type: "string", enum: ["add", "replace", "remove"] }, text: str("isi entri (add/replace), satu fakta ringkas"), old: str("potongan teks entri lama (replace/remove)") }, ["action"]),
+    },
+    sideEffect: true,
+    run(a, ctx: Ctx) {
+      const chat = ctx.chatId;
+      if (!chat || !(isSharedChat(chat) || ctx.assistant.profile(chat).shared)) throw new Error("memori grup hanya tersedia di chat grup");
+      const db = ctx.assistant.h.db;
+      const r = a.action === "add" ? groupMemoryAdd(db, chat, a.text) : a.action === "replace" ? groupMemoryReplace(db, chat, a.old, a.text) : a.action === "remove" ? groupMemoryRemove(db, chat, a.old) : undefined;
+      if (!r) throw new Error("action: add | replace | remove");
+      return JSON.stringify({ ok: true, ...r, note: "berlaku di prompt sesi berikutnya; di sesi ini kamu sudah tahu isinya" });
     },
   },
   {

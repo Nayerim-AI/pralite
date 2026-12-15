@@ -36,7 +36,7 @@ const EXPLICIT_CORRECTION =
 const REVISED_VALUE = /\d[^,.!?]*\b(?:aja|saja)(?:\s+deh)?\s*[,;]\s*\d[^.!?]*\b(?:kelamaan|kepanjangan|kependekan|kebanyakan|terlalu\s+\w+)\b/i;
 const ONE_OFF = /\b(?:(?:untuk |buat )?kali ini(?: aja| saja)?|(?:hari ini|sekarang|besok) (?:aja|saja)|sekali ini|just this once|for this (?:reply|time) only)\b/i;
 
-function validateMemoryContent(raw: string): string {
+export function validateMemoryContent(raw: string): string {
   const text = String(raw ?? "").trim();
   if (!text) throw new Error("Entri memori tidak boleh kosong.");
   if (text.includes(SEP)) throw new Error("Entri memori tidak boleh mengandung pemisah §.");
