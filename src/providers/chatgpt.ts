@@ -211,24 +211,35 @@ export class ChatgptProvider implements Provider {
     const a = this.store.read().chatgpt;
     if (!a) throw new ProviderError("ChatGPT belum login (pralite login chatgpt)", "auth", this.name);
     if (a.expiresAt - 60_000 > Date.now()) return a.access;
-    this.refreshing ??= (async () => {
-      try {
-        const r = await fetch(TOKEN, {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({ grant_type: "refresh_token", client_id: a.clientId, refresh_token: a.refresh, resource: RESOURCE }),
-        });
-        const t = await r.json();
-        if (!r.ok) throw new ProviderError(`refresh token gagal: ${t.error ?? r.status} — jalankan ulang pralite login chatgpt`, "auth", this.name);
-        this.store.update((d) => {
-          d.chatgpt = { ...a, access: t.access_token, refresh: t.refresh_token ?? a.refresh, idToken: t.id_token ?? a.idToken, expiresAt: Date.now() + (t.expires_in ?? 3600) * 1000, scope: t.scope ?? a.scope };
-        });
-        return t.access_token as string;
-      } finally {
-        this.refreshing = undefined;
-      }
-    })();
+    // refresh token berotasi: serve, assistant & worker berbagi auth.json → refresh di bawah kunci file, dan
+    // kalau proses lain baru saja me-refresh, pakai token barunya (refresh token lama sudah tidak berlaku)
+    this.refreshing ??= this.store.locked(async () => {
+      const cur = this.store.read().chatgpt ?? a;
+      if (cur.expiresAt - 60_000 > Date.now()) return cur.access;
+      return this.refreshWith(cur);
+    }).finally(() => {
+      this.refreshing = undefined;
+    });
     return this.refreshing;
+  }
+
+  private async refreshWith(a: ChatgptAuth): Promise<string> {
+    const r = await fetch(TOKEN, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", client_id: a.clientId, refresh_token: a.refresh, resource: RESOURCE }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const t = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      // 5xx = server OpenAI sedang bermasalah (sementara), bukan login yang ditolak
+      const kind = r.status >= 500 || r.status === 429 ? "transient" : "auth";
+      throw new ProviderError(`refresh token gagal: ${t.error ?? r.status}${kind === "auth" ? " — jalankan ulang pralite login chatgpt" : ""}`, kind, this.name);
+    }
+    this.store.update((d) => {
+      d.chatgpt = { ...a, access: t.access_token, refresh: t.refresh_token ?? a.refresh, idToken: t.id_token ?? a.idToken, expiresAt: Date.now() + (t.expires_in ?? 3600) * 1000, scope: t.scope ?? a.scope };
+    });
+    return t.access_token as string;
   }
 
   static toInput(messages: Msg[]) {

@@ -207,10 +207,15 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
     "ALTER TABLE items ADD COLUMN nag_every INTEGER",
     "ALTER TABLE items ADD COLUMN nag_max INTEGER",
     "ALTER TABLE items ADD COLUMN attachments TEXT",
+    "ALTER TABLE goals ADD COLUMN auto_extensions INTEGER NOT NULL DEFAULT 0",
   ]) {
     try { db.exec(sql); } catch {}
   }
   db.exec("CREATE INDEX IF NOT EXISTS items_fire ON items(kind, status, fire_at)");
+  // laporan pemakaian & riwayat run memfilter per waktu — tanpa indeks jadi full scan tiap refresh dashboard
+  try { db.exec("CREATE INDEX IF NOT EXISTS messages_created ON messages(created_at)"); } catch {}
+  try { db.exec("CREATE INDEX IF NOT EXISTS runs_started ON runs(started_at)"); } catch {}
+  try { db.exec("CREATE INDEX IF NOT EXISTS llm_calls_goal_ts ON llm_calls(goal_id, ts)"); } catch {}
   // reminder lama: fire_at = due_at; singkatan repeat (daily, monthly:15, …) → RRULE
   db.exec("UPDATE items SET fire_at=due_at WHERE kind='reminder' AND fire_at IS NULL AND due_at IS NOT NULL");
   if (!kvGet(db, "migr:rrule")) {

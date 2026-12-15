@@ -9,8 +9,8 @@
  *
  * Binary hasil `bun build --compile` tidak punya folder kode → arahkan ke halaman rilis.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { compareVersion, parseChangelog, type Release } from "./whatsnew.ts";
 
 export interface Exec {
@@ -112,6 +112,57 @@ export function releasesBetween(dir: string, from: string, to: string): Release[
   return parseChangelog(readFileSync(f, "utf8")).filter((r) => compareVersion(r.version, from) > 0 && compareVersion(r.version, to) <= 0);
 }
 
+/** riwayat update (untuk --rollback): ~/.pralite/update-history.json, 20 terakhir */
+export interface UpdateRecord {
+  at: string;
+  dir: string;
+  mode: "branch" | "tag";
+  branch?: string;
+  from: { commit: string; version: string };
+  to: { commit: string; version: string };
+  backup?: string;
+}
+
+export function readHistory(file: string): UpdateRecord[] {
+  try {
+    return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordUpdate(file: string, r: UpdateRecord) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify([...readHistory(file), r].slice(-20), null, 2));
+}
+
+/**
+ * Kembalikan kode ke commit sebelum update terakhir. Branch: `git reset --keep` (menolak kalau ada perubahan lokal
+ * yang bentrok); detached: checkout commit lama. Dependensi dipasang ulang kalau berubah. Data (DB) tidak disentuh —
+ * pulihkan dari backup pra-update kalau perlu (path-nya ada di riwayat).
+ */
+export function rollbackUpdate(file: string, dir: string, x: Exec = exec): { record: UpdateRecord; installed: boolean } {
+  const hist = readHistory(file).filter((r) => r.dir === dir);
+  const last = hist[hist.length - 1];
+  if (!last) throw new Error("belum ada riwayat update untuk di-rollback");
+  const head = must(x, dir, ["rev-parse", "HEAD"], "membaca HEAD");
+  if (head !== last.to.commit) throw new Error(`HEAD (${head.slice(0, 7)}) bukan hasil update terakhir (${last.to.commit.slice(0, 7)}) — rollback manual: git -C ${dir} checkout ${last.from.commit.slice(0, 7)}`);
+  const dirty = x(["git", "status", "--porcelain", "--untracked-files=no"], { cwd: dir }).out;
+  if (dirty) throw new Error(`ada perubahan lokal di kode Pralite (${dir}) — commit/stash dulu:\n${dirty}`);
+  const branch = x(["git", "symbolic-ref", "--short", "-q", "HEAD"], { cwd: dir }).out;
+  if (branch) must(x, dir, ["reset", "--keep", "--quiet", last.from.commit], `kembali ke ${last.from.commit.slice(0, 7)}`);
+  else must(x, dir, ["checkout", "--quiet", "--detach", last.from.commit], `checkout ${last.from.commit.slice(0, 7)}`);
+  const changed = x(["git", "diff", "--name-only", last.to.commit, "HEAD", "--", "package.json", "bun.lock", "bun.lockb"], { cwd: dir }).out;
+  let installed = false;
+  if (changed) {
+    const r = x([process.execPath, "install"], { cwd: dir });
+    if (r.code !== 0) throw new Error(`kode sudah dikembalikan, tapi bun install gagal — jalankan manual di ${dir}:\n${r.err || r.out}`);
+    installed = true;
+  }
+  writeFileSync(file, JSON.stringify(readHistory(file).filter((r) => !(r.at === last.at && r.dir === last.dir)), null, 2));
+  return { record: last, installed };
+}
+
 /** unit systemd pralite* yang ada (user & sistem) */
 export function praliteUnits(x: Exec = exec): { scope: "user" | "system"; unit: string }[] {
   const out: { scope: "user" | "system"; unit: string }[] = [];
@@ -126,13 +177,51 @@ export function praliteUnits(x: Exec = exec): { scope: "user" | "system"; unit: 
   return out;
 }
 
-/** restart semua unit pralite*; yang gagal (mis. butuh sudo) dikembalikan sebagai perintah manual */
-export function restartUnits(units: { scope: "user" | "system"; unit: string }[], x: Exec = exec): { ok: string[]; manual: string[] } {
-  const ok: string[] = [], manual: string[] = [];
-  for (const u of units) {
-    const cmd = u.scope === "user" ? ["systemctl", "--user", "restart", u.unit] : ["sudo", "-n", "systemctl", "restart", u.unit];
-    if (x(cmd).code === 0) ok.push(u.unit);
-    else manual.push(u.scope === "user" ? `systemctl --user restart ${u.unit}` : `sudo systemctl restart ${u.unit}`);
+/** unit systemd tempat proses ini sendiri berjalan (dari /proc/self/cgroup), kalau ada */
+export function ownUnit(): string | undefined {
+  try {
+    const cg = readFileSync("/proc/self/cgroup", "utf8");
+    return cg.match(/\/(pralite[^/\s]*\.service)/)?.[1];
+  } catch {
+    return undefined;
   }
-  return { ok, manual };
+}
+
+/**
+ * Restart semua unit pralite* dalam satu panggilan per scope. Unit tempat perintah ini berjalan (mis. update dipicu
+ * dari dalam layanan) di-restart paling akhir dengan --no-block supaya prosesnya tidak terbunuh di tengah jalan.
+ * Setelah itu dicek `is-active` — unit yang gagal hidup lagi dilaporkan (lihat journalctl).
+ */
+export function restartUnits(units: { scope: "user" | "system"; unit: string }[], x: Exec = exec, opts: { own?: string; waitMs?: number } = {}): { ok: string[]; manual: string[]; failed: string[] } {
+  const ok: string[] = [], manual: string[] = [], failed: string[] = [];
+  const own = opts.own ?? ownUnit();
+  for (const scope of ["user", "system"] as const) {
+    const list = units.filter((u) => u.scope === scope).map((u) => u.unit);
+    const others = list.filter((u) => u !== own);
+    const self = list.filter((u) => u === own);
+    const base = scope === "user" ? ["systemctl", "--user"] : ["sudo", "-n", "systemctl"];
+    const manualCmd = (us: string[]) => (scope === "user" ? `systemctl --user restart ${us.join(" ")}` : `sudo systemctl restart ${us.join(" ")}`);
+    if (others.length) {
+      if (x([...base, "restart", ...others]).code === 0) ok.push(...others);
+      else manual.push(manualCmd(others));
+    }
+    if (self.length) {
+      if (x([...base, "restart", "--no-block", ...self]).code === 0) ok.push(...self);
+      else manual.push(manualCmd(self));
+    }
+  }
+  // cek hidup lagi (unit sendiri di-restart --no-block: tidak bisa dicek dari proses yang akan mati)
+  const deadline = Date.now() + (opts.waitMs ?? 8_000);
+  for (const u of units.filter((u) => ok.includes(u.unit) && u.unit !== own)) {
+    const cmd = u.scope === "user" ? ["systemctl", "--user", "is-active", u.unit] : ["systemctl", "is-active", u.unit];
+    let active = false;
+    while (true) {
+      const r = x(cmd);
+      if (r.out.trim() === "active") { active = true; break; }
+      if (r.out.trim() === "failed" || Date.now() > deadline) break;
+      Bun.sleepSync(500);
+    }
+    if (!active) failed.push(u.unit);
+  }
+  return { ok: ok.filter((u) => !failed.includes(u)), manual, failed };
 }

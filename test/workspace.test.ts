@@ -28,6 +28,8 @@ import {
   gitDiffDetail,
   gitFileAction,
 } from "../src/workspace-git.ts";
+/** perilaku khusus Unix (sh, symlink tanpa hak admin, line ending git, CLI palsu ber-shebang) — diuji di CI Linux */
+const WIN = process.platform === "win32";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -69,7 +71,7 @@ function makeHarness(withGit = false) {
 }
 
 describe("workspace explorer & code editor", () => {
-  test("menolak traversal, symlink keluar workspace, dan path internal terproteksi", () => {
+  test.skipIf(WIN)("menolak traversal, symlink keluar workspace, dan path internal terproteksi", () => {
     const { dir, h } = makeHarness(true);
     const outside = mkdtempSync(join(tmpdir(), "pralite-out-"));
     cleanup.push(() => rmSync(outside, { recursive: true, force: true }));
@@ -186,7 +188,7 @@ function existsInDir(dir: string, rel: string) {
 }
 
 describe("git inspector: status, diff, actions & commits", () => {
-  test("tree badges, changes, split/unified diff, fingerprint guard, dan riwayat commit", () => {
+  test.skipIf(WIN)("tree badges, changes, split/unified diff, fingerprint guard, dan riwayat commit", () => {
     const { dir, h } = makeHarness(true);
     mkdirSync(join(dir, "src"));
     writeFileSync(join(dir, ".gitignore"), "ignored.log\n");

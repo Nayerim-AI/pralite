@@ -6,7 +6,8 @@
  * judul tanpa huruf/angka → `<prefix>-<3 char>` seperti bd.
  * Sumber kebenaran untuk harness ini adalah `.beads/issues.jsonl` (bisa di-`bd import`).
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { withLockSync } from "./filelock.ts";
 import { join } from "node:path";
 
 export type BeadStatus = "open" | "in_progress" | "blocked" | "closed";
@@ -72,7 +73,7 @@ export class Beads {
   readonly dir: string;
   readonly file: string;
   private items = new Map<string, Bead>();
-  private lastMtime = 0;
+  private lastSig = "";
   onChange?: (reason: "local" | "external") => void;
 
   constructor(workspace: string, private prefix = "hx", private actor = "pralite") {
@@ -85,8 +86,7 @@ export class Beads {
   /** Baca ulang file kalau diubah dari luar (bd, editor, git pull). */
   reloadIfChanged(): boolean {
     if (!existsSync(this.file)) return false;
-    const m = statSync(this.file).mtimeMs;
-    if (m === this.lastMtime) return false;
+    if (this.sig() === this.lastSig) return false;
     this.load();
     this.onChange?.("external");
     return true;
@@ -103,7 +103,33 @@ export class Beads {
         this.items.set(o.id, { _type: "issue", ...o });
       } catch {}
     }
-    this.lastMtime = statSync(this.file).mtimeMs;
+    this.lastSig = this.sig();
+  }
+
+  /** mtime + ukuran: dua tulisan dalam milidetik yang sama tetap terdeteksi */
+  private sig(): string {
+    try {
+      const st = statSync(this.file);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * Ubah bead secara aman lintas proses (serve, assistant, worker, bd di terminal): kunci file, baca ulang
+   * kalau berubah dari luar, terapkan perubahan, tulis atomik. Tanpa ini tulisan satu proses menimpa yang lain.
+   */
+  private mutate<T>(fn: () => T): T {
+    return withLockSync(this.file, () => {
+      if (existsSync(this.file) && this.sig() !== this.lastSig) {
+        this.load();
+        this.onChange?.("external");
+      }
+      const out = fn();
+      this.save();
+      return out;
+    });
   }
 
   private save() {
@@ -118,10 +144,10 @@ export class Beads {
         if (t) t.dependent_count++;
       }
     const body = [...this.items.values()].map((b) => JSON.stringify(b)).join("\n") + "\n";
-    const tmp = this.file + ".tmp";
+    const tmp = `${this.file}.${process.pid}.tmp`;
     writeFileSync(tmp, body);
     renameSync(tmp, this.file);
-    this.lastMtime = statSync(this.file).mtimeMs;
+    this.lastSig = this.sig();
     this.onChange?.("local");
   }
 
@@ -154,6 +180,10 @@ export class Beads {
     discovered_from?: string;
     labels?: string[];
   }): Bead {
+    return this.mutate(() => this.createLocked(input));
+  }
+
+  private createLocked(input: Parameters<Beads["create"]>[0]): Bead {
     let id: string;
     if (input.parent) {
       this.must(input.parent);
@@ -192,47 +222,71 @@ export class Beads {
     if (input.discovered_from) dep(input.discovered_from, "discovered-from");
     if (deps.length) b.dependencies = deps;
     this.items.set(id, b);
-    this.save();
     return b;
   }
 
   update(id: string, patch: Partial<Pick<Bead, "title" | "description" | "status" | "priority" | "assignee" | "labels">> & { note?: string }): Bead {
-    const b = this.must(id);
-    const { note, ...given } = patch;
-    const rest = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)) as typeof given;
-    Object.assign(b, rest);
-    if (note) b.notes = (b.notes ? b.notes + "\n" : "") + `[${iso()}] ${note}`;
-    if (rest.status && rest.status !== "closed") { delete b.closed_at; delete b.close_reason; }
-    b.updated_at = iso();
-    this.save();
-    return b;
+    return this.mutate(() => {
+      const b = this.must(id);
+      const { note, ...given } = patch;
+      const rest = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)) as typeof given;
+      Object.assign(b, rest);
+      if (note) b.notes = (b.notes ? b.notes + "\n" : "") + `[${iso()}] ${note}`;
+      if (rest.status && rest.status !== "closed") { delete b.closed_at; delete b.close_reason; }
+      b.updated_at = iso();
+      return b;
+    });
   }
 
   close(id: string, reason: string): Bead {
-    const b = this.must(id);
-    b.status = "closed";
-    b.close_reason = reason;
-    b.closed_at = b.updated_at = iso();
-    this.save();
-    return b;
+    return this.mutate(() => {
+      const b = this.must(id);
+      b.status = "closed";
+      b.close_reason = reason;
+      b.closed_at = b.updated_at = iso();
+      return b;
+    });
   }
 
   addDep(id: string, dependsOn: string, type: DepType = "blocks") {
-    const b = this.must(id);
-    this.must(dependsOn);
-    if (id === dependsOn) throw new Error("bead tidak bisa bergantung pada dirinya sendiri");
-    if (type === "blocks" && this.reaches(dependsOn, id)) throw new Error("dependency membuat siklus");
-    b.dependencies = [...(b.dependencies ?? []).filter((d) => !(d.depends_on_id === dependsOn && d.type === type)),
-      { issue_id: id, depends_on_id: dependsOn, type, created_at: iso(), created_by: this.actor, metadata: "{}" }];
-    b.updated_at = iso();
-    this.save();
+    return this.mutate(() => {
+      const b = this.must(id);
+      this.must(dependsOn);
+      if (id === dependsOn) throw new Error("bead tidak bisa bergantung pada dirinya sendiri");
+      if (type === "blocks" && this.reaches(dependsOn, id)) throw new Error("dependency membuat siklus");
+      b.dependencies = [...(b.dependencies ?? []).filter((d) => !(d.depends_on_id === dependsOn && d.type === type)),
+        { issue_id: id, depends_on_id: dependsOn, type, created_at: iso(), created_by: this.actor, metadata: "{}" }];
+      b.updated_at = iso();
+    });
   }
 
   removeDep(id: string, dependsOn: string, type: DepType = "blocks") {
-    const b = this.must(id);
-    b.dependencies = (b.dependencies ?? []).filter((d) => !(d.depends_on_id === dependsOn && d.type === type));
-    b.updated_at = iso();
-    this.save();
+    return this.mutate(() => {
+      const b = this.must(id);
+      b.dependencies = (b.dependencies ?? []).filter((d) => !(d.depends_on_id === dependsOn && d.type === type));
+      b.updated_at = iso();
+    });
+  }
+
+  /**
+   * Pindahkan epic yang sudah selesai (beserta semua langkahnya) ke `.beads/archive.jsonl`: issues.jsonl dibaca
+   * & ditulis ulang di setiap perubahan, jadi harus tetap kecil. Return jumlah bead yang diarsipkan.
+   */
+  archive(epicIds: string[]): number {
+    if (!epicIds.length) return 0;
+    return this.mutate(() => {
+      const out: Bead[] = [];
+      const take = (id: string) => {
+        const b = this.items.get(id);
+        if (!b) return;
+        this.items.delete(id);
+        out.push(b);
+        for (const k of this.children(id)) take(k.id);
+      };
+      for (const id of epicIds) take(id);
+      if (out.length) appendFileSync(join(this.dir, "archive.jsonl"), out.map((b) => JSON.stringify(b)).join("\n") + "\n");
+      return out.length;
+    });
   }
 
   private reaches(from: string, to: string, seen = new Set<string>()): boolean {

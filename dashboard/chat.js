@@ -263,6 +263,7 @@ export function createChatPage(root, { toast, onSeen, modelCtl, onToggleInspecto
       <strong>${esc(d.title)}</strong>
       <div class="muted small">workspace ${esc(d.workspace)} · worker ${esc(d.profile)} · bisa menjalankan perintah shell</div>
       ${d.criteria ? `<div class="dlg-crit">${md(d.criteria)}</div>` : ""}
+      ${d.check_cmd ? `<div class="small">perintah cek (dijalankan sebagai shell): <code>${esc(d.check_cmd)}</code></div>` : ""}
       <div class="dlg-act"><button class="primary" data-dlg="ok:${esc(d.id)}" ${busy ? "disabled" : ""}>✅ Jalankan</button><button data-dlg="no:${esc(d.id)}" ${busy ? "disabled" : ""}>❌ Batal</button>${busy ? `<span class="muted small">diproses…</span>` : ""}</div>
     </div></div>`;
   }

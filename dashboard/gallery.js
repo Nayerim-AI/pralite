@@ -1,7 +1,7 @@
 // Pralite Gallery UI — terinspirasi https://herdr.dev/gallery/
 
 const esc = (s) =>
-  String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 const isLightHex = (hex) => {
   const m = /^#?([0-9a-f]{6})/i.exec(String(hex || ""));

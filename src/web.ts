@@ -87,13 +87,45 @@ export function parseBing(html: string, limit = 8): SearchResult[] {
 
 /** host yang tidak boleh di-fetch (jaringan lokal) kecuali allowPrivate */
 export function isPrivateHost(host: string): boolean {
-  const h = host.replace(/^\[|\]$/g, "").toLowerCase();
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h === "0.0.0.0") return true;
-  if (h.includes(":")) return h === "::" || h === "::1" || /^f[cd]/.test(h) || h.startsWith("fe80:") || h.startsWith("::ffff:");
+  const h = host.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+  if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan") || h.endsWith(".home.arpa")) return true;
+  if (h.includes(":")) {
+    // IPv4 di dalam IPv6 (::ffff:a.b.c.d, NAT64 64:ff9b::a.b.c.d) → cek bagian IPv4-nya
+    const v4 = h.match(/(?:^::ffff:|^64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/);
+    if (v4) return isPrivateHost(v4[1]);
+    return h === "::" || h === "::1" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("ff") || h.startsWith("::ffff:") || h.startsWith("64:ff9b:");
+  }
   const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
   if (!m) return false;
   const [a, b] = [Number(m[1]), Number(m[2])];
-  return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  return a === 10 || a === 127 || a === 0 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)) || (a === 192 && b === 0 && Number(m[3]) === 0);
+}
+
+const isIpLiteral = (h: string) => /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(":");
+
+/**
+ * Tolak host yang mengarah ke jaringan lokal: cek nama, lalu cek SEMUA alamat hasil DNS (nama publik yang
+ * di-resolve ke 127.0.0.1/10.x — mis. 127.0.0.1.nip.io atau DNS rebinding — ikut ditolak).
+ */
+export async function assertPublicHost(hostname: string, lookup: (h: string) => Promise<string[]> = resolveAll): Promise<void> {
+  const h = hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (isPrivateHost(h)) throw new Error(`host lokal/privat diblokir: ${hostname}`);
+  if (isIpLiteral(h)) return;
+  let addrs: string[];
+  try {
+    addrs = await lookup(h);
+  } catch (e: any) {
+    throw new Error(`DNS gagal untuk ${hostname}: ${e?.code ?? e?.message ?? e}`);
+  }
+  const bad = addrs.find((x) => isPrivateHost(x));
+  if (bad) throw new Error(`host ${hostname} mengarah ke alamat lokal/privat (${bad}) — diblokir`);
+}
+
+async function resolveAll(host: string): Promise<string[]> {
+  const { lookup } = await import("node:dns/promises");
+  const r = await lookup(host, { all: true, verbatim: true });
+  return r.map((x) => x.address);
 }
 
 function withTimeout(ms: number, outer?: AbortSignal): AbortSignal {
@@ -207,7 +239,7 @@ export async function webSearch(query: string, cfg: Pick<Config, "tools">, opts:
   return out;
 }
 
-export async function webFetch(url: string, cfg: Pick<Config, "tools">, opts: { signal?: AbortSignal; maxChars?: number } = {}): Promise<{ url: string; status: number; title: string; text: string; truncated: boolean }> {
+export async function webFetch(url: string, cfg: Pick<Config, "tools">, opts: { signal?: AbortSignal; maxChars?: number; lookup?: (h: string) => Promise<string[]> } = {}): Promise<{ url: string; status: number; title: string; text: string; truncated: boolean }> {
   const w = webConfig(cfg);
   let u: URL;
   try {
@@ -220,7 +252,7 @@ export async function webFetch(url: string, cfg: Pick<Config, "tools">, opts: { 
   // redirect diikuti manual supaya tiap lompatan dicek (tidak bisa dibelokkan ke jaringan lokal)
   let res: Response | undefined;
   for (let hop = 0; hop < 6; hop++) {
-    if (!w.allowPrivate && isPrivateHost(u.hostname)) throw new Error(`host lokal/privat diblokir: ${u.hostname}`);
+    if (!w.allowPrivate) await assertPublicHost(u.hostname, opts.lookup);
     res = await fetch(u, { headers: { "User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8", Accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.5" }, redirect: "manual", signal });
     const loc = res.headers.get("location");
     if (res.status >= 300 && res.status < 400 && loc) {

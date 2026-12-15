@@ -194,6 +194,66 @@ git -C ~/Projects/pralite pull --ff-only && bun install --cwd ~/Projects/pralite
 systemctl restart 'pralite*'
 ```
 
+Contoh unit siap pakai ada di [`contrib/systemd/`](contrib/systemd/) (serve, assistant, backup harian; `Restart=always`, `MemoryMax`, log ke journald). Ubah path kode & workspace di dalamnya, lalu:
+
+```bash
+mkdir -p ~/.config/systemd/user && cp contrib/systemd/pralite-* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now pralite-serve pralite-assistant pralite-backup.timer
+loginctl enable-linger $USER      # tetap jalan setelah logout & reboot
+```
+
+Update membuat backup data dulu (`--no-backup` untuk melewati), mencatat versi sebelumnya, lalu dengan `--restart` me-restart semua unit sekaligus dan mengecek unit-nya hidup lagi. Kalau versi baru bermasalah:
+
+```bash
+pralite update --rollback --restart   # kode kembali ke versi sebelum update terakhir
+```
+
+Rollback hanya mengembalikan kode. Kalau versi baru sempat mengubah data, pulihkan dari backup pra-update (path-nya dicetak saat update).
+
+### Pemantauan
+
+- `pralite doctor` — cek config, DB (`quick_check`), login provider (dicoba sungguhan), sandbox, ruang disk, unit systemd, dan apakah proses asisten hidup. Exit 1 kalau ada yang ✗; `--offline` melewati cek provider.
+- `GET /healthz` (tanpa login, tanpa rahasia) → `{ok, version, uptime_s, assistant:{alive, age_s}}` untuk uptime-kuma / cron.
+- Log: `journalctl --user -u pralite-serve -f`. Peringatan & error (provider ditolak, run macet, budget, lease) ikut ditulis ke log dengan awalan `[pralite]`.
+- Peringatan dikirim ke Telegram & Discord (maks. sekali per 6 jam per jenis): provider menolak login, semua provider gagal, batas token harian tercapai, proses asisten tidak memberi kabar > 5 menit.
+
+### Backup & pulihkan
+
+```bash
+pralite backup                 # → ~/.pralite/backups/pralite-<waktu>.tar.gz (7 terakhir disimpan; --keep N, --out DIR)
+pralite backup list
+```
+
+Isinya: snapshot DB yang konsisten (aman walau proses jalan), seluruh `~/.pralite` (config, `auth.json`, profil, memori user, knowledge base), dan untuk tiap workspace terdaftar: `.pralite/` (DB, memori, tampilan), `.beads/`, `pralite.config.json`. **Berisi kredensial** — file dibuat 0600, simpan salinannya di tempat aman (mis. `rclone copy ~/.pralite/backups remote:pralite`).
+
+Memulihkan (proses dihentikan dulu):
+
+```bash
+systemctl --user stop 'pralite*'
+mkdir /tmp/pulih && tar -xzf ~/.pralite/backups/pralite-<waktu>.tar.gz -C /tmp/pulih
+cp -a /tmp/pulih/home/. ~/.pralite/                       # config, kredensial, DB asisten
+cat /tmp/pulih/workspaces/*/PATH.txt                       # lokasi asli tiap workspace
+cp -a /tmp/pulih/workspaces/<nama>/. <path-workspace>/     # .pralite (DB), .beads, pralite.config.json
+systemctl --user start pralite-serve pralite-assistant
+```
+
+### Perawatan data
+
+Sekali sehari tiap proses membersihkan DB-nya sendiri: percakapan agen (isi langkah demi langkah) dari goal yang selesai lebih dari `retention.days` hari (default 30) dihapus — token, biaya, hasil, dan riwayat chat asisten tetap. Epic goal yang sudah lama selesai dipindah dari `.beads/issues.jsonl` ke `.beads/archive.jsonl`, dan DB dipadatkan (VACUUM) kalau banyak ruang kosong. Jalankan manual: `pralite maintenance`. `retention.days: 0` = mati.
+
+### Batas biaya
+
+| Config | Default | Arti |
+|---|---|---|
+| `goal.defaultBudgetTokens` | 2.000.000 | jatah token per goal; dicek di **setiap langkah**, bukan hanya di awal |
+| `goal.autoExtendBudget` | true | jatah ditambah otomatis kalau goal masih maju… |
+| `goal.maxBudgetExtensions` | 3 | …tapi maksimal sekian kali, lalu `budget_exhausted` (tombol lanjutkan = satu jatah lagi) |
+| `goal.dailyTokenLimit` | – | total token goal per 24 jam di workspace ini; tercapai → goal menunggu & dicoba lagi sejam kemudian |
+| `goal.maxConcurrent` | 3 | goal yang jalan bersamaan; sisanya antre |
+
+Tool web dibatasi 40 panggilan per run, dan panggilan yang sama persis (kata kunci / URL yang sama) ditolak setelah 2 kali.
+
 Agen mendapat blok `# SISTEM PRALITE` di prompt: lokasi kode yang sedang berjalan, versi/branch, sifat workspace (folder proyek atau folder data saja), dan peringatan kalau kode di disk sudah berbeda dari yang dimuat proses (perlu restart). Dengan begitu agen tidak perlu menebak path.
 
 ## Akses dari jaringan (token)
@@ -204,6 +264,8 @@ Default dashboard hanya di `127.0.0.1`. Dashboard bisa menyuruh agen menjalankan
 bun src/cli.ts serve --host 0.0.0.0        # token dibuat otomatis → .pralite/gateway-token
 # buka sekali: http://<ip>:18790/?token=<token>  (lalu tersimpan sebagai cookie)
 ```
+
+Setelah login, browser menyimpan cookie sesi bertanda tangan (bukan token mentahnya). Lebih nyaman: `pralite pin set` (PIN 6–12 digit) lalu login lewat `/login`; percobaan gagal dibatasi per IP dan secara global.
 
 API juga menerima `Authorization: Bearer <token>`. Request yang mengubah data wajib `Content-Type: application/json` dan Origin yang sama (anti CSRF). Lebih aman lagi: tetap `127.0.0.1` dan pakai `ssh -L 18790:127.0.0.1:18790`.
 

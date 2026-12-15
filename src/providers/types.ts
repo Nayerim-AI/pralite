@@ -103,6 +103,22 @@ export class ProviderError extends Error {
   }
 }
 
+const NET_CODES = /^(ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|ENETUNREACH|EHOSTUNREACH|UND_ERR_\w+|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|ConnectionReset)$/;
+const NET_TEXT = /fetch failed|socket hang ?up|network ?error|connection (error|closed|reset|refused)|unable to connect|socket connection was closed|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|getaddrinfo|timed? ?out|premature close|terminated|unexpected end of json|stream (ended|closed)/i;
+
+/**
+ * Error jaringan (internet putus, DNS gagal, koneksi diputus di tengah stream) = sementara: goal menunggu lalu
+ * dicoba lagi, bukan dihitung gagal. Abort dari user/watchdog BUKAN error jaringan.
+ */
+export function isNetworkError(e: any): boolean {
+  if (!e || e.name === "AbortError") return false;
+  if (e instanceof ProviderError) return e.kind === "transient";
+  if (NET_CODES.test(String(e.code ?? ""))) return true;
+  if (e.name === "TimeoutError") return true;
+  const msg = `${e.message ?? ""} ${e.cause?.message ?? ""} ${e.cause?.code ?? ""}`;
+  return (e.name === "TypeError" || e.name === "SyntaxError" || e.name === "Error" || e.name === "DOMException") && NET_TEXT.test(msg);
+}
+
 export function classifyHttp(status: number): ProviderErrorKind {
   if (status === 401 || status === 403) return "auth";
   if (status === 429 || status === 402) return "limit";

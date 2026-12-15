@@ -6,6 +6,8 @@ import { loadConfig, type Config } from "../src/config.ts";
 import { Harness } from "../src/harness.ts";
 import { Telegram } from "../src/integrations/telegram.ts";
 import type { ChatRequest, ChatResponse, Provider, ToolCall } from "../src/providers/types.ts";
+/** perilaku khusus Unix (sh, symlink tanpa hak admin, line ending git, CLI palsu ber-shebang) — diuji di CI Linux */
+const WIN = process.platform === "win32";
 
 const dirs: string[] = [];
 const cleanup: (() => void)[] = [];
@@ -290,7 +292,7 @@ describe("hemat token worker", () => {
 
 // ---------------------------------------------------------------- fase 2.5
 describe("keamanan shell", () => {
-  test("kredensial tidak diwariskan ke shell; argv sandbox bwrap menyembunyikan folder rahasia", async () => {
+  test.skipIf(WIN)("kredensial tidak diwariskan ke shell; argv sandbox bwrap menyembunyikan folder rahasia", async () => {
     const { scrubEnv, shellArgv, runShell } = await import("../src/agent/tools.ts");
     expect(scrubEnv({ ANTHROPIC_API_KEY: "k", TELEGRAM_BOT_TOKEN: "t", PATH: "/bin" })).toEqual({ PATH: "/bin" });
     process.env.OPENCODE_API_KEY = "rahasia";
@@ -523,7 +525,7 @@ describe("asisten", () => {
     expect(a.expired(s, s.last_at + 4 * 3600e3)).toBe("diam lama");
     // diam lama → tick menutup + meringkas
     a.h.db.query("UPDATE chat_sessions SET last_at=?").run(Date.now() - 5 * 3600e3);
-    await a.tick();
+    await a.tick(); await a.settle();
     const closed = a.h.db.query("SELECT * FROM chat_sessions").get() as any;
     expect(closed.close_reason).toBe("diam lama");
     expect(closed.summary).toContain("Bali");

@@ -4,7 +4,7 @@ import { ChatgptProvider } from "./chatgpt.ts";
 import { ClaudeCodeProvider } from "./claude-code.ts";
 import { ClaudeProvider } from "./claude.ts";
 import { OpencodeGoProvider } from "./opencode-go.ts";
-import { ProviderError, type ChatRequest, type ChatResponse, type Effort, type Provider } from "./types.ts";
+import { isNetworkError, ProviderError, type ChatRequest, type ChatResponse, type Effort, type Provider } from "./types.ts";
 
 export * from "./types.ts";
 
@@ -34,6 +34,8 @@ export class FailoverProvider implements Provider {
   /** effort default global (dashboard / CLI); kosong = effort masing-masing provider */
   effort?: Effort;
   private modelCache = new Map<string, { at: number; list: string[] }>();
+  /** kabar ke harness (event bus): provider ditolak login / dilewati karena gangguan */
+  onEvent?: (type: "provider.auth_failed" | "provider.failover", data: Record<string, unknown>) => void;
   constructor(private chain: Provider[], private retries = 3, private cooldownMs = 15 * 60_000) {}
 
   private usable(prefer = this.preferred): Provider[] {
@@ -117,8 +119,10 @@ export class FailoverProvider implements Provider {
           const effort = req.effort ?? this.effort;
           const r = await p.chat(model === p.model && effort === req.effort ? req : { ...req, model, effort });
           return { ...r, provider: p.name, model: r.model ?? model };
-        } catch (e: any) {
-          if (e?.name === "AbortError" || req.signal?.aborted) throw e;
+        } catch (err: any) {
+          if (err?.name === "AbortError" || req.signal?.aborted) throw err;
+          // error mentah dari fetch/stream (internet putus) → transient: dicoba ulang, lalu goal menunggu (bukan gagal)
+          const e = !(err instanceof ProviderError) && isNetworkError(err) ? new ProviderError(`${p.name}: koneksi bermasalah (${err?.message ?? err})`, "transient", p.name) : err;
           lastErr = e;
           if (e instanceof ProviderError && e.kind === "transient" && attempt < retries) {
             await Bun.sleep(1000 * 2 ** attempt);
@@ -129,6 +133,14 @@ export class FailoverProvider implements Provider {
       }
       const kind = (lastErr as ProviderError)?.kind;
       if (kind === "limit" || kind === "auth") this.cooldown.set(p.name, Date.now() + this.cooldownMs);
+      const error = String((lastErr as any)?.message ?? lastErr).slice(0, 300);
+      try {
+        if (kind === "auth") this.onEvent?.("provider.auth_failed", { provider: p.name, error });
+        if (kind === "auth" || kind === "limit" || kind === "transient") {
+          const next = list[list.indexOf(p) + 1];
+          this.onEvent?.("provider.failover", { from: p.name, to: next?.name ?? null, kind, error });
+        }
+      } catch {}
       if (kind !== "auth" && kind !== "limit" && kind !== "transient") break; // error fatal: jangan failover
     }
     throw lastErr;

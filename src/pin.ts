@@ -1,6 +1,6 @@
 /**
  * Autentikasi PIN gateway (terinspirasi Roamgate & 9Router):
- * - PIN 4–12 digit disimpan sebagai hash scrypt di AuthStore (~/.pralite/auth.json).
+ * - PIN (baru: 6–12 digit; lama 4–5 digit tetap diterima) disimpan sebagai hash scrypt di AuthStore (~/.pralite/auth.json).
  * - Session cookie ditandatangani HMAC-SHA256 + versi PIN agar ganti/hapus PIN langsung mencabut sesi lama.
  * - Rate limit per-IP memblokir brute force (429 + Retry-After).
  */
@@ -8,12 +8,15 @@ import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from
 import type { Config } from "./config.ts";
 import type { AuthStore, GatewayPinAuth } from "./providers/auth-store.ts";
 
+/** PIN yang diterima saat login (PIN lama 4–5 digit tetap berlaku) */
 export const PIN_RE = /^\d{4,12}$/;
+/** PIN baru minimal 6 digit: 4 digit terlalu mudah ditebak walau ada rate limit */
+export const NEW_PIN_RE = /^\d{6,12}$/;
 const SESSION_TTL_MS = 30 * 86_400_000;
 
 export function validatePin(raw: string): string {
   const pin = String(raw ?? "").trim();
-  if (!PIN_RE.test(pin)) throw new Error("PIN harus berupa 4–12 digit angka (0–9)");
+  if (!NEW_PIN_RE.test(pin)) throw new Error("PIN harus berupa 6–12 digit angka (0–9)");
   return pin;
 }
 
@@ -82,8 +85,13 @@ export function verifySessionCookie(raw: string | undefined, secret: string, ver
 /** Rate limiter per-IP untuk percobaan login (PIN/token). */
 export class LoginRateLimiter {
   private entries = new Map<string, { fails: number; blockedUntil: number; lastSeen: number }>();
+  /** waktu gagal terakhir lintas IP — penyerang di LAN bisa berganti-ganti alamat */
+  private global: number[] = [];
+  private globalBlockedUntil = 0;
+  constructor(private globalMax = 30, private globalWindowMs = 3_600_000, private globalBlockMs = 15 * 60_000) {}
 
   check(ip: string, now = Date.now()): number {
+    if (this.globalBlockedUntil > now) return Math.ceil((this.globalBlockedUntil - now) / 1000);
     const e = this.entries.get(ip);
     if (!e) return 0;
     if (e.blockedUntil > now) return Math.ceil((e.blockedUntil - now) / 1000);
@@ -94,6 +102,13 @@ export class LoginRateLimiter {
   fail(ip: string, now = Date.now()): number {
     if (this.entries.size > 500) {
       for (const [k, v] of this.entries) if (now - v.lastSeen > 3_600_000 && v.blockedUntil <= now) this.entries.delete(k);
+    }
+    this.global = this.global.filter((t) => now - t < this.globalWindowMs);
+    this.global.push(now);
+    if (this.global.length >= this.globalMax) {
+      this.globalBlockedUntil = now + this.globalBlockMs;
+      this.global = [];
+      return Math.ceil(this.globalBlockMs / 1000);
     }
     const cur = this.entries.get(ip) ?? { fails: 0, blockedUntil: 0, lastSeen: now };
     cur.fails += 1;

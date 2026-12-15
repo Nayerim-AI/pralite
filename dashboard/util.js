@@ -1,7 +1,7 @@
 // Pralite — helper bersama semua halaman dashboard.
 
 export const $ = (s, el = document) => el.querySelector(s);
-export const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 export const fmt = new Intl.NumberFormat("id-ID");
 export const short = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1).replace(".", ",") + " jt" : n >= 1e3 ? Math.round(n / 1e3) + "rb" : String(Math.round(n ?? 0)));
 export const usd = (n) => (!n ? "$0" : n >= 1 ? `$${n.toFixed(2)}` : n >= 0.01 ? `$${n.toFixed(3)}` : `$${n.toFixed(4)}`);
@@ -90,13 +90,23 @@ export const fmtBytes = (n) => {
 
 // ---------- markdown kecil & aman (escape dulu, baru format) ----------
 export function inline(s) {
-  return s
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
+  // Token dulu (kode, tautan, URL) → placeholder, baru format teks. Regex tidak pernah berjalan di atas HTML
+  // yang sudah dibuat, jadi isi URL tidak bisa "keluar" dari atribut href (XSS).
+  const slots = [];
+  const put = (html) => `\u0000${slots.push(html) - 1}\u0000`;
+  const link = (url, label) => `<a href="${url.replace(/'/g, "&#39;")}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  const out = String(s)
+    .replace(/\u0000/g, "")
+    .replace(/`([^`]+)`/g, (_, c) => put(`<code>${c}</code>`))
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => put(link(url, label)))
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+)/g, (_, pre, url) => pre + put(link(url, url)))
     .replace(/~~([^~]+)~~/g, "<del>$1</del>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+    .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+  // label tautan boleh berisi placeholder kode → pulihkan berulang sampai habis
+  let html = out;
+  for (let i = 0; i < 3 && html.includes("\u0000"); i++) html = html.replace(/\u0000(\d+)\u0000/g, (_, n) => slots[Number(n)] ?? "");
+  return html;
 }
 export function md(text, opts = {}) {
   const rawLines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
