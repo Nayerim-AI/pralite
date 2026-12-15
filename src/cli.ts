@@ -35,7 +35,7 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite login telegram --key <bot-token>  bot Telegram untuk asisten (atau env TELEGRAM_BOT_TOKEN)
   pralite login whatsapp --phone <nomor-bot>   tautkan nomor WhatsApp (sekunder!) untuk asisten via kode pairing
   pralite logout chatgpt | claude | discord | telegram | whatsapp
-  pralite pin [set [PIN] | clear | status]  atur PIN login dashboard (4–12 digit)
+  pralite pin [set [PIN] | clear | status]  atur PIN login dashboard (6–12 digit)
   pralite model [provider/model | auto]     lihat / ganti model default (mis. opencode-go/kimi-k3)
   pralite model goal <id> <provider/model|default>
   pralite effort [low|medium|high|xhigh|max|default] [--profile <nama>]   lihat / ganti effort default (atau per profile)
@@ -97,7 +97,22 @@ const { values: o, positionals: a } = parseArgs({
   },
 });
 
-const cfg = loadConfig(o.workspace ?? process.cwd());
+/** config rusak tidak boleh mengunci perintah perbaikan (update/version/doctor): pakai default + tampilkan errornya */
+let configError: string | null = null;
+const cfg = (() => {
+  try {
+    return loadConfig(o.workspace ?? process.cwd());
+  } catch (e: any) {
+    configError = e?.message ?? String(e);
+    if (!["version", "update", "whatsnew", "doctor", undefined].includes(a[0]) && !o.version && !o.help) {
+      console.error(`✗ ${configError}`);
+      process.exit(2);
+    }
+    return loadConfig(o.workspace ?? process.cwd(), {}, { ignoreFiles: true });
+  }
+})();
+/** peringatan config dicetak sekali di proses jangka panjang (masuk journald) */
+const warnConfig = () => { for (const w of cfg.warnings ?? []) console.error(`⚠ config: ${w}`); };
 const store = new AuthStore(cfg.authFile);
 const [cmd, sub, ...rest] = a;
 
@@ -251,7 +266,7 @@ async function main() {
   }
   if (cmd === "pin") {
     if (sub === "set") {
-      const raw = o.pin ?? rest[0] ?? prompt("Masukkan PIN baru (4–12 digit):") ?? "";
+      const raw = o.pin ?? rest[0] ?? prompt("Masukkan PIN baru (6–12 digit):") ?? "";
       const rec = hashPin(raw);
       store.update((d) => (d.gatewayPin = rec));
       return console.log("✓ PIN login dashboard disimpan di", cfg.authFile, "(semua sesi PIN lama otomatis dicabut)");
@@ -314,6 +329,7 @@ async function main() {
     const lifecyclePrev = readPreviousLifecycle(h.db, "gateway", lifecycleStartedAt);
     markLifecycleOnline(h.db, "gateway", lifecycleStartedAt);
     const lifecycleHeartbeat = setInterval(() => touchLifecycle(h.db, "gateway"), 30_000);
+    warnConfig();
     h.start();
     try {
       const { addWorkspace } = await import("./assistant/workspaces.ts");
@@ -527,6 +543,7 @@ async function main() {
 async function runAssistant(mode: "assistant" | "chat") {
   const { Assistant } = await import("./assistant/assistant.ts");
   const a = Assistant.load();
+  if (mode === "assistant") for (const w of [...(cfg.warnings ?? []), ...(a.cfg.warnings ?? [])].filter((x, i, arr) => arr.indexOf(x) === i)) console.error(`⚠ config: ${w}`);
   const consoleNotifier = { send: async (_chat: string, text: string, buttons?: { text: string; data: string }[][]) => console.log(`\n${text}${buttons?.length ? `\n  [tombol] ${buttons.flat().map((b) => `${b.text} → /act ${b.data}`).join("  ")}` : ""}`) };
   a.notifier = consoleNotifier;
   if (mode === "chat") {

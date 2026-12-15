@@ -531,8 +531,8 @@ export class Assistant {
   }
 
   /**
-   * Minta delegasi. Profile yang punya shell (coder, ops) butuh konfirmasi tombol dulu
-   * (assistant.confirmDelegation) — akses shell dari HP tidak boleh lewat satu pesan saja.
+   * Minta delegasi. Profile yang punya shell (coder, ops) — atau delegasi dengan check_cmd — butuh konfirmasi tombol
+   * dulu (assistant.confirmDelegation): akses shell dari HP / hasil prompt injection tidak boleh lewat satu pesan saja.
    */
   async delegate(chatId: string | undefined, req: { workspace: string; title: string; criteria?: string; profile?: string; check_cmd?: string }) {
     const ws = resolveWorkspace(this.cfg, req.workspace);
@@ -551,7 +551,9 @@ export class Assistant {
       .query("INSERT INTO delegations (id,workspace,path,title,criteria,check_cmd,profile,status,chat_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'pending_confirm',?,?,?)")
       .run(id, ws.name, ws.path, req.title, req.criteria ?? null, req.check_cmd ?? null, profile.name, chatId ?? null, now(), now());
     const d = this.delegation(id)!;
-    if (this.cfg.assistant.confirmDelegation && hasShell(profile)) {
+    // check_cmd = perintah shell yang dijalankan harness saat evaluasi → butuh konfirmasi juga, walau worker-nya tanpa shell
+    const shellAccess = hasShell(profile) || !!req.check_cmd?.trim();
+    if (this.cfg.assistant.confirmDelegation && shellAccess) {
       // kartu bertombol di chat asalnya: Telegram (inline keyboard), Discord (tombol komponen, via outbox),
       // dashboard (kartu dari tabel delegations — tidak perlu dikirim). Tanpa chat → chat Telegram pemilik.
       const chat = chatId ?? this.defaultChat();
@@ -559,7 +561,7 @@ export class Assistant {
         const sections = ["🔐 Konfirmasi delegasi", req.title, `Workspace: ${ws.name}\nWorker: ${profile.name}`];
         if (req.criteria) sections.push(`Kriteria selesai\n${req.criteria}`);
         if (req.check_cmd) sections.push(`Perintah cek\n${req.check_cmd}`);
-        sections.push("⚠️ Worker ini bisa menjalankan perintah shell.");
+        sections.push(hasShell(profile) ? "⚠️ Worker ini bisa menjalankan perintah shell." : "⚠️ Perintah cek di atas akan dijalankan sebagai perintah shell.");
         await this.out(chat, sections.join("\n\n"), [
           [{ text: "✅ Jalankan", data: `dlg:ok:${id}` }, { text: "❌ Batal", data: `dlg:no:${id}` }],
         ]);

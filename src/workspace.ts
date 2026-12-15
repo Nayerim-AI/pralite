@@ -18,6 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
 import type { Harness } from "./harness.ts";
 
 export const EDIT_MAX_BYTES = 2 * 1024 * 1024;
@@ -164,8 +165,15 @@ function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
 
+/**
+ * Opsi git untuk perintah yang dijalankan harness DI HOST (dashboard, tool git_diff): jangan jalankan program yang
+ * dikonfigurasi repo (.git/config bisa ditulis agen/isi repo kloningan): fsmonitor & hooks. Perintah git agen sendiri
+ * berjalan di shell-nya (sandbox) dan tidak memakai ini.
+ */
+export const GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${join(tmpdir(), "pralite-no-git-hooks")}`, "-c", "protocol.ext.allow=never"];
+
 export function runGitSync(workspace: string, args: string[], input?: string) {
-  const proc = Bun.spawnSync(["git", "-C", workspace, "-c", "core.quotepath=false", ...args], {
+  const proc = Bun.spawnSync(["git", "-C", workspace, ...GIT_SAFE, "-c", "core.quotepath=false", ...args], {
     stdout: "pipe",
     stderr: "pipe",
     stdin: input !== undefined ? Buffer.from(input, "utf8") : "ignore",
@@ -658,13 +666,15 @@ export function rawWorkspaceResponse(h: Harness, relPath: string, download = fal
   const st = statSync(abs);
   if (st.isDirectory()) {
     if (!download) return new Response("cannot preview directory", { status: 400 });
-    const proc = Bun.spawnSync(["tar", "-czf", "-", "-C", dirname(abs), "--", basename(abs)], {
+    // file internal (token, DB, .git) tidak ikut diarsipkan — sama seperti di explorer.
+    // Async + streaming: arsip besar tidak memblokir event loop (heartbeat/lease proses ini).
+    const exclude = [".git", "gateway-token", "gateway-secret", "pralite.db", "pralite.db-wal", "pralite.db-shm", "auth.json"].map((x) => `--exclude=${x}`);
+    const proc = Bun.spawn(["tar", ...exclude, "-czf", "-", "-C", dirname(abs), "--", basename(abs)], {
       stdout: "pipe",
-      stderr: "pipe",
+      stderr: "ignore",
     });
-    if (proc.exitCode !== 0) return new Response("gagal membuat arsip", { status: 500 });
     const archive = `${basename(abs) || "workspace"}.tar.gz`.replace(/["\r\n]/g, "_");
-    return new Response(new Uint8Array(proc.stdout), {
+    return new Response(proc.stdout, {
       headers: {
         "content-type": "application/gzip",
         "content-disposition": `attachment; filename="${archive}"`,

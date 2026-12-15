@@ -1229,7 +1229,7 @@ async function openPinDlg() {
     ? `PIN aktif lewat ${p.source} (ubah dari config/env PRALITE_PIN).`
     : p.enabled
       ? "PIN aktif. Isi form di bawah untuk mengganti PIN (sesi di perangkat lain otomatis keluar)."
-      : "PIN belum diatur. Pasang PIN 4–12 digit supaya login dari Tailscale lebih praktis.";
+      : "PIN belum diatur. Pasang PIN 6–12 digit supaya login dari Tailscale lebih praktis.";
   $("#pinDlg").showModal();
   if (editable) $("#pinNew").focus();
 }
@@ -1248,7 +1248,7 @@ $("#pinForm").onsubmit = async (ev) => {
   ev.preventDefault();
   const a = $("#pinNew").value.trim(), b = $("#pinConfirm").value.trim();
   const errEl = $("#pinErr");
-  if (!/^\d{4,12}$/.test(a)) { errEl.textContent = "PIN harus 4–12 digit angka (0–9)."; errEl.classList.remove("hidden"); return; }
+  if (!/^\d{6,12}$/.test(a)) { errEl.textContent = "PIN harus 6–12 digit angka (0–9)."; errEl.classList.remove("hidden"); return; }
   if (a !== b) { errEl.textContent = "Konfirmasi PIN tidak sama."; errEl.classList.remove("hidden"); return; }
   try {
     await api("/api/auth/pin", { pin: a });

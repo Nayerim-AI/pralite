@@ -1,5 +1,5 @@
 /** Halaman login mandiri (tanpa asset eksternal) untuk PIN & token gateway. */
-export function renderLoginPage(opts: { pinEnabled: boolean; tokenEnabled: boolean; workspace: string }): string {
+export function renderLoginPage(opts: { pinEnabled: boolean; tokenEnabled: boolean; workspace: string; nonce?: string }): string {
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
   const wsName = opts.workspace.split(/[\\/]/).filter(Boolean).pop() || opts.workspace;
   return `<!DOCTYPE html>
@@ -105,11 +105,11 @@ export function renderLoginPage(opts: { pinEnabled: boolean; tokenEnabled: boole
   <main>
     <div class="head">
       <strong class="brand">pralite</strong>
-      <span class="ws" title="${esc(opts.workspace)}">${esc(wsName)}</span>
+      <span class="ws">${esc(wsName)}</span>
     </div>
     <section class="card">
       <h1>Masuk ke Dashboard</h1>
-      <p class="sub" id="sub">${opts.pinEnabled ? "Masukkan PIN 4–12 digit untuk membuka sesi." : "PIN belum diatur. Masuk dengan token gateway dulu."}</p>
+      <p class="sub" id="sub">${opts.pinEnabled ? "Masukkan PIN untuk membuka sesi." : "PIN belum diatur. Masuk dengan token gateway dulu."}</p>
       <form id="loginForm">
         <label id="credLabel" for="secret">${opts.pinEnabled ? "PIN" : "Token Gateway"}</label>
         <div class="field">
@@ -128,7 +128,7 @@ export function renderLoginPage(opts: { pinEnabled: boolean; tokenEnabled: boole
       <noscript><p class="err">Aktifkan JavaScript untuk masuk ke Pralite.</p></noscript>
     </section>
   </main>
-  <script>
+  <script nonce="${opts.nonce ?? ""}">
     const PIN_ENABLED = ${JSON.stringify(opts.pinEnabled)};
     const TOKEN_ENABLED = ${JSON.stringify(opts.tokenEnabled)};
     let pinMode = PIN_ENABLED;
@@ -155,7 +155,7 @@ export function renderLoginPage(opts: { pinEnabled: boolean; tokenEnabled: boole
       err.textContent = "";
       if (pinMode) {
         lbl.textContent = "PIN";
-        sub.textContent = "Masukkan PIN 4–12 digit untuk membuka sesi.";
+        sub.textContent = "Masukkan PIN untuk membuka sesi.";
         inp.placeholder = "••••••";
         inp.classList.remove("token-in");
         inp.setAttribute("inputmode", "numeric");
@@ -214,7 +214,7 @@ export function renderLoginPage(opts: { pinEnabled: boolean; tokenEnabled: boole
       inp.removeAttribute("aria-invalid");
       const val = inp.value.trim();
       if (pinMode && !/^\\d{4,12}$/.test(val)) {
-        err.textContent = "PIN harus 4–12 digit angka (0–9).";
+        err.textContent = "PIN berupa 4–12 digit angka (0–9).";
         inp.setAttribute("aria-invalid", "true");
         inp.focus();
         return;

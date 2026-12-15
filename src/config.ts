@@ -21,7 +21,7 @@ export interface Config {
     host: string;
     /** token dashboard/API (atau env PRALITE_TOKEN) */
     token?: string;
-    /** PIN opsional 4–12 digit untuk login dashboard (atau env PRALITE_PIN / `pralite pin set`) */
+    /** PIN opsional 6–12 digit (PIN lama 4–5 digit tetap diterima) untuk login dashboard (atau env PRALITE_PIN / `pralite pin set`) */
     pin?: string;
     /** nama host tambahan yang diizinkan tanpa token (anti DNS rebinding) */
     allowedHosts: string[];
@@ -140,6 +140,12 @@ export interface Config {
     defaultProfile: string;
     /** profile untuk run evaluasi (coder → reviewer); null = pakai profile goal */
     reviewProfile: string | null;
+    /** paling banyak berapa kali budget token boleh diperpanjang otomatis per goal (0 = tidak pernah) */
+    maxBudgetExtensions: number;
+    /** goal yang boleh berjalan bersamaan per proses (board kecil gampang kehabisan RAM); 0 = tanpa batas */
+    maxConcurrent: number;
+    /** batas token LLM per hari (zona waktu user) untuk semua goal di workspace ini; goal menunggu sampai besok. Kosong = tanpa batas */
+    dailyTokenLimit?: number;
   };
   tools: {
     shell: boolean;
@@ -154,6 +160,10 @@ export interface Config {
     web?: Partial<WebConfig>;
   };
   beadsPrefix: string;
+  /** pembersihan data lama (harian): pesan run yang selesai > days hari dihapus, DB di-VACUUM kalau banyak ruang kosong */
+  retention: { days: number };
+  /** peringatan saat memuat config (kunci tak dikenal, tipe salah, kunci keamanan di config workspace) */
+  warnings?: string[];
 }
 
 export const DEFAULT_PRICING: Config["pricing"] = {
@@ -194,9 +204,10 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   },
   watcher: { heartbeatMs: 5_000, stallMs: 180_000, llmStallMs: 900_000, tickMs: 5_000, leaseMs: 30_000, maxRetriesPerBead: 3 },
   heartbeat: { everyMin: 0 },
-  goal: { maxStepsPerRun: 40, maxEvaluations: 3, defaultBudgetTokens: 2_000_000, autoExtendBudget: true, defaultProfile: "coder", reviewProfile: "reviewer" },
+  goal: { maxStepsPerRun: 40, maxEvaluations: 3, defaultBudgetTokens: 2_000_000, autoExtendBudget: true, defaultProfile: "coder", reviewProfile: "reviewer", maxBudgetExtensions: 3, maxConcurrent: 3 },
   tools: { shell: true, shellTimeoutMs: 120_000, sandbox: "none", sandboxImage: "oven/bun:1", sandboxNetwork: true },
   beadsPrefix: "hx",
+  retention: { days: 30 },
 };
 
 function deepMerge<T>(base: T, over: any): T {
@@ -209,15 +220,119 @@ function deepMerge<T>(base: T, over: any): T {
   return out;
 }
 
-const readJson = (f: string) => (existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {});
+function readJson(f: string): any {
+  if (!existsSync(f)) return {};
+  try {
+    const v = JSON.parse(readFileSync(f, "utf8"));
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("isi harus objek JSON {…}");
+    return v;
+  } catch (e: any) {
+    throw new Error(`config tidak valid (${f}): ${e?.message ?? e}`);
+  }
+}
+
+/**
+ * Kunci yang TIDAK boleh diatur dari <workspace>/pralite.config.json: file itu ada di folder kerja agen (bisa ditulis
+ * agen / ikut repo kloningan), jadi tidak boleh melonggarkan keamanan, mengganti kanal/kredensial, atau mengalihkan
+ * request model ke server lain. Atur di ~/.pralite/config.json.
+ */
+const WORKSPACE_PROTECTED = [
+  "gateway", "discord", "telegram", "assistant", "pricing", "homeDir", "dataDir", "authFile", "globalLookDir",
+  "tools.sandbox", "tools.sandboxImage", "tools.sandboxNetwork", "tools.web.allowPrivate", "tools.web.searxngUrl", "tools.web.braveKey",
+  "provider.opencodeGo.baseUrl",
+];
+
+function stripProtected(local: any, warnings: string[], file: string) {
+  for (const path of WORKSPACE_PROTECTED) {
+    const keys = path.split(".");
+    let o = local;
+    for (const k of keys.slice(0, -1)) o = o && typeof o === "object" ? o[k] : undefined;
+    const last = keys[keys.length - 1];
+    if (o && typeof o === "object" && last in o) {
+      delete o[last];
+      warnings.push(`${file}: "${path}" diabaikan — kunci keamanan hanya boleh di ~/.pralite/config.json`);
+    }
+  }
+  // config workspace boleh mematikan shell, tapi tidak menyalakannya kalau global mematikan
+  if (local?.tools?.shell === true) delete local.tools.shell;
+  return local;
+}
+
+/** kunci opsional yang tidak ada di DEFAULTS (subtree bebas ditandai "*") */
+const OPTIONAL: Record<string, "*" | true> = {
+  "gateway.token": true, "gateway.pin": true, "discord.channelId": true, "assistant.nagEveryMin": true, "assistant.nagMax": true,
+  "provider.chatgpt": "*", "provider.opencodeGo.effort": true, "provider.claudeCode.effort": true, "provider.opencodeGoCheap": true,
+  "provider.chatgptCheap": true, "watcher.llmStallMs": true, "tools.web": "*", "pricing": "*", "goal.dailyTokenLimit": true,
+  "goal.budgetUsd": true, "workspace": true, "dataDir": true, "authFile": true, "homeDir": true, "globalLookDir": true,
+};
+const PROVIDERS = ["chatgpt", "opencode-go", "claude", "claude-code", "mock"];
+
+/**
+ * Cek config pengguna terhadap DEFAULTS: salah ketik kunci, tipe salah (angka berupa teks dikonversi), nama provider
+ * tidak dikenal. Nilai yang tidak bisa dipakai dibuang (kembali ke default) + peringatan — proses tetap jalan.
+ */
+export function validateConfig(user: any, file: string, warnings: string[], base: any = DEFAULTS, prefix = ""): any {
+  if (!user || typeof user !== "object" || Array.isArray(user)) return user;
+  for (const [k, v] of Object.entries(user)) {
+    const path = prefix ? `${prefix}.${k}` : k;
+    if (OPTIONAL[path] === "*") continue;
+    const def = base && typeof base === "object" ? (base as any)[k] : undefined;
+    if (def === undefined) {
+      if (!OPTIONAL[path]) warnings.push(`${file}: kunci tidak dikenal "${path}" (salah ketik?) — diabaikan`);
+      continue;
+    }
+    if (def === null || v === null) continue;
+    if (typeof def === "number") {
+      if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) {
+        user[k] = Number(v);
+        warnings.push(`${file}: "${path}" seharusnya angka, bukan teks — dipakai sebagai ${Number(v)}`);
+      } else if (typeof v !== "number" || !Number.isFinite(v)) {
+        delete user[k];
+        warnings.push(`${file}: "${path}" harus angka (dapat ${JSON.stringify(v)}) — pakai default ${def}`);
+      }
+    } else if (typeof def === "boolean") {
+      if (v === "true" || v === "false") user[k] = v === "true";
+      else if (typeof v !== "boolean") {
+        delete user[k];
+        warnings.push(`${file}: "${path}" harus true/false (dapat ${JSON.stringify(v)}) — pakai default ${def}`);
+      }
+    } else if (typeof def === "string") {
+      if (typeof v !== "string") {
+        delete user[k];
+        warnings.push(`${file}: "${path}" harus teks (dapat ${JSON.stringify(v)}) — pakai default "${def}"`);
+      }
+    } else if (Array.isArray(def)) {
+      if (!Array.isArray(v)) {
+        delete user[k];
+        warnings.push(`${file}: "${path}" harus daftar [...] — pakai default`);
+      } else if (path === "provider.order") {
+        const bad = v.filter((x) => !PROVIDERS.includes(String(x)));
+        if (bad.length) {
+          user[k] = v.filter((x) => PROVIDERS.includes(String(x)));
+          warnings.push(`${file}: provider tidak dikenal di provider.order: ${bad.join(", ")} (pilihan: ${PROVIDERS.join(", ")})`);
+        }
+      }
+    } else if (typeof def === "object") {
+      if (typeof v !== "object" || Array.isArray(v)) {
+        delete user[k];
+        warnings.push(`${file}: "${path}" harus objek {…} — pakai default`);
+      } else validateConfig(v, file, warnings, def, path);
+    }
+  }
+  return user;
+}
 
 /** DEFAULTS ← ~/.pralite/config.json (global) ← <workspace>/pralite.config.json ← overrides */
-export function loadConfig(workspace = process.cwd(), overrides: Partial<Config> = {}): Config {
+export function loadConfig(workspace = process.cwd(), overrides: Partial<Config> = {}, opts: { ignoreFiles?: boolean } = {}): Config {
   const ws = resolve(workspace);
   const home = overrides.homeDir ?? process.env.PRALITE_HOME ?? join(homedir(), ".pralite");
-  const global = readJson(join(home, "config.json"));
-  const local = readJson(join(ws, "pralite.config.json"));
+  const warnings: string[] = [];
+  const globalFile = join(home, "config.json");
+  const localFile = join(ws, "pralite.config.json");
+  const global = opts.ignoreFiles ? {} : validateConfig(readJson(globalFile), globalFile, warnings);
+  const local = opts.ignoreFiles ? {} : validateConfig(stripProtected(readJson(localFile), warnings, localFile), localFile, warnings);
   const merged = deepMerge(deepMerge(deepMerge(DEFAULTS, global), local), overrides) as Config;
+  merged.warnings = warnings;
   merged.workspace = ws;
   // salah ketik effort langsung ketahuan saat start, bukan saat request ke provider
   merged.provider.claude.effort = parseEffort(merged.provider.claude.effort, "provider.claude.effort") ?? "high";

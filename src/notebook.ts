@@ -5,7 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { Harness } from "./harness.ts";
 import type { Msg } from "./providers/types.ts";
-import { resolveWorkspacePath } from "./workspace.ts";
+import { GIT_SAFE, resolveWorkspacePath } from "./workspace.ts";
 
 export interface Step {
   kind: "shell" | "write" | "read" | "tool" | "text" | "user";
@@ -60,7 +60,7 @@ export function beadSteps(h: Harness, beadId: string, limit = 300): Step[] {
 }
 
 function git(h: Harness, args: string[]) {
-  const p = Bun.spawnSync(["git", ...args], { cwd: h.cfg.workspace, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawnSync(["git", ...GIT_SAFE, ...args], { cwd: h.cfg.workspace, stdout: "pipe", stderr: "pipe" });
   return { ok: p.exitCode === 0, out: p.stdout.toString() };
 }
 

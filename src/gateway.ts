@@ -3,7 +3,7 @@
  *
  * Keamanan (dashboard bisa menyuruh agen menjalankan shell, jadi API = akses eksekusi kode):
  * - Default bind 127.0.0.1. Bind ke alamat lain WAJIB token (dibuat otomatis kalau belum ada).
- * - Login: PIN 4–12 digit (`pralite pin set` / /login) atau token (`/?token=XXX` / Bearer).
+ * - Login: PIN 6–12 digit (`pralite pin set` / /login) atau token (`/?token=XXX` / Bearer).
  * - Anti CSRF: request yang mengubah data wajib Content-Type application/json dan Origin (kalau ada)
  *   harus sama dengan host dashboard.
  * - Anti DNS rebinding: tanpa autentikasi, header Host harus loopback / host yang diizinkan.
@@ -11,12 +11,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 import type { BeadStatus } from "./beads.ts";
-import { channelsReport, sessionTranscript } from "./channels.ts";
+import { channelsReport, getChannelState, sessionTranscript } from "./channels.ts";
 import { parseWhen } from "./followups.ts";
 import type { Harness } from "./harness.ts";
 import { renderLoginPage } from "./login-page.ts";
+import { VERSION } from "./version.ts";
 import {
-  assistantItems, assistantModelInfo, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, delegationsReport, itemAction, outboxList, overview, setAssistantModel, systemEvents, systemInfo,
+  assistantDb, assistantItems, assistantModelInfo, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, delegationsReport, itemAction, outboxList, overview, setAssistantModel, systemEvents, systemInfo,
 } from "./monitor.ts";
 import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
 import { checkPin, hashPin, LoginRateLimiter, resolvePin, sameText, signSessionCookie, verifySessionCookie } from "./pin.ts";
@@ -62,6 +63,26 @@ const DASH = join(import.meta.dir, "..", "dashboard");
 const TOKEN_COOKIE = "pralite_token";
 const SESSION_COOKIE = "pralite_session";
 const COOKIE_OPTS = "HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000";
+/** versi sesi untuk login token (sesi PIN memakai versi hash PIN, jadi ganti PIN = semua sesi PIN gugur) */
+const TOKEN_SESSION = "token";
+/** CSP dashboard: tanpa script inline / handler on*= — markdown atau konten agen yang lolos tidak bisa menjalankan JS */
+export const DASHBOARD_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  // cuaca di Pixel Office
+  "connect-src 'self' https://ipapi.co https://api.open-meteo.com",
+  "frame-src 'self' blob: data:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+const SECURITY_HEADERS = { "content-security-policy": DASHBOARD_CSP, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY" };
+/** body maksimal untuk request sebelum login */
+const LOGIN_BODY_MAX = 4096;
 const json = (d: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json", ...extra } });
 
@@ -90,6 +111,20 @@ function gatewaySecret(h: Harness, token?: string): string {
   return ns;
 }
 
+const STARTED_AT = Date.now();
+/**
+ * /healthz tanpa login, untuk monitor (uptime-kuma, cron, systemd timer). Tidak berisi rahasia/isi kerja:
+ * cuma "proses ini hidup" + umur heartbeat proses asisten.
+ */
+function healthz(h: Harness): Response {
+  let assistant: { alive: boolean; age_s: number } | null = null;
+  try {
+    const hb = getChannelState(assistantDb(h), "assistant");
+    if (hb) assistant = { alive: hb.status === "online" && Date.now() - hb.at < 120_000, age_s: Math.round((Date.now() - hb.at) / 1000) };
+  } catch {}
+  return json({ ok: true, version: VERSION, uptime_s: Math.round((Date.now() - STARTED_AT) / 1000), assistant }, 200, { "cache-control": "no-store" });
+}
+
 function cookie(req: Request, name: string) {
   for (const part of (req.headers.get("cookie") ?? "").split(";")) {
     const [k, ...v] = part.trim().split("=");
@@ -112,8 +147,9 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if (!token && !pin.enabled) return true;
     if (token) {
       const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-      const tc = cookie(req, TOKEN_COOKIE);
-      if ((bearer && sameText(bearer, token)) || (tc && sameText(tc, token))) return true;
+      if (bearer && sameText(bearer, token)) return true;
+      // cookie berisi sesi bertanda tangan, bukan token mentah (token tidak ikut terkirim di tiap request HTTP)
+      if (verifySessionCookie(cookie(req, SESSION_COOKIE), secret(), TOKEN_SESSION)) return true;
     }
     if (pin.enabled) {
       const sc = cookie(req, SESSION_COOKIE);
@@ -477,9 +513,12 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
   const server = Bun.serve({
     port,
     hostname,
-    idleTimeout: 0,
+    // koneksi diam diputus (klien tanpa login tidak bisa menahan socket selamanya); SSE dikecualikan per request
+    idleTimeout: 120,
     async fetch(req, srv) {
       const url = new URL(req.url);
+      if (url.pathname === "/healthz") return healthz(h);
+      if (url.pathname === "/api/events") srv.timeout(req, 0);
       if (!hostOk(req)) return new Response("host tidak diizinkan", { status: 403 });
       const pin = pinState();
       const authRequired = !!token || pin.enabled;
@@ -497,21 +536,22 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
             : new Response("token salah", { status: 401 });
         }
         limiter.ok(clientIp);
-        return new Response(null, {
-          status: 302,
-          headers: { location: "/", "set-cookie": `${TOKEN_COOKIE}=${encodeURIComponent(token)}; ${COOKIE_OPTS}` },
-        });
+        const headers = new Headers({ location: "/" });
+        headers.append("set-cookie", `${SESSION_COOKIE}=${encodeURIComponent(signSessionCookie(secret(), TOKEN_SESSION))}; ${COOKIE_OPTS}`);
+        headers.append("set-cookie", `${TOKEN_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
+        return new Response(null, { status: 302, headers });
       }
 
       if (url.pathname === "/login" && req.method === "GET") {
         if (!authRequired || authed(req)) return new Response(null, { status: 302, headers: { location: "/" } });
-        return new Response(renderLoginPage({ pinEnabled: pin.enabled, tokenEnabled: !!token, workspace: h.cfg.workspace }), {
+        const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64");
+        return new Response(renderLoginPage({ pinEnabled: pin.enabled, tokenEnabled: !!token, workspace: h.cfg.workspace, nonce }), {
           status: 200,
           headers: {
+            ...SECURITY_HEADERS,
+            "content-security-policy": DASHBOARD_CSP.replace("script-src 'self'", `script-src 'nonce-${nonce}'`),
             "content-type": "text/html; charset=utf-8",
             "cache-control": "no-store",
-            "referrer-policy": "no-referrer",
-            "x-frame-options": "DENY",
           },
         });
       }
@@ -520,7 +560,11 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         if (!csrfOk(req)) return json({ error: "request ditolak (CSRF)" }, 403);
         const wait = limiter.check(clientIp);
         if (wait > 0) return json({ error: `Terlalu banyak percobaan. Coba lagi dalam ${wait} detik.` }, 429, { "retry-after": String(wait) });
-        const body = await req.json().catch(() => ({}));
+        if (Number(req.headers.get("content-length") ?? 0) > LOGIN_BODY_MAX) return json({ error: "request terlalu besar" }, 413);
+        const raw = await req.text().catch(() => "");
+        if (raw.length > LOGIN_BODY_MAX) return json({ error: "request terlalu besar" }, 413);
+        let body: any = {};
+        try { body = JSON.parse(raw); } catch {}
         if (typeof body?.pin === "string") {
           if (!pin.enabled) return json({ error: "PIN belum diatur di server." }, 401);
           if (!checkPin(body.pin, pin)) {
@@ -539,7 +583,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
             return json({ error: "Token salah." }, 401);
           }
           limiter.ok(clientIp);
-          return json({ ok: true }, 200, { "set-cookie": `${TOKEN_COOKIE}=${encodeURIComponent(token)}; ${COOKIE_OPTS}` });
+          return json({ ok: true }, 200, { "set-cookie": `${SESSION_COOKIE}=${encodeURIComponent(signSessionCookie(secret(), TOKEN_SESSION))}; ${COOKIE_OPTS}` });
         }
         return json({ error: "PIN atau token wajib diisi." }, 400);
       }
@@ -579,7 +623,9 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       const cacheControl = /\.(?:ttf|woff2?|png|jpg|svg)$/i.test(rel)
         ? "public, max-age=86400"
         : "no-store, must-revalidate";
-      return new Response(Bun.file(f), { headers: { "cache-control": cacheControl } });
+      const headers: Record<string, string> = { "cache-control": cacheControl, "x-content-type-options": "nosniff" };
+      if (rel.endsWith(".html")) Object.assign(headers, SECURITY_HEADERS);
+      return new Response(Bun.file(f), { headers });
     },
   });
   return Object.assign(server, { token, pinEnabled: () => pinState().enabled });

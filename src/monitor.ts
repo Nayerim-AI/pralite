@@ -191,7 +191,7 @@ export function chatTranscript(h: Harness, sessionId: string) {
   // delegasi dari chat ini yang menunggu tombol konfirmasi (kartu bertombol di dashboard)
   const confirm = s.closed_at || !hasTable(db, "delegations")
     ? []
-    : (db.query("SELECT id, title, criteria, workspace, profile, created_at FROM delegations WHERE chat_id=? AND status='pending_confirm' ORDER BY created_at").all(s.chat_id) as any[]);
+    : (db.query("SELECT id, title, criteria, check_cmd, workspace, profile, created_at FROM delegations WHERE chat_id=? AND status='pending_confirm' ORDER BY created_at").all(s.chat_id) as any[]);
   // pertanyaan agen untuk delegasi dari chat ini → kartu di sesi TERBARU chat itu (dijawab di tempat user berada)
   const latest = (db.query("SELECT id FROM chat_sessions WHERE chat_id=? ORDER BY started_at DESC LIMIT 1").get(s.chat_id) as any)?.id;
   const questions = latest === s.id ? delegationQuestions(h, db, s.chat_id) : [];

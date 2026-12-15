@@ -571,7 +571,23 @@ describe("gateway keamanan", () => {
       // login via ?token= → cookie
       const r = await fetch(`${base}/?token=${s.token}`, { redirect: "manual" });
       expect(r.status).toBe(302);
-      expect(r.headers.get("set-cookie")).toContain("HttpOnly");
+      const setCookie = r.headers.get("set-cookie") ?? "";
+      expect(setCookie).toContain("HttpOnly");
+      // cookie berisi sesi bertanda tangan, bukan token mentah
+      expect(setCookie).not.toContain(s.token!);
+      const ses = /pralite_session=([^;]+)/.exec(setCookie)![1];
+      expect((await fetch(`${base}/api/state`, { headers: { cookie: `pralite_session=${ses}` } })).status).toBe(200);
+      expect((await fetch(`${base}/api/state`, { headers: { cookie: `pralite_token=${s.token}` } })).status).toBe(401);
+      // /healthz tanpa login, tanpa rahasia; halaman dashboard membawa CSP tanpa script inline
+      const hz = await fetch(`${base}/healthz`);
+      expect(hz.status).toBe(200);
+      expect(await hz.json()).toMatchObject({ ok: true });
+      const page = await fetch(`${base}/`, { headers: auth });
+      expect(page.headers.get("content-security-policy")).toContain("script-src 'self'");
+      expect(await page.text()).not.toMatch(/<script>(?!<\/script>)/);
+      // body login raksasa ditolak sebelum diparse
+      const big = await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: "1".repeat(10_000) }) });
+      expect(big.status).toBe(413);
       // form lintas situs (text/plain, tanpa preflight) ditolak
       const csrf = await fetch(`${base}/api/goals`, { method: "POST", headers: { ...auth, "content-type": "text/plain" }, body: '{"title":"x"}' });
       expect(csrf.status).toBe(403);
@@ -632,7 +648,7 @@ describe("gateway keamanan", () => {
       expect(redir.status).toBe(302);
       expect(redir.headers.get("location")).toBe("/login");
       const loginHtml = await (await fetch(`${base}/login`)).text();
-      expect(loginHtml).toContain("Masukkan PIN 4–12 digit");
+      expect(loginHtml).toContain("Masukkan PIN untuk membuka sesi");
 
       // CSRF pada /api/login ditolak
       expect((await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "text/plain" }, body: '{"pin":"482910"}' })).status).toBe(403);

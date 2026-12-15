@@ -54,8 +54,13 @@ describe("web", () => {
   const base = `http://127.0.0.1:${srv.port}`;
   const open = { tools: { ...DEFAULTS.tools, web: { allowPrivate: true } } };
 
-  test("webFetch memblokir jaringan lokal secara default", async () => {
+  test("webFetch memblokir jaringan lokal secara default — termasuk nama publik yang di-resolve ke IP lokal", async () => {
     await expect(webFetch(`${base}/page`, { tools: DEFAULTS.tools })).rejects.toThrow(/diblokir/);
+    await expect(webFetch(`http://localhost.:${srv.port}/page`, { tools: DEFAULTS.tools })).rejects.toThrow(/diblokir/);
+    // DNS (palsu) mengarahkan nama publik ke loopback → tetap ditolak
+    const lookup = async () => ["93.184.216.34", "127.0.0.1"];
+    await expect(webFetch(`http://127.0.0.1.nip.io:${srv.port}/page`, { tools: DEFAULTS.tools }, { lookup })).rejects.toThrow(/lokal\/privat/);
+    for (const h of ["::ffff:127.0.0.1", "64:ff9b::10.0.0.1", "224.0.0.1", "fe90::1", "router.lan", "localhost."]) expect(isPrivateHost(h)).toBe(true);
   });
 
   test("webFetch: redirect, HTML jadi teks, dipotong; JSON apa adanya", async () => {
