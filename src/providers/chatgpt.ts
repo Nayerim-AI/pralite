@@ -10,6 +10,7 @@
  * Tidak memakai endpoint ChatGPT backend-api dan tidak memakai client id Codex.
  */
 import type { AuthStore, ChatgptAuth } from "./auth-store.ts";
+import { pickImages } from "./images.ts";
 import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider, type ToolCall } from "./types.ts";
 
 const ISSUER = "https://auth.openai.com";
@@ -232,8 +233,15 @@ export class ChatgptProvider implements Provider {
 
   static toInput(messages: Msg[]) {
     const out: any[] = [];
+    const imgs = pickImages(messages);
     for (const m of messages) {
-      if (m.role === "user") out.push({ role: "user", content: m.content });
+      if (m.role === "user") {
+        const im = imgs.get(m);
+        out.push({
+          role: "user",
+          content: im ? [{ type: "input_text", text: m.content }, ...im.map((i) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.data}` }))] : m.content,
+        });
+      }
       else if (m.role === "assistant") {
         if (m.content) out.push({ role: "assistant", content: m.content });
         for (const c of m.toolCalls ?? []) out.push({ type: "function_call", call_id: c.id, name: c.name, arguments: c.args || "{}" });

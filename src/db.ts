@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS items (
   progress TEXT,
   tags TEXT,
   chat_id TEXT,
+  attachments TEXT,                -- JSON array ID gambar (catatan)
   attempts INTEGER NOT NULL DEFAULT 0,
   retry_at INTEGER NOT NULL DEFAULT 0,
   claimed_at INTEGER NOT NULL DEFAULT 0,
@@ -205,6 +206,7 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
     "ALTER TABLE goals ADD COLUMN question TEXT",
     "ALTER TABLE items ADD COLUMN nag_every INTEGER",
     "ALTER TABLE items ADD COLUMN nag_max INTEGER",
+    "ALTER TABLE items ADD COLUMN attachments TEXT",
   ]) {
     try { db.exec(sql); } catch {}
   }

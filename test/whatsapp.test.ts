@@ -347,3 +347,134 @@ describe("item per grup", () => {
     await expect(run("42", "reminder_cancel", { id: gr[0].id })).rejects.toThrow(/tidak ditemukan/);
   });
 });
+
+describe("gambar", () => {
+  const PNG = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64"));
+  const img = (caption?: string, ctx: any = {}) => ({ imageMessage: { mimetype: "image/png", fileLength: PNG.length, ...(caption ? { caption } : {}), contextInfo: ctx } });
+
+  test("pribadi: foto + caption → tersimpan, terlampir ke model; simpan ke catatan & kirim balik", async () => {
+    let step = 0;
+    const { a, p } = await assistant((req) => {
+      const last = req.messages.at(-1) as any;
+      if (step === 0 && last.role === "user") {
+        step++;
+        const id = /img_[a-f0-9]{10}/.exec(last.content)![0];
+        return { toolCalls: [{ id: "t1", name: "note_add", args: JSON.stringify({ title: "Logo QZI", body: "logo hijau", images: [id] }) }] };
+      }
+      if (step === 1) { step++; return { text: "disimpan" }; }
+      if (step === 2) {
+        step++;
+        const nid = a.items.searchNotes("logo")[0].id;
+        return { toolCalls: [{ id: "t2", name: "image_send", args: JSON.stringify({ note_id: nid, caption: "ini logonya" }) }] };
+      }
+      return { text: "udah dikirim" };
+    });
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    const files: any[] = [];
+    sock.sendMessage = async (jid, c) => void (c.image ? files.push({ jid, ...c }) : sent.push({ jid, text: c.text }));
+    w.sock = sock;
+    let downloads = 0;
+    w.download = async () => (downloads++, PNG);
+    a.waNotifier = w;
+
+    await w.handle(msg({ remoteJid: "628111@s.whatsapp.net" }, undefined, { message: img("simpan logo ini") }));
+    expect(downloads).toBe(1);
+    const u = p.reqs[0].messages.at(-1) as any;
+    expect(u.content).toContain("simpan logo ini");
+    expect(u.content).toMatch(/\[gambar terlampir: img_[a-f0-9]{10}\]/);
+    expect(u.images).toHaveLength(1);
+    expect(u.images[0].mime).toBe("image/png");
+    const note = a.items.searchNotes("logo")[0];
+    expect(JSON.parse(note.attachments!)).toEqual([u.images[0].id]);
+    expect(sent.at(-1)!.text).toBe("disimpan");
+
+    await w.handle(msg({ remoteJid: "628111@s.whatsapp.net" }, "kirim logo kita"));
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ jid: "628111@s.whatsapp.net", mimetype: "image/png", caption: "ini logonya" });
+    expect(Buffer.from(files[0].image).equals(Buffer.from(PNG))).toBe(true);
+
+    // ID gambar palsu ditolak
+    const { assistantTools } = await import("../src/assistant/tools.ts");
+    const add = assistantTools().find((t) => t.def.name === "note_add")!;
+    await expect((async () => add.run({ title: "x", images: ["img_0000000000"] }, { assistant: a, chatId: "wa:628111@s.whatsapp.net" } as any))()).rejects.toThrow(/tidak ditemukan/);
+  });
+
+  test("grup: album tanpa tag lalu '@bot simpan ini' → semua foto pengirim itu ikut; reply ke foto + tag juga", async () => {
+    const { a, p } = await assistant(() => ({ text: "oke" }), { whatsapp: { allowNumbers: [], allowGroups: ["1203@g.us"], enabled: true } });
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock } = fakeSock();
+    (sock as any).user = { id: "62899:3@s.whatsapp.net", lid: "777:3@lid" };
+    (sock as any).groupMetadata = async () => ({ id: "1203@g.us", subject: "Tim" });
+    w.sock = sock;
+    w.download = async () => PNG;
+    const from = (participant: string, message: any) => msg({ remoteJid: "1203@g.us", participant }, undefined, { pushName: "Budi", message });
+
+    await w.handle(from("555@lid", img()));
+    await w.handle(from("555@lid", img()));
+    await w.handle(from("999@lid", img())); // orang lain → tidak ikut
+    expect(p.reqs).toHaveLength(0);
+    await w.handle(from("555@lid", { extendedTextMessage: { text: "@777 simpan ini", contextInfo: { mentionedJid: ["777@lid"] } } }));
+    let u = p.reqs.at(-1)!.messages.at(-1) as any;
+    expect(u.images).toHaveLength(2);
+    expect(u.content).toContain("[Budi]: simpan ini");
+
+    // foto yang sudah dipakai tidak ikut lagi; reply ke foto + tag → foto itu terlampir
+    await w.handle(from("555@lid", { extendedTextMessage: { text: "@777 ini apa?", contextInfo: { mentionedJid: ["777@lid"], participant: "999@lid", stanzaId: "q1", quotedMessage: img() } } }));
+    u = p.reqs.at(-1)!.messages.at(-1) as any;
+    expect(u.images).toHaveLength(1);
+
+    // foto saja + tag di caption
+    await w.handle(from("555@lid", img("@777 bagus gak?", { mentionedJid: ["777@lid"] })));
+    u = p.reqs.at(-1)!.messages.at(-1) as any;
+    expect(u.images).toHaveLength(1);
+    expect(u.content).toContain("[Budi]: bagus gak?");
+  });
+
+  test("provider: hanya gambar terbaru yang dikirim (maks 4, 3 pesan user terakhir)", async () => {
+    const { pickImages } = await import("../src/providers/images.ts");
+    const { saveImage } = await import("../src/assistant/media.ts");
+    const { ClaudeProvider } = await import("../src/providers/claude.ts");
+    const { ChatgptProvider } = await import("../src/providers/chatgpt.ts");
+    const dir = tmp();
+    const r = () => saveImage(dir, PNG, "image/png");
+    const old = { role: "user" as const, content: "lama", images: [r()] };
+    const msgs: any[] = [old, { role: "user", content: "a" }, { role: "user", content: "b" }, { role: "user", content: "c", images: [r(), r(), r(), r(), r()] }];
+    const picked = pickImages(msgs);
+    expect(picked.has(old)).toBe(false);
+    expect(picked.get(msgs[3])).toHaveLength(4);
+    const cm = ClaudeProvider.toMessages([{ role: "user", content: "lihat", images: [r()] }]) as any;
+    expect(cm[0].content.map((b: any) => b.type)).toEqual(["text", "image"]);
+    expect(cm[0].content[1].source.media_type).toBe("image/png");
+    const gi = ChatgptProvider.toInput([{ role: "user", content: "lihat", images: [r()] }]) as any;
+    expect(gi[0].content[1].image_url).toStartWith("data:image/png;base64,");
+  });
+
+  test("provider claude-code: ada gambar → input stream-json dengan blok gambar", async () => {
+    const { chmodSync, readFileSync } = await import("node:fs");
+    const { ClaudeCodeProvider } = await import("../src/providers/claude-code.ts");
+    const { saveImage } = await import("../src/assistant/media.ts");
+    const bin = tmp();
+    const log = join(bin, "in.log");
+    const res = JSON.stringify({ type: "result", subtype: "success", is_error: false, usage: { input_tokens: 1, output_tokens: 1 }, structured_output: { text: "merah", toolCalls: [] } });
+    writeFileSync(join(bin, "claude"), `#!/bin/sh
+if [ "$1" = "auth" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}'; exit 0; fi
+echo "$@" > "${log}.args"; cat > "${log}"
+echo '{"type":"system","subtype":"init"}'
+echo '${res}'
+`);
+    chmodSync(join(bin, "claude"), 0o755);
+    const p = new ClaudeCodeProvider("haiku", undefined, join(bin, "claude"));
+    const ref = saveImage(bin, PNG, "image/png");
+    const out = await p.chat({ system: "s", messages: [{ role: "user", content: "warna?", images: [ref] }], tools: [{ name: "x", description: "d", parameters: {} }], sessionId: "t" });
+    expect(out.text).toBe("merah");
+    const args = readFileSync(`${log}.args`, "utf8");
+    expect(args).toContain("--input-format stream-json");
+    expect(args).toContain("--output-format stream-json");
+    const input = JSON.parse(readFileSync(log, "utf8"));
+    expect(input.message.content.map((b: any) => b.type)).toEqual(["text", "image"]);
+    expect(input.message.content[0].text).not.toContain(ref.path); // path lokal tidak bocor ke model
+  });
+});

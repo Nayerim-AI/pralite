@@ -18,8 +18,15 @@ export interface ToolCall {
   args: string;
 }
 
+/** gambar terlampir di pesan user (file lokal; isinya dibaca provider saat request) */
+export interface ImageRef {
+  id: string;
+  path: string;
+  mime: string;
+}
+
 export type Msg =
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; images?: ImageRef[] }
   | { role: "assistant"; content: string; toolCalls?: ToolCall[]; raw?: RawContent }
   | { role: "tool"; toolCallId: string; name: string; content: string };
 

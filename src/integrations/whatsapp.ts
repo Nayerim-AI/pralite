@@ -19,6 +19,7 @@ import { setChannelState } from "../channels.ts";
 import type { Config } from "../config.ts";
 import { kvGet, kvSet } from "../db.ts";
 import { pickButton, waButtons, waChunks, waFormat } from "./wa-format.ts";
+import { isImageMime, MAX_IMAGE_BYTES, saveImage, type ImageRef } from "../assistant/media.ts";
 
 export const waDir = (cfg: Pick<Config, "homeDir">) => join(cfg.homeDir, "whatsapp");
 export const waAuthDir = (cfg: Pick<Config, "homeDir">) => join(waDir(cfg), "auth");
@@ -73,11 +74,29 @@ export function mentionedJids(m: any): string[] {
   return Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
 }
 
+/** isi pesan setelah membuka pembungkus (pesan sementara, sekali lihat, dokumen ber-caption) */
+function unwrap(msg: any): any {
+  for (let i = 0; i < 3 && msg; i++) {
+    const inner = msg.ephemeralMessage?.message ?? msg.viewOnceMessage?.message ?? msg.viewOnceMessageV2?.message ?? msg.documentWithCaptionMessage?.message;
+    if (!inner) break;
+    msg = inner;
+  }
+  return msg;
+}
+
+/** gambar di pesan (foto, atau dokumen bertipe gambar): mime + ukuran */
+export function imageInfo(message: any): { mime: string; size: number } | undefined {
+  const msg = unwrap(message);
+  const im = msg?.imageMessage ?? (isImageMime(msg?.documentMessage?.mimetype) ? msg.documentMessage : undefined);
+  if (!im) return undefined;
+  return { mime: String(im.mimetype || "image/jpeg").split(";")[0], size: Number(im.fileLength ?? 0) };
+}
+
 /** pesan yang dibalas (reply): pengirim + teksnya */
-export function quotedOf(m: any): { participant?: string; text?: string } | undefined {
+export function quotedOf(m: any): { participant?: string; text?: string; id?: string; message?: any } | undefined {
   const c = contextInfo(m);
   if (!c?.quotedMessage) return undefined;
-  return { participant: c.participant ?? undefined, text: messageText({ message: c.quotedMessage }) ?? undefined };
+  return { participant: c.participant ?? undefined, text: messageText({ message: c.quotedMessage }) ?? undefined, id: c.stanzaId ?? undefined, message: c.quotedMessage };
 }
 
 /** chat pribadi dengan orang (bukan grup/status/broadcast/channel) */
@@ -138,7 +157,7 @@ function unsupportedKind(m: any): string | null {
 /** bagian socket Baileys yang dipakai (dipisah supaya bisa dites tanpa jaringan) */
 export interface WaSocket {
   ev: { on(event: string, fn: (x: any) => void): void };
-  sendMessage(jid: string, content: { text: string; mentions?: string[] }, opts?: { quoted?: any }): Promise<unknown>;
+  sendMessage(jid: string, content: any, opts?: { quoted?: any }): Promise<unknown>;
   user?: { id: string; name?: string; lid?: string } | null;
   groupFetchAllParticipating?(): Promise<Record<string, { id: string; subject?: string }>>;
   groupMetadata?(jid: string): Promise<{ id: string; subject?: string }>;
@@ -159,6 +178,9 @@ const TYPING_MS = 8000;
 const SEND_GAP_MS = 600;
 /** pesan offline yang lebih tua dari ini (mis. proses mati lama) tidak dibalas */
 const MAX_AGE_MS = 6 * 3600_000;
+/** foto tanpa mention di grup dianggap bagian dari pesan "@bot …" berikutnya dari pengirim yang sama dalam jangka ini */
+const PENDING_IMAGE_MS = 3 * 60_000;
+const MAX_IMAGES_PER_MSG = 4;
 const BUTTONS_TTL_MS = 24 * 3600_000;
 
 export class WhatsApp {
@@ -172,6 +194,13 @@ export class WhatsApp {
   private groupNames = new Map<string, string>();
   /** jeda antar-pesan (anti-spam/ban); tes memakai 0 */
   sendGapMs = SEND_GAP_MS;
+  /** foto tanpa mention di grup (album sebelum "@bot simpan ini"): gid → pesan terbaru */
+  private pendingImages = new Map<string, { who: string; m: any; at: number }[]>();
+  /** unduh isi media pesan (bisa diganti di test) */
+  download = async (msg: any): Promise<Uint8Array> => {
+    const B = await import("baileys");
+    return (await B.downloadMediaMessage(msg, "buffer", {}, { logger: waLogger(), reuploadRequest: (this.sock as any)?.updateMediaMessage })) as Uint8Array;
+  };
 
   constructor(
     private a: Assistant,
@@ -283,7 +312,14 @@ export class WhatsApp {
     const allowed = waGroupAllowed(this.a.cfg.whatsapp.allowGroups, gid);
     // nama anggota dari pesan mereka (termasuk yang tidak me-mention bot) → mention bisa dibaca sebagai nama
     if (allowed && key.participant && m.pushName) this.rememberMembers(gid, [[key.participant, String(m.pushName)]]);
-    if (!this.mentionsMe(m)) return;
+    if (!this.mentionsMe(m)) {
+      if (allowed && key.participant && imageInfo(m.message)) {
+        const list = (this.pendingImages.get(gid) ?? []).filter((x) => Date.now() - x.at < PENDING_IMAGE_MS).slice(-7);
+        list.push({ who: key.participant, m, at: Date.now() });
+        this.pendingImages.set(gid, list);
+      }
+      return;
+    }
     if (!allowed) {
       const subject = await this.groupName(gid);
       setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, rejectedGroup: `${gid}${subject ? ` (${subject})` : ""}`, rejectedAt: Date.now() });
@@ -309,7 +345,10 @@ export class WhatsApp {
       const name = u && members[u]?.name;
       if (name) text = text.split(`@${u}`).join(`@${name}`);
     }
-    if (!text) return;
+    const images = await this.collectImages(m, gid, key.participant);
+    if (images.failed) text = `${text} (${images.failed} gambar gagal diambil${images.reason ? `: ${images.reason}` : ""})`.trim();
+    if (!text && !images.refs.length) return;
+    if (!text) text = "(mengirim gambar)";
     // reply ke pesan anggota lain + tag bot → sertakan pesan yang dibalas (pesan bot sendiri sudah ada di riwayat)
     const q = quotedOf(m);
     const qUser = parseJid(q?.participant)?.user;
@@ -325,11 +364,64 @@ export class WhatsApp {
     }
     if (/^\/(help|start)\b/i.test(text)) return this.send(chatId, "Mention gua + pertanyaan (mis. “@bot cuaca Jakarta hari ini?”), atau reply pesan gua. /new — mulai obrolan baru.", undefined, m);
     await this.typing(gid, async () => {
-      const reply = await this.a.chat(chatId, `[${who}]: ${text}`, "whatsapp_group");
+      const reply = await this.a.chat(chatId, `[${who}]: ${text}`, "whatsapp_group", images.refs);
       if (!reply) return;
       const { text: out, mentions } = this.withMentions(gid, reply);
       await this.send(chatId, out, undefined, m, mentions);
     });
+  }
+
+  /**
+   * Gambar untuk pesan ini (maks 4): foto di pesan itu sendiri, foto yang di-reply, dan (grup) foto tanpa mention
+   * dari pengirim yang sama beberapa menit terakhir. Disimpan ke <dataDir>/media.
+   */
+  private async collectImages(m: any, gid?: string, sender?: string): Promise<{ refs: ImageRef[]; failed: number; reason?: string }> {
+    const cands: any[] = [];
+    if (imageInfo(m.message)) cands.push(m);
+    const q = quotedOf(m);
+    if (q?.message && imageInfo(q.message))
+      cands.push({ key: { remoteJid: m.key?.remoteJid, id: q.id, participant: q.participant, fromMe: false }, message: q.message });
+    if (gid && sender) {
+      const list = this.pendingImages.get(gid) ?? [];
+      const mine = list.filter((x) => x.who === sender && Date.now() - x.at < PENDING_IMAGE_MS);
+      if (mine.length) {
+        cands.push(...mine.map((x) => x.m));
+        this.pendingImages.set(gid, list.filter((x) => !mine.includes(x)));
+      }
+    }
+    const refs: ImageRef[] = [];
+    let failed = 0;
+    let reason: string | undefined;
+    for (const c of cands.slice(0, MAX_IMAGES_PER_MSG)) {
+      const info = imageInfo(c.message)!;
+      try {
+        if (info.size > MAX_IMAGE_BYTES) throw new Error("lebih dari 5 MB");
+        refs.push(saveImage(this.a.h.cfg.dataDir, await this.download(c), info.mime));
+      } catch (e: any) {
+        failed++;
+        reason = String(e?.message ?? e).slice(0, 80);
+      }
+    }
+    return { refs, failed, reason };
+  }
+
+  /** kirim file (gambar → foto, selain itu dokumen) ke chat `wa:<jid>` */
+  sendFile(chatId: string, path: string, caption?: string): Promise<void> {
+    const jid = chatId.replace(/^wa:/, "");
+    const ext = path.split(".").pop()?.toLowerCase() ?? "";
+    const mime = ({ jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif" } as Record<string, string>)[ext];
+    const p = this.sendChain.then(async () => {
+      const sock = this.sock;
+      if (!sock) throw new Error("WhatsApp belum tersambung");
+      const buf = readFileSync(path);
+      const cap = caption ? waFormat(caption).slice(0, 1000) : undefined;
+      await sock.sendMessage(jid, mime
+        ? { image: buf, mimetype: mime, ...(cap ? { caption: cap } : {}) }
+        : { document: buf, fileName: path.split("/").pop() || "file", mimetype: "application/octet-stream", ...(cap ? { caption: cap } : {}) });
+      if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
+    });
+    this.sendChain = p.catch(() => {});
+    return p as Promise<void>;
   }
 
   /** anggota grup yang pernah terlihat: user → { jid, name? } (kv, maks 300 entri) */
@@ -425,12 +517,15 @@ export class WhatsApp {
     const chatId = `wa:${jid}`;
     this.remember(chatId, m);
     try { await this.sock?.readMessages?.([key]); } catch {}
-    const text = messageText(m);
-    if (!text) {
+    const images = await this.collectImages(m);
+    let text = messageText(m) ?? "";
+    if (images.failed) text = `${text} (${images.failed} gambar gagal diambil${images.reason ? `: ${images.reason}` : ""})`.trim();
+    if (!text && !images.refs.length) {
       const kind = unsupportedKind(m);
       if (kind) await this.send(chatId, `Maaf, ${kind} belum bisa gua baca — kirim sebagai teks ya.`);
       return;
     }
+    if (!text) text = "(mengirim gambar)";
     // balasan untuk pilihan bernomor dari pesan bot terakhir
     const opts = this.pendingButtons(chatId);
     const picked = opts.length ? pickButton(text, opts) : undefined;
@@ -449,7 +544,7 @@ export class WhatsApp {
       if (reply !== undefined) return this.send(chatId, reply);
     }
     await this.typing(jid, async () => {
-      const reply = await this.a.chat(chatId, text, "whatsapp");
+      const reply = await this.a.chat(chatId, text, "whatsapp", images.refs);
       if (reply) await this.send(chatId, reply); // kosong = sudah dibalas lewat kartu konfirmasi delegasi
     });
   }

@@ -41,6 +41,11 @@ export function inScope(it: { chat_id: string | null }, s: ItemScope): boolean {
   return it.chat_id === s.chat;
 }
 
+/** ID gambar lampiran catatan */
+export const noteImages = (it: { attachments?: string | null }): string[] => {
+  try { const v = JSON.parse(it.attachments ?? "[]"); return Array.isArray(v) ? v.filter((x) => typeof x === "string") : []; } catch { return []; }
+};
+
 export interface Item {
   id: string;
   kind: ItemKind;
@@ -57,6 +62,8 @@ export interface Item {
   progress: string | null;
   tags: string | null;
   chat_id: string | null;
+  /** JSON array ID gambar (catatan) */
+  attachments?: string | null;
   attempts: number;
   retry_at: number;
   claimed_at: number;
@@ -210,13 +217,13 @@ export class Items {
     return this.get(id)!;
   }
 
-  addNote(n: { title: string; body?: string; tags?: string; chatId?: string | null }) {
+  addNote(n: { title: string; body?: string; tags?: string; chatId?: string | null; images?: string[] }) {
     const title = n.title.trim();
     if (!title) throw new Error("judul catatan wajib");
     const id = shortId("n");
     this.db
-      .query("INSERT INTO items (id,kind,title,body,tags,status,chat_id,created_at,updated_at) VALUES (?,'note',?,?,?,'done',?,?,?)")
-      .run(id, title, n.body ?? null, n.tags ?? null, n.chatId ?? null, now(), now());
+      .query("INSERT INTO items (id,kind,title,body,tags,status,chat_id,attachments,created_at,updated_at) VALUES (?,'note',?,?,?,'done',?,?,?,?)")
+      .run(id, title, n.body ?? null, n.tags ?? null, n.chatId ?? null, n.images?.length ? JSON.stringify(n.images) : null, now(), now());
     return this.get(id)!;
   }
 
@@ -226,15 +233,16 @@ export class Items {
     return note;
   }
 
-  updateNote(id: string, patch: { title?: string; body?: string; tags?: string }): Item {
+  updateNote(id: string, patch: { title?: string; body?: string; tags?: string; images?: string[] }): Item {
     const title = patch.title?.trim();
     if (title === "") throw new Error("judul catatan wajib");
-    if (title === undefined && patch.body === undefined && patch.tags === undefined) {
-      throw new Error("isi judul, badan, atau tag yang mau diubah");
+    if (title === undefined && patch.body === undefined && patch.tags === undefined && patch.images === undefined) {
+      throw new Error("isi judul, badan, tag, atau gambar yang mau diubah");
     }
+    const att = patch.images === undefined ? null : JSON.stringify(patch.images);
     const note = this.db.query(
-      "UPDATE items SET title=COALESCE(?,title), body=COALESCE(?,body), tags=COALESCE(?,tags), updated_at=? WHERE id=? AND kind='note' AND status<>'cancelled' RETURNING *",
-    ).get(title ?? null, patch.body ?? null, patch.tags ?? null, now(), id) as Item | null;
+      "UPDATE items SET title=COALESCE(?,title), body=COALESCE(?,body), tags=COALESCE(?,tags), attachments=COALESCE(?,attachments), updated_at=? WHERE id=? AND kind='note' AND status<>'cancelled' RETURNING *",
+    ).get(title ?? null, patch.body ?? null, patch.tags ?? null, att, now(), id) as Item | null;
     if (!note) throw new Error(`catatan ${id} tidak ditemukan`);
     return note;
   }

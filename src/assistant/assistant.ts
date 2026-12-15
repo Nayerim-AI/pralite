@@ -32,6 +32,7 @@ import { listWorkspaces, resolveWorkspace } from "./workspaces.ts";
 import { channelOfChat, channelProfileName, SHARED_CHANNELS } from "./routing.ts";
 import { runtimeFacts } from "../sysinfo.ts";
 import { Bus } from "../events.ts";
+import { imageMarker, type ImageRef } from "./media.ts";
 import { answerQuestion, parseQuestion } from "../goals.ts";
 
 /** prompt pemadatan riwayat chat asisten — beda dari riwayat kerja agen: status item jangan dibekukan di ringkasan */
@@ -191,9 +192,9 @@ export class Assistant {
   // ---------- chat ----------
 
   /** pesan user → balasan asisten (antre per chat supaya urutan terjaga) */
-  chat(chatId: string, text: string, channel?: string): Promise<string> {
+  chat(chatId: string, text: string, channel?: string, images?: ImageRef[]): Promise<string> {
     const prev = this.queues.get(chatId) ?? Promise.resolve();
-    const p = prev.catch(() => {}).then(() => this.chatNow(chatId, text, channel ?? channelOfChat(chatId)));
+    const p = prev.catch(() => {}).then(() => this.chatNow(chatId, text, channel ?? channelOfChat(chatId), images));
     this.queues.set(chatId, p);
     return p.finally(() => {
       if (this.queues.get(chatId) === p) this.queues.delete(chatId);
@@ -226,7 +227,8 @@ export class Assistant {
     return null;
   }
 
-  private async chatNow(chatId: string, text: string, channel: string): Promise<string> {
+  private async chatNow(chatId: string, text: string, channel: string, images: ImageRef[] = []): Promise<string> {
+    if (images.length) text = [text, imageMarker(images)].filter(Boolean).join("\n");
     this.h.syncSettings();
     let s = this.openSession(chatId);
     if (s && this.expired(s)) {
@@ -259,7 +261,7 @@ export class Assistant {
           .query("INSERT INTO chat_sessions (id,chat_id,run_id,started_at,last_at,system,channel) VALUES (?,?,?,?,?,?,?)")
           .run(shortId("ses"), chatId, runId, at, at, system, channel);
       };
-      r = await runAgent(this.h, { kind: "chat", toolset: "followup", profile: profile.name, system, systemStableChars: system.length, prompt, tools, extra, maxSteps: 12, onStart: open });
+      r = await runAgent(this.h, { kind: "chat", toolset: "followup", profile: profile.name, system, systemStableChars: system.length, prompt, images, tools, extra, maxSteps: 12, onStart: open });
       open(r.runId);
       s = this.openSession(chatId);
     } else {
@@ -267,7 +269,7 @@ export class Assistant {
       this.h.db.query("UPDATE chat_sessions SET last_at=? WHERE id=?").run(at, s.id);
       r = await runAgent(this.h, {
         kind: "chat", toolset: "followup", profile: profile.name, system: s.system, systemStableChars: s.system.length,
-        prompt, tools, extra, resumeRunId: s.run_id, continue: true, maxSteps: 12,
+        prompt, images, tools, extra, resumeRunId: s.run_id, continue: true, maxSteps: 12,
       });
     }
     // kartu konfirmasi delegasi (kriteria + tombol) sudah jadi balasannya. Teks tambahan cuma mengulang isinya, dan
@@ -362,6 +364,7 @@ export class Assistant {
       "- Untuk mencari catatan user, pakai note_search dengan kata kunci pada judul/isi/tag, bukan memory_search. Gunakan note_get untuk isi lengkap, terutama sebelum mengubah sebagian isi. Jika diminta ubah atau hapus, pakai note_update atau note_delete dengan ID catatan yang tepat; jika beberapa hasil masih cocok, tanya yang mana. Jangan membuat catatan baru sebagai pengganti, dan jangan mengaku berhasil sebelum tool mengonfirmasi.",
       "- Status reminder/todo/delegasi berubah di luar chat (terkirim, tombol ditekan, diubah dari dashboard). Kejadiannya disisipkan di awal pesan user sebagai [Kejadian di luar chat …] — itu sudah final. Jangan menanyakan atau menawarkan cek status yang tidak diminta user, dan jangan mengulang tawaran yang sama di balasan berikutnya. Kalau benar-benar perlu status terbaru, pakai reminder_list / delegation_status.",
       "- Reminder dikirim otomatis oleh sistem pada waktunya; setelah reminder_add cukup konfirmasi waktunya, jangan bilang \"nanti gua kabari hasilnya\" (itu hanya untuk delegate).",
+      ...(!profile.tools || profile.tools.includes("note_add") ? ["- Gambar dari user terlampir di pesannya dan ditandai [gambar terlampir: img_…]. Kamu bisa melihatnya — jelaskan/analisis kalau diminta. Kalau diminta menyimpan gambar, pakai note_add (atau note_update untuk catatan yang ada) dengan images=[ID itu] dan tulis deskripsi singkat isinya di body supaya bisa dicari. Untuk mengirim/menunjukkan gambar tersimpan, pakai image_send (note_id atau ids). Jangan bilang tidak bisa menyimpan gambar.",] : []),
       "- Pertanyaan soal obrolan lama → search_history.",
       "- Kamu asisten serba bisa, bukan cuma pengurus reminder. Pertanyaan umum (penjelasan, saran, hitungan, terjemahan, ide, dll.) → jawab langsung dari pengetahuanmu.",
       "- Info yang bisa berubah atau terkini (cuaca, berita, harga, kurs, jadwal, skor, status layanan, rilis terbaru) → cari SENDIRI sekarang dengan web_search, lalu web_fetch halaman yang paling relevan kalau cuplikan belum cukup. Jawab dengan angka/fakta konkret + sebut sumbernya (nama situs). Kalau satu situs diblokir (403/captcha) atau angkanya tidak ada di halaman, buka 2–3 sumber lain dari hasil pencarian (situs agregator/berita juga boleh) sebelum menyimpulkan tidak ketemu. Jangan pernah bilang \"gak bisa cek\" atau menyuruh user cek sendiri sebelum mencoba tool web.",
@@ -429,6 +432,8 @@ export class Assistant {
             "- Di grup, reminder dikirim sekali tanpa follow-up berulang (nag_max=0), kecuali diminta.",
             "- Hal tanpa waktu → todo_add. Catatan/info → note_add; cari dengan note_search, ubah/hapus dengan note_update/note_delete pakai ID yang tepat (tanya kalau ada beberapa yang cocok).",
             "- Mengubah/membatalkan reminder, todo, atau catatan yang dibuat anggota lain: boleh, tapi sebut di jawaban apa yang diubah.",
+            "- Gambar dari user terlampir di pesannya dan ditandai [gambar terlampir: img_…]. Kamu bisa melihatnya — jelaskan/analisis kalau diminta. Kalau diminta menyimpan gambar, pakai note_add (atau note_update untuk catatan yang ada) dengan images=[ID itu] dan tulis deskripsi singkat isinya di body supaya bisa dicari. Untuk mengirim/menunjukkan gambar tersimpan, pakai image_send (note_id atau ids). Jangan bilang tidak bisa menyimpan gambar.",
+            "- Foto yang dikirim anggota tanpa tag beberapa menit sebelumnya ikut terlampir di pesan mereka yang men-tag kamu.",
           ]
         : []),
       "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Markdown ringan boleh (**tebal**, `kode`, daftar •). Hindari tabel.",

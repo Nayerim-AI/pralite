@@ -9,7 +9,7 @@ import { contextBudget, estimateTokens } from "../memory.ts";
 import { costUsd, normUsage, priceFor, weightedTokens } from "../pricing.ts";
 import { loadProfile, type Profile } from "../profiles.ts";
 import { parsePick, type ModelPick } from "../providers/index.ts";
-import { ProviderError, type ChatResponse, type Msg, type ProviderErrorKind } from "../providers/types.ts";
+import { ProviderError, type ChatResponse, type ImageRef, type Msg, type ProviderErrorKind } from "../providers/types.ts";
 import { toolsFor, validateArgs, type Tool, type ToolCtx, type Toolset } from "./tools.ts";
 
 const CHAT_TOOL_FAILURE = /\b(?:tool(?:-?nya)?(?:\s+(?:\w+_\w+|pencarian(?:\s+catatan)?|penyimpan(?:an)?(?:\s+(?:catatan|memori|preferensi))?))?|pencarian(?:nya)?|penyimpanan(?:nya)?)\s*(?:\([a-z_]+\)\s*)?(?:(?:lagi|masih|tadi|tetap|sedang)\s+)*(?:error|galat|gagal|bermasalah|(?:tidak|tak|gak|nggak|enggak|belum)\s+(?:tersedia|bisa\s+(?:dipakai|digunakan|diakses|jalan)))\b/i;
@@ -33,6 +33,8 @@ export interface RunSpec {
   continue?: boolean;
   /** pesan user pertama (run baru) */
   prompt: string;
+  /** gambar terlampir di pesan user ini */
+  images?: ImageRef[];
   goalId?: string;
   epicId?: string;
   beadId?: string;
@@ -261,7 +263,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       for (const c of last.toolCalls)
         addMessage(h, runId, { role: "tool", toolCallId: c.id, name: c.name, content: "[harness] proses terputus sebelum hasil tool tercatat — verifikasi dulu efeknya sebelum mengulang." });
     if (spec.continue) {
-      addMessage(h, runId, { role: "user", content: spec.prompt });
+      addMessage(h, runId, { role: "user", content: spec.prompt, ...(spec.images?.length ? { images: spec.images } : {}) });
       h.bus.emit("run.continued", { run_id: runId, goal_id: spec.goalId }, {});
     } else addMessage(h, runId, {
       role: "user",
@@ -273,7 +275,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     h.db
       .query("INSERT INTO runs (id,goal_id,bead_id,kind,status,started_at,heartbeat_at,progress_at,profile) VALUES (?,?,?,?, 'running', ?, ?, ?, ?)")
       .run(runId, spec.goalId ?? null, spec.beadId ?? null, spec.kind, now(), Date.now(), Date.now(), spec.profile ?? null);
-    addMessage(h, runId, { role: "user", content: spec.prompt });
+    addMessage(h, runId, { role: "user", content: spec.prompt, ...(spec.images?.length ? { images: spec.images } : {}) });
     h.bus.emit("run.started", { run_id: runId, goal_id: spec.goalId, bead_id: spec.beadId }, { kind: spec.kind });
     try { spec.onStart?.(runId); } catch {}
   }
