@@ -6,6 +6,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.14.0] — 2026-12-15
+
+Asisten hadir di WhatsApp — chat pribadi dan grup (dengan reminder, todo, catatan milik grup), bisa melihat dan menyimpan gambar — plus akses per channel dengan batas delegasi, dan `pralite update` untuk memperbarui tanpa git manual.
+
 ### Diperbaiki
 - Pencarian web (Bing tanpa API) kadang membalas hasil acak yang tidak nyambung — termasuk konten dewasa — untuk sebagian kueri. Sekarang dua pasar diminta sekaligus (dan dua lagi kalau hasilnya masih sedikit), hasil yang tidak menyinggung kata kunci dibuang, dan kalau tidak ada yang relevan agen disuruh ganti kata kunci atau langsung membuka situs resmi. Mengurangi token terbuang di riset.
 - Kabar proaktif ke chat dashboard (delegasi selesai, reminder) sebelumnya tidak pernah muncul — sekarang tampil di transkrip sebagai "kabar dari asisten".
@@ -364,7 +368,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.13.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/Nayerim-AI/pralite/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Nayerim-AI/pralite/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/Nayerim-AI/pralite/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/Nayerim-AI/pralite/compare/v0.11.0...v0.12.0
