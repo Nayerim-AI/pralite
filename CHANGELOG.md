@@ -6,10 +6,13 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
-Pengerasan untuk produksi: keamanan dashboard & tool agen, proses yang pulih sendiri setelah gangguan, rem biaya,
+## [0.14.1] — 2026-12-15
+
+**Pembaruan keamanan — disarankan untuk semua instalasi.** Pengerasan untuk produksi: keamanan dashboard & tool agen, proses yang pulih sendiri setelah gangguan, rem biaya,
 serta backup, pemantauan, dan update yang bisa dibatalkan.
 
 ### Perlu diperhatikan saat upgrade
+- Restart `pralite serve` **dan** `pralite assistant` (atau `pralite update --restart`), lalu muat ulang dashboard dengan Ctrl+F5 — skrip dashboard pindah ke file terpisah karena CSP baru.
 - Login dashboard lewat token sekarang menyimpan **cookie sesi bertanda tangan**; cookie `pralite_token` lama tidak diterima lagi → buka sekali `http://<ip>:18790/?token=<token>` atau login dengan PIN.
 - PIN **baru** minimal 6 digit (PIN lama 4–5 digit tetap bisa dipakai login).
 - `pralite.config.json` di workspace tidak bisa lagi mengubah `gateway`, `discord`, `telegram`, `whatsapp`, `assistant`, `pricing`, sandbox (`tools.sandbox*`), `tools.web.allowPrivate`/`searxngUrl`/`braveKey`, `provider.opencodeGo.baseUrl`, maupun menyalakan `tools.shell` — atur di `~/.pralite/config.json`. Kunci yang diabaikan / salah ketik / bertipe salah dicetak sebagai peringatan saat start (`pralite doctor` juga menampilkannya). JSON config yang rusak sekarang menghentikan start dengan pesan yang menyebut file-nya (sebelumnya diam-diam diabaikan).
@@ -406,7 +409,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.14.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/Nayerim-AI/pralite/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/Nayerim-AI/pralite/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Nayerim-AI/pralite/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/Nayerim-AI/pralite/compare/v0.12.0...v0.12.1
