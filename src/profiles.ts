@@ -51,7 +51,7 @@ const WEB = ["web_search", "web_fetch"];
 const GROUP_ITEMS = [
   "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",
   "todo_add", "todo_list", "todo_update",
-  "note_add", "note_search", "note_get", "note_update", "note_delete", "image_send",
+  "note_add", "note_search", "note_get", "note_update", "note_delete", "image_send", "group_memory",
 ];
 export const ASSISTANT_TOOLS = [
   "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",

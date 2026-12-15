@@ -6,6 +6,9 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Memori per grup WhatsApp**: tool `group_memory` (add/replace/remove) di profile `grup` menyimpan fakta tahan lama tentang grup itu sendiri (kv `groupmem:<chat>`, maks 1.500 karakter, kredensial ditolak) dan menyuntikkannya ke prompt grup tersebut saja — tidak terlihat di grup lain maupun chat pribadi pemilik.
+
 ## [0.14.1] — 2026-12-15
 
 **Pembaruan keamanan — disarankan untuk semua instalasi.** Pengerasan untuk produksi: keamanan dashboard & tool agen, proses yang pulih sendiri setelah gangguan, rem biaya,

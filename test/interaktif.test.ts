@@ -401,7 +401,7 @@ describe("chat dashboard: sesi baru, konfirmasi di chat, semua goal", () => {
   test("semua tool asisten benar-benar ditawarkan ke model (allowlist profile asisten)", async () => {
     const { assistantTools } = await import("../src/assistant/tools.ts");
     const { ASSISTANT_TOOLS } = await import("../src/profiles.ts");
-    const missing = assistantTools().map((t) => t.def.name).filter((n) => !ASSISTANT_TOOLS.includes(n) && !/^(memory_|kb_)/.test(n));
+    const missing = assistantTools().map((t) => t.def.name).filter((n) => !ASSISTANT_TOOLS.includes(n) && !/^(memory_|kb_|group_memory$)/.test(n)); // group_memory: khusus profile grup
     expect(missing).toEqual([]);
   });
 

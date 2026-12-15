@@ -535,3 +535,27 @@ test("onOnline dipanggil sekali saat koneksi pertama terbuka, bukan tiap sambung
   expect(up).toBe(1);
   w.stop();
 });
+
+test("memori grup: per grup, masuk ke prompt grup itu saja, ditolak di chat pribadi", async () => {
+  const { a } = await assistant(() => ({ text: "ok" }), { whatsapp: { allowNumbers: ["628111"], allowGroups: ["1203@g.us", "4444@g.us"], enabled: true } });
+  const { assistantTools } = await import("../src/assistant/tools.ts");
+  const tool = assistantTools().find((x) => x.def.name === "group_memory")!;
+  const run = async (chatId: string, args: any) => tool.run(args, { assistant: a, chatId } as any);
+  const G = "wa:1203@g.us", G2 = "wa:4444@g.us";
+  await run(G, { action: "add", text: "Tim Chiron: Budi pegang desain" });
+  await run(G, { action: "add", text: "Deadline MVP 20 Des" });
+  await run(G, { action: "replace", old: "20 Des", text: "Deadline MVP 22 Des" });
+  await run(G, { action: "remove", old: "Budi" });
+  await run(G2, { action: "add", text: "Grup kedua: fokus marketing" });
+  const pA = a.system(G), pB = a.system(G2);
+  expect(pA).toContain("# MEMORI GRUP INI");
+  expect(pA).toContain("Deadline MVP 22 Des");
+  expect(pA).not.toContain("Budi pegang desain");
+  expect(pA).not.toContain("marketing");
+  expect(pB).toContain("fokus marketing");
+  expect(pB).not.toContain("Deadline");
+  expect(a.system("wa:628111@s.whatsapp.net")).not.toContain("Deadline");
+  await expect((async () => run("wa:628111@s.whatsapp.net", { action: "add", text: "x" }))()).rejects.toThrow(/hanya tersedia di chat grup/);
+  await expect((async () => run(G, { action: "add", text: "y".repeat(2000) }))()).rejects.toThrow(/penuh/);
+  await expect((async () => run(G, { action: "add", text: "token = abcdefghijkl" }))()).rejects.toThrow(/kredensial/);
+});
