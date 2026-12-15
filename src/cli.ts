@@ -587,7 +587,8 @@ async function runAssistant(mode: "assistant" | "chat") {
     else {
       wa = new WhatsApp(a);
       await wa.start();
-      console.log(`whatsapp: menyambung${a.cfg.whatsapp.allowNumbers.length ? "" : " — PERINGATAN: whatsapp.allowNumbers kosong, semua pesan ditolak"}`);
+      const w = a.cfg.whatsapp;
+      console.log(`whatsapp: menyambung (${w.allowNumbers.length} nomor, ${w.allowGroups?.length ?? 0} grup diizinkan)${w.allowNumbers.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
     }
   }
   console.log(`asisten jalan (data: ${a.cfg.workspace}, zona waktu ${a.cfg.timezone}, profile ${a.cfg.assistant.profile})`);
