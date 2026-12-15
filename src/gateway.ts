@@ -20,7 +20,8 @@ import {
 } from "./monitor.ts";
 import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
 import { checkPin, hashPin, LoginRateLimiter, resolvePin, sameText, signSessionCookie, verifySessionCookie } from "./pin.ts";
-import { updateProfileModels } from "./profiles.ts";
+import { updateProfileDelegate, updateProfileModels } from "./profiles.ts";
+import { routingReport, setChannelProfile } from "./assistant/routing.ts";
 import { AuthStore } from "./providers/auth-store.ts";
 import { runCalls, runMessages, usageReport, usageRuns } from "./usage.ts";
 import { parsePick, pickToString } from "./providers/index.ts";
@@ -213,6 +214,32 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if (p === "/api/channels") return json(channelsReport(h, { host: hostname, port: server.port }));
     if ((r = p.match(/^\/api\/channels\/sessions\/([\w-]+)$/))) return json(sessionTranscript(h, r[1]));
     if (p === "/api/profiles") return json(h.state().profiles);
+    if (p === "/api/assistant/routing") return json(routingReport(h.cfg));
+    if (p === "/api/assistant/routing/channel" && m === "POST") {
+      if (body.profile != null && typeof body.profile !== "string") return json({ error: "profile harus string atau null" }, 400);
+      try {
+        setChannelProfile(h.cfg, String(body.channel ?? ""), body.profile || null);
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
+      h.bus.emit("assistant.routing", {}, { channel: body.channel, profile: body.profile || null });
+      return json(routingReport(h.cfg));
+    }
+    if ((r = p.match(/^\/api\/profiles\/([\w-]+)\/delegate$/)) && m === "POST") {
+      const list = (v: unknown, k: string) => {
+        if (v == null) return null;
+        if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw new Error(`${k} harus array string atau null`);
+        return v as string[];
+      };
+      try {
+        const policy = body.policy === null ? null : { workspaces: list(body.workspaces, "workspaces"), profiles: list(body.profiles, "profiles") };
+        updateProfileDelegate(h.cfg, r[1], policy);
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
+      h.bus.emit("assistant.routing", {}, { profile: r[1], delegate: true });
+      return json(routingReport(h.cfg));
+    }
     if ((r = p.match(/^\/api\/profiles\/([\w-]+)\/model$/)) && m === "POST") {
       const patch: Record<string, string | null> = {};
       if ("effort" in body) {

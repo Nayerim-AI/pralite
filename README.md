@@ -144,6 +144,31 @@ bun src/cli.ts chat "jam 10 ingetin standup"       # coba dari terminal tanpa Te
 - **Sesi**: reset jam 04:00 (zona waktu user), setelah diam 3 jam, atau `/new`. Ringkasan sesi (model murah) dibawa ke sesi berikutnya dan bisa dicari (`search_history`).
 - Perintah: `/today`, `/todo`, `/usage [hari]`, `/new`, `/help`.
 
+### WhatsApp
+
+Asisten yang sama bisa dipakai dari WhatsApp lewat [Baileys](https://github.com/WhiskeySockets/Baileys) (WhatsApp Web multi-device, gratis, tanpa browser). **Tidak resmi** — pakai nomor sekunder, ada risiko nomor diblokir WhatsApp.
+
+```bash
+pralite login whatsapp --phone 628xxxxxxxxx   # nomor BOT; kode pairing diketik di HP: Perangkat tertaut → Tautkan dengan nomor telepon
+# ~/.pralite/config.json
+#   { "whatsapp": { "allowNumbers": ["628<nomor kamu>"] } }
+pralite assistant                              # WhatsApp ikut tersambung kalau sudah tertaut
+pralite logout whatsapp                        # hapus sesi lokal
+```
+
+- Hanya chat pribadi dari `whatsapp.allowNumbers`; grup, status, dan nomor lain diabaikan diam-diam (nomor yang ditolak terlihat di halaman sistem). `whatsapp.enabled: false` mematikan tanpa logout.
+- Tombol (konfirmasi delegasi, snooze reminder) jadi pilihan bernomor — balas `1`, `2`, atau labelnya.
+- Sesi tertaut disimpan di `~/.pralite/whatsapp/auth` (folder 700) — setara password, jangan dibagikan. Satu sesi hanya boleh dipakai satu proses.
+- Teks saja untuk sekarang; voice note/gambar dibalas "kirim sebagai teks".
+
+### Akses per channel
+
+Tiap channel (Telegram, WhatsApp, Discord, dashboard, terminal) bisa memakai profile asisten berbeda, dan tiap profile chat punya batas delegasi sendiri. Atur di dashboard: **asisten → akses**.
+
+- Default: WhatsApp memakai profile `pribadi` (reminder, todo, catatan, web — **tanpa** akses ke proyek/worker); channel lain memakai `assistant.profile`.
+- Batas delegasi per profile: boleh/tidak mendelegasikan, workspace mana, worker mana (`profile.json` → `"delegate": { "workspaces": ["a"], "profiles": ["coder"] }`, `null` = semua). Ditegakkan di server, bukan hanya di prompt.
+- Disimpan di `~/.pralite/channel-profiles.json` dan berlaku di pesan berikutnya tanpa restart.
+
 **Sebelum jalan di VPS:** set `tools.sandbox` ke `bwrap` (atau `docker`) di config worker, jalankan sebagai user Unix tanpa sudo, dan biarkan dashboard di `127.0.0.1` (akses lewat SSH tunnel / Tailscale).
 
 ## Menjalankan di server (systemd)

@@ -1,8 +1,8 @@
 // Pralite — halaman Asisten: reminder, todo, catatan (tabel items DB asisten), delegasi ke proyek,
-// dan memori asisten (USER + PROFILE asisten). Semua bisa diubah dari sini.
-import { $, ago, api, esc, get, md, modelOptions, stamp, toLocalInput, usd, when } from "./util.js";
+// memori asisten (USER + PROFILE asisten), dan akses (channel → profile, batas delegasi). Semua bisa diubah dari sini.
+import { $, ago, api, CH_ICON, CH_LABEL, esc, get, md, modelOptions, stamp, toLocalInput, usd, when } from "./util.js";
 
-const TABS = [["reminder", "reminder"], ["todo", "todo"], ["catatan", "catatan"], ["delegasi", "delegasi"], ["memori", "memori"]];
+const TABS = [["reminder", "reminder"], ["todo", "todo"], ["catatan", "catatan"], ["delegasi", "delegasi"], ["memori", "memori"], ["akses", "akses"]];
 const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review", cancelled: "dibatalkan" };
 const DLG_ST = { pending_confirm: "menunggu konfirmasi", created: "jalan", rejected: "dibatalkan", finished: "selesai" };
 export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
@@ -18,6 +18,7 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
       A.profile = conn.assistant?.profile ?? A.profile ?? "asisten";
       A.alive = conn.assistant?.alive;
       if (A.tab === "delegasi") A.dels = await get("/api/assistant/delegations");
+      if (A.tab === "akses") A.routing = await get("/api/assistant/routing");
       if (A.tab === "memori") A.mem = await get(`/api/memory?profile=${encodeURIComponent(A.profile)}&project=0`);
     } catch (e) { toast(e); }
     render();
@@ -126,11 +127,44 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
     }).join("") + `<p class="muted small">Memori dibaca asisten saat sesi baru dimulai.</p>`;
   }
 
+  function aksesTab() {
+    const r = A.routing;
+    if (!r) return `<p class="muted">memuat…</p>`;
+    const SRC = { custom: "diatur", default: "bawaan channel", global: "assistant.profile" };
+    const opts = (cur) => r.profiles.map((p) => `<option value="${esc(p.name)}" ${p.name === cur ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+    const chRows = r.channels.map((c) => `<tr><td>${CH_ICON[c.channel] ?? "•"} ${esc(CH_LABEL[c.channel] ?? c.channel)}</td>
+      <td><select data-ach="${esc(c.channel)}" aria-label="profile untuk ${esc(c.channel)}">${opts(c.profile)}</select></td>
+      <td class="muted small">${esc(SRC[c.source] ?? c.source)}${c.source === "custom" ? ` · <button class="link" data-ach-reset="${esc(c.channel)}">reset</button>` : ""}</td></tr>`).join("");
+    const box = (name, val, on, label) => `<label class="row small"><input type="checkbox" name="${name}" value="${esc(val)}" ${on ? "checked" : ""}/> ${esc(label)}</label>`;
+    const cards = r.profiles.map((p) => {
+      if (!p.delegationTool) return `<article class="note-card"><div class="note-h"><b>${esc(p.name)}</b><span class="tag">tanpa delegasi</span></div><div class="muted small">${esc(p.description ?? "")}</div><div class="muted small">tools profile ini tidak memuat <code>delegate</code> — hanya asisten pribadi (reminder, todo, catatan).</div></article>`;
+      const d = p.delegate ?? {};
+      const on = !(Array.isArray(d.workspaces) && !d.workspaces.length) && !(Array.isArray(d.profiles) && !d.profiles.length);
+      const wsAll = d.workspaces == null, wkAll = d.profiles == null;
+      return `<form class="note-card" data-adeleg="${esc(p.name)}">
+        <div class="note-h"><b>${esc(p.name)}</b><span class="tag ${p.scope.enabled ? "ok" : ""}">${p.scope.enabled ? "boleh delegasi" : "tanpa delegasi"}</span></div>
+        <div class="muted small">${esc(p.description ?? "")}</div>
+        ${box("on", "1", on, "boleh mendelegasikan tugas ke proyek")}
+        <div class="lbl">workspace</div>${box("ws_all", "1", wsAll, "semua (termasuk yang ditambah nanti)")}
+        ${r.workspaces.map((w) => box("ws", w, wsAll || (d.workspaces ?? []).includes(w), w)).join("") || `<div class="muted small">belum ada workspace terdaftar (pralite workspace add)</div>`}
+        <div class="lbl">worker</div>${box("wk_all", "1", wkAll, "semua")}
+        ${r.workers.map((w) => box("wk", w, wkAll || (d.profiles ?? []).includes(w), w)).join("")}
+        <div class="row"><button type="submit">simpan</button>${p.delegate ? `<button type="button" class="link" data-adeleg-reset="${esc(p.name)}">reset ke default (semua)</button>` : ""}</div>
+      </form>`;
+    }).join("");
+    return `<div class="lbl">Channel → profile asisten</div>
+      <div class="u-scroll"><table class="u-table"><thead><tr><th>channel</th><th>profile</th><th>asal</th></tr></thead><tbody>${chRows}</tbody></table></div>
+      <p class="muted small">Berlaku di pesan berikutnya tanpa restart. Profile <code>pribadi</code> = reminder/todo/catatan tanpa akses ke proyek.</p>
+      <div class="lbl">Batas delegasi per profile</div>
+      <div class="notes">${cards}</div>
+      <p class="muted small">Ditegakkan di server: asisten tidak bisa mendelegasikan ke workspace/worker di luar daftar ini.</p>`;
+  }
+
   function render() {
     if (!A.data) { root.innerHTML = tabs() + `<p class="muted">memuat…</p>`; renderModel(); return; }
     if (!A.data.found) { root.innerHTML = tabs() + `<p class="muted">DB asisten belum ada — jalankan <code>pralite assistant</code> sekali.</p>`; renderModel(); return; }
     const focus = document.activeElement?.id === "noteQ";
-    const body = { reminder: reminderTab, todo: todoTab, catatan: noteTab, delegasi: delegasiTab, memori: memoriTab }[A.tab]();
+    const body = { reminder: reminderTab, todo: todoTab, catatan: noteTab, delegasi: delegasiTab, memori: memoriTab, akses: aksesTab }[A.tab]();
     root.innerHTML = tabs() + `<div class="asst-body">${body}</div>`;
     renderModel();
     if (focus) { const q = $("#noteQ", root); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
@@ -182,6 +216,14 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
     if (d.edit) return openEdit(d.edit);
     if (t.hasAttribute("data-showdone")) { A.showDone = !A.showDone; return render(); }
     if (d.goalOpen) return openGoal(d.goalOpen);
+    if (d.achReset) {
+      try { A.routing = await api("/api/assistant/routing/channel", { channel: d.achReset, profile: null }); render(); } catch (e) { toast(e); }
+      return;
+    }
+    if (d.adelegReset) {
+      try { A.routing = await api(`/api/profiles/${encodeURIComponent(d.adelegReset)}/delegate`, { policy: null }); render(); } catch (e) { toast(e); }
+      return;
+    }
     if (d.amemRm) {
       try { await api("/api/memory", { op: "remove", target: d.amemRm, old: d.text, profile: A.profile }); load(); } catch (e) { toast(e); }
     }
@@ -189,6 +231,15 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
   root.addEventListener("submit", async (ev) => {
     const f = ev.target;
     ev.preventDefault();
+    if (f.dataset.adeleg) {
+      const fd = new FormData(f);
+      const on = fd.has("on");
+      const body = on
+        ? { workspaces: fd.has("ws_all") ? null : fd.getAll("ws"), profiles: fd.has("wk_all") ? null : fd.getAll("wk") }
+        : { workspaces: [], profiles: [] };
+      try { A.routing = await api(`/api/profiles/${encodeURIComponent(f.dataset.adeleg)}/delegate`, body); render(); } catch (e) { toast(e); alert(e.message); }
+      return;
+    }
     const v = Object.fromEntries(new FormData(f));
     try {
       if (f.dataset.add) {
@@ -204,6 +255,10 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
   });
   root.addEventListener("input", (ev) => { if (ev.target.id === "noteQ") { A.noteQ = ev.target.value; render(); } });
   root.addEventListener("change", async (ev) => {
+    if (ev.target.dataset?.ach) {
+      try { A.routing = await api("/api/assistant/routing/channel", { channel: ev.target.dataset.ach, profile: ev.target.value }); render(); } catch (e) { toast(e); }
+      return;
+    }
     if (ev.target.id === "asstModelSel") {
       try { await modelCtl?.setAssistant(ev.target.value || null); } catch (e) { toast(e); }
     }

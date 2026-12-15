@@ -34,20 +34,24 @@ const hasTable = (db: DB, name: string) => !!db.query("SELECT 1 FROM sqlite_mast
 const hasCol = (db: DB, table: string, col: string) => !!db.query(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(col);
 
 const channelOf = (s: { channel?: string | null; chat_id: string }) =>
-  s.channel ?? (s.chat_id === "cli" ? "cli" : s.chat_id === "web" ? "dashboard" : s.chat_id.startsWith("dc:") ? "discord" : "telegram");
+  s.channel ?? (s.chat_id === "cli" ? "cli" : s.chat_id === "web" ? "dashboard" : s.chat_id.startsWith("dc:") ? "discord" : s.chat_id.startsWith("wa:") ? "whatsapp" : "telegram");
 
-/** chat_id yang boleh menerima pesan dari dashboard: Telegram (angka), terminal, dashboard, thread/DM Discord */
-export const CHAT_ID_RE = /^(-?\d+|cli|web|dc:\d+)$/;
+/** chat_id yang boleh menerima pesan dari dashboard: Telegram (angka), terminal, dashboard, thread/DM Discord, WhatsApp */
+export const CHAT_ID_RE = /^(-?\d+|cli|web|dc:\d+|wa:\d+@(s\.whatsapp\.net|lid))$/;
 
 /** label chat: nama Telegram (disimpan bot), terminal, atau dashboard */
 export function chatLabel(db: DB, chatId: string): { name: string; username: string | null } {
   if (chatId === "cli") return { name: "terminal", username: null };
   if (chatId === "web") return { name: "dashboard", username: null };
-  if (chatId.startsWith("dc:")) {
+  if (chatId.startsWith("dc:") || chatId.startsWith("wa:")) {
     try {
       const v = JSON.parse(kvGet(db, `chat:${chatId}`) ?? "null");
       if (v?.name) return { name: v.name, username: null };
     } catch {}
+    if (chatId.startsWith("wa:")) {
+      const user = chatId.slice(3).split("@")[0];
+      return { name: chatId.endsWith("@lid") ? `WhatsApp ${user}` : `WhatsApp +${user}`, username: null };
+    }
     return { name: `Discord ${chatId.slice(3)}`, username: null };
   }
   try {
@@ -279,7 +283,7 @@ export function chatSend(h: Harness, body: { chat_id?: string; mode?: string; te
   if (mode === "action" && !/^dlg:(ok|no):dlg_[\w-]+$/.test(t)) throw new Error("aksi tidak dikenal");
   if (t.length > 8000) throw new Error("teks terlalu panjang (maks 8000)");
   if (!CHAT_ID_RE.test(chat)) throw new Error("chat_id tidak valid");
-  if (mode === "send" && !/^-?\d+$/.test(chat)) throw new Error("kirim langsung hanya untuk chat Telegram");
+  if (mode === "send" && !/^(-?\d+|wa:.+)$/.test(chat)) throw new Error("kirim langsung hanya untuk chat Telegram/WhatsApp");
   ensureOutbox(db);
   const ins = db.query("INSERT INTO outbox (chat_id, mode, text, status, created_at, source) VALUES (?,?,?,'pending',?,?)");
   if (body.fresh && mode === "ask") ins.run(chat, "new", "/new", Date.now() - 1, source ?? null);

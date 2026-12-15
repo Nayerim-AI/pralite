@@ -10,6 +10,8 @@ import type { Harness } from "./harness.ts";
 import { AuthStore } from "./providers/auth-store.ts";
 import { canonicalModel, costUsd, isSubscription, priceFor } from "./pricing.ts";
 import { usageSources } from "./usage.ts";
+import { channelOfChat } from "./assistant/routing.ts";
+import { waLoggedIn } from "./integrations/whatsapp.ts";
 
 export interface ChannelState {
   status: "online" | "error" | "stopped";
@@ -65,6 +67,8 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
   const assistantAlive = !!hb && now - hb.at < ALIVE_MS;
   const tg = getChannelState(asst?.db, "telegram");
   const dc = getChannelState(h.db, "discord");
+  const wa = getChannelState(asst?.db, "whatsapp");
+  const waConfigured = waLoggedIn(h.cfg);
   const tgConfigured = !!(process.env.TELEGRAM_BOT_TOKEN ?? auth.telegram?.token);
   const dcConfigured = !!(process.env.DISCORD_BOT_TOKEN ?? auth.discord?.token);
 
@@ -81,6 +85,16 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
       status: status(tgConfigured, tg, assistantAlive), bot: tg?.bot, detail: tg?.detail,
       lastSeen: tg?.at ?? null, allowUsers: h.cfg.telegram.allowUsers.length || undefined,
       hint: !tgConfigured ? "pralite login telegram --key <token>" : !assistantAlive ? "proses `pralite assistant` tidak jalan (systemctl status pralite-assistant)" : undefined,
+    },
+    {
+      id: "whatsapp", label: "WhatsApp", process: "pralite assistant", configured: waConfigured,
+      status: h.cfg.whatsapp.enabled === false ? "offline" : status(waConfigured, wa, assistantAlive), bot: wa?.bot, detail: wa?.detail,
+      lastSeen: wa?.at ?? null, allowUsers: h.cfg.whatsapp.allowNumbers.length || undefined,
+      rejected: wa?.rejected ?? undefined,
+      hint: !waConfigured ? "pralite login whatsapp --phone <nomor-bot>"
+        : h.cfg.whatsapp.enabled === false ? "whatsapp.enabled=false di config"
+        : !assistantAlive ? "proses `pralite assistant` tidak jalan (systemctl status pralite-assistant)"
+        : !h.cfg.whatsapp.allowNumbers.length ? "isi whatsapp.allowNumbers di config (nomor kamu), lalu restart asisten" : undefined,
     },
     {
       id: "discord", label: "Discord", process: "pralite serve", configured: dcConfigured,
@@ -115,17 +129,19 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
         const model = rest.length ? canonicalModel(rest.join("/")) : null;
         const price = priceFor(h.cfg, prov, model);
         const cost = s.cost > 0 || !price ? s.cost : costUsd(price, { input: s.tin, output: s.tout, cacheRead: s.tcr, cacheWrite: s.tcw });
-        return { ...s, tokens: s.tin + s.tout + s.tcr + s.tcw, cost, channel: s.channel ?? (s.chat_id === "cli" ? "cli" : "telegram"), open: !s.closed_at, provider: prov || null, model, subscription: isSubscription(prov) };
+        return { ...s, tokens: s.tin + s.tout + s.tcr + s.tcw, cost, channel: s.channel ?? channelOfChat(s.chat_id), open: !s.closed_at, provider: prov || null, model, subscription: isSubscription(prov) };
       });
       delegations = asst.db.query("SELECT id, workspace, title, profile, status, goal_id, last_status, created_at, updated_at FROM delegations ORDER BY created_at DESC LIMIT 20").all() as any[];
       const c = asst.db.query("SELECT SUM(kind='reminder' AND status IN ('pending','sending')) reminders, SUM(kind='todo' AND status='pending') todos, SUM(kind='note') notes FROM items").get() as any;
       items = { reminders: c?.reminders ?? 0, todos: c?.todos ?? 0, notes: c?.notes ?? 0 };
     } catch {}
     const cliLast = sessions.find((s) => s.channel === "cli")?.last_at ?? null;
-    channels[3].lastSeen = cliLast;
-    const tgSessions = sessions.filter((s) => s.channel === "telegram");
-    (channels[1] as any).sessions = tgSessions.length;
-    (channels[3] as any).sessions = sessions.length - tgSessions.length;
+    const byId = (id: string) => channels.find((c) => c.id === id) as any;
+    byId("cli").lastSeen = cliLast;
+    const count = (ch: string) => sessions.filter((s) => s.channel === ch).length;
+    byId("telegram").sessions = count("telegram");
+    byId("whatsapp").sessions = count("whatsapp");
+    byId("cli").sessions = count("cli");
   }
 
   return {
@@ -154,5 +170,5 @@ export function sessionTranscript(h: Harness, sessionId: string) {
     }
   }
   const { system, ...rest } = s;
-  return { session: { ...rest, channel: s.channel ?? (s.chat_id === "cli" ? "cli" : "telegram") }, messages, calls };
+  return { session: { ...rest, channel: s.channel ?? channelOfChat(s.chat_id) }, messages, calls };
 }

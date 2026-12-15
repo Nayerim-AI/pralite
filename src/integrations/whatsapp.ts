@@ -1,0 +1,434 @@
+/**
+ * Channel WhatsApp untuk asisten lewat Baileys (WhatsApp Web multi-device, TIDAK resmi — pakai nomor sekunder,
+ * ada risiko nomor diblokir WhatsApp).
+ *
+ * - Login sekali: `pralite login whatsapp --phone <nomor-bot>` → kode pairing 8 karakter diketik di HP
+ *   (WhatsApp → Perangkat tertaut → Tautkan dengan nomor telepon). Sesi disimpan di ~/.pralite/whatsapp/auth
+ *   (setara kredensial: folder 700, jangan dibagikan).
+ * - Hanya nomor di `whatsapp.allowNumbers` yang dilayani, hanya chat pribadi (grup, status, channel diabaikan).
+ *   Pesan dari nomor lain diabaikan diam-diam (dicatat di status channel supaya ID-nya bisa ditemukan).
+ * - chat_id asisten = `wa:<jid>` (jid nomor `…@s.whatsapp.net`, atau `…@lid` kalau nomornya tidak diketahui).
+ * - Tombol tidak didukung WhatsApp Web tak resmi → jadi pilihan bernomor; balasan "1"/"jalankan" = tekan tombol.
+ *   Pilihan hanya berlaku untuk pesan bot terakhir di chat itu.
+ * - Koneksi putus → sambung ulang otomatis (backoff); logout dari HP → berhenti, status channel error.
+ */
+import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import type { Assistant, Button } from "../assistant/assistant.ts";
+import { setChannelState } from "../channels.ts";
+import type { Config } from "../config.ts";
+import { kvGet, kvSet } from "../db.ts";
+import { pickButton, waButtons, waChunks, waFormat } from "./wa-format.ts";
+
+export const waDir = (cfg: Pick<Config, "homeDir">) => join(cfg.homeDir, "whatsapp");
+export const waAuthDir = (cfg: Pick<Config, "homeDir">) => join(waDir(cfg), "auth");
+
+/** sudah pernah login (kredensial tertaut ke akun)? */
+export function waLoggedIn(cfg: Pick<Config, "homeDir">): boolean {
+  try {
+    const c = JSON.parse(readFileSync(join(waAuthDir(cfg), "creds.json"), "utf8"));
+    return !!c?.me?.id;
+  } catch {
+    return false;
+  }
+}
+
+export function waLogout(cfg: Pick<Config, "homeDir">) {
+  rmSync(waAuthDir(cfg), { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- JID
+
+/** "628123:12@s.whatsapp.net" → { user: "628123", server: "s.whatsapp.net" } */
+export function parseJid(jid: string | null | undefined): { user: string; server: string } | null {
+  const m = /^([^@:]+)(?::\d+)?@([\w.]+)$/.exec(jid ?? "");
+  return m ? { user: m[1], server: m[2] } : null;
+}
+const isPn = (j: { server: string } | null) => j?.server === "s.whatsapp.net" || j?.server === "c.us";
+const isLid = (j: { server: string } | null) => j?.server === "lid";
+
+/** chat pribadi dengan orang (bukan grup/status/broadcast/channel) */
+export function isPersonalJid(jid: string | null | undefined) {
+  const j = parseJid(jid);
+  return !!j && (isPn(j) || isLid(j));
+}
+
+/**
+ * JID kanonik sebuah chat pribadi: nomor (`…@s.whatsapp.net`) kalau diketahui — dari remoteJid atau remoteJidAlt
+ * (WhatsApp makin sering mengirim ID @lid) — selain itu @lid. Supaya satu orang = satu chat_id yang stabil.
+ */
+export function canonicalJid(key: { remoteJid?: string | null; remoteJidAlt?: string | null }): string | null {
+  const cands = [key.remoteJid, key.remoteJidAlt].map(parseJid);
+  const pn = cands.find(isPn);
+  if (pn) return `${pn.user}@s.whatsapp.net`;
+  const lid = cands.find(isLid);
+  return lid ? `${lid.user}@lid` : null;
+}
+
+/** pengirim diizinkan? allowNumbers berisi nomor (angka saja) atau ID @lid (angka) */
+export function waAllowed(allow: string[], key: { remoteJid?: string | null; remoteJidAlt?: string | null }): boolean {
+  const want = new Set(allow.map((n) => String(n).replace(/\D/g, "")).filter(Boolean));
+  if (!want.size) return false;
+  return [key.remoteJid, key.remoteJidAlt].some((j) => {
+    const p = parseJid(j);
+    return !!p && (isPn(p) || isLid(p)) && want.has(p.user);
+  });
+}
+
+/** teks dari pesan (termasuk pesan sementara/disappearing dan balasan dengan kutipan) */
+export function messageText(m: any): string | null {
+  let msg = m?.message;
+  for (let i = 0; i < 3 && msg; i++) {
+    const inner = msg.ephemeralMessage?.message ?? msg.viewOnceMessage?.message ?? msg.viewOnceMessageV2?.message ?? msg.documentWithCaptionMessage?.message;
+    if (!inner) break;
+    msg = inner;
+  }
+  const t = msg?.conversation ?? msg?.extendedTextMessage?.text ?? msg?.imageMessage?.caption ?? msg?.videoMessage?.caption ?? msg?.documentMessage?.caption;
+  return typeof t === "string" && t.trim() ? t.trim() : null;
+}
+
+/** jenis pesan non-teks yang belum didukung (untuk balasan sopan) */
+function unsupportedKind(m: any): string | null {
+  const msg = m?.message ?? {};
+  if (msg.audioMessage) return "voice note";
+  if (msg.imageMessage) return "gambar";
+  if (msg.videoMessage) return "video";
+  if (msg.documentMessage) return "file";
+  if (msg.stickerMessage) return "stiker";
+  if (msg.locationMessage || msg.liveLocationMessage) return "lokasi";
+  if (msg.contactMessage || msg.contactsArrayMessage) return "kontak";
+  return null;
+}
+
+// ---------------------------------------------------------------- adapter
+
+/** bagian socket Baileys yang dipakai (dipisah supaya bisa dites tanpa jaringan) */
+export interface WaSocket {
+  ev: { on(event: string, fn: (x: any) => void): void };
+  user?: { id: string; name?: string } | null;
+  sendMessage(jid: string, content: { text: string }): Promise<unknown>;
+  sendPresenceUpdate?(type: "composing" | "paused" | "available" | "unavailable", jid?: string): Promise<void>;
+  readMessages?(keys: any[]): Promise<void>;
+  end?(err?: Error): void;
+}
+
+/** logger Baileys: diam, kecuali PRALITE_WA_DEBUG=1 */
+export function waLogger(): any {
+  const debug = process.env.PRALITE_WA_DEBUG === "1";
+  const log = (lvl: string) => (debug ? (o: unknown, msg?: string) => console.error(`[wa:${lvl}]`, msg ?? "", typeof o === "object" ? JSON.stringify(o)?.slice(0, 500) : o) : () => {});
+  const l: any = { level: debug ? "debug" : "silent", child: () => l, trace: () => {}, debug: log("debug"), info: log("info"), warn: log("warn"), error: log("error"), fatal: log("fatal") };
+  return l;
+}
+
+const TYPING_MS = 8000;
+const SEND_GAP_MS = 600;
+/** pesan offline yang lebih tua dari ini (mis. proses mati lama) tidak dibalas */
+const MAX_AGE_MS = 6 * 3600_000;
+const BUTTONS_TTL_MS = 24 * 3600_000;
+
+export class WhatsApp {
+  sock?: WaSocket;
+  private stopped = false;
+  private retries = 0;
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private sendChain: Promise<unknown> = Promise.resolve();
+  private seen = new Set<string>();
+  private bot?: string;
+  /** jeda antar-pesan (anti-spam/ban); tes memakai 0 */
+  sendGapMs = SEND_GAP_MS;
+
+  constructor(
+    private a: Assistant,
+    /** pembuat socket (default: Baileys); dipanggil ulang tiap sambung ulang */
+    private connect: (w: WhatsApp) => Promise<WaSocket> = (w) => baileysSocket(w.a.cfg),
+  ) {}
+
+  async start() {
+    this.a.waNotifier = this;
+    this.stopped = false;
+    await this.open();
+  }
+
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.reconnectTimer);
+    try { this.sock?.end?.(undefined); } catch {}
+    this.sock = undefined;
+    if (this.a.waNotifier === this) this.a.waNotifier = undefined;
+    setChannelState(this.a.h.db, "whatsapp", { status: "stopped", bot: this.bot });
+  }
+
+  private state(status: "online" | "error" | "stopped", detail?: string) {
+    setChannelState(this.a.h.db, "whatsapp", { status, bot: this.bot, detail });
+  }
+
+  private async open() {
+    let sock: WaSocket;
+    try {
+      sock = await this.connect(this);
+    } catch (e: any) {
+      this.state("error", `gagal membuka koneksi: ${String(e?.message ?? e).slice(0, 200)}`);
+      return this.scheduleReconnect();
+    }
+    this.sock = sock;
+    sock.ev.on("connection.update", (u: any) => this.onConnection(sock, u));
+    sock.ev.on("messages.upsert", (u: any) => {
+      if (u?.type !== "notify") return;
+      for (const m of u.messages ?? []) void this.handle(m).catch((e) => this.a.h.bus.emit("whatsapp.error", {}, { error: e?.message ?? String(e) }));
+    });
+  }
+
+  private onConnection(sock: WaSocket, u: any) {
+    if (sock !== this.sock) return;
+    if (u.qr) {
+      // socket asisten tidak pernah menampilkan QR: sesi hilang/tidak valid → harus login ulang dari CLI
+      this.state("error", "belum tertaut — jalankan: pralite login whatsapp --phone <nomor-bot>");
+      this.stopped = true;
+      try { sock.end?.(undefined); } catch {}
+      return;
+    }
+    if (u.connection === "open") {
+      this.retries = 0;
+      const p = parseJid(sock.user?.id);
+      this.bot = p ? `+${p.user}` : undefined;
+      this.state("online");
+      this.a.h.bus.emit("whatsapp.online", {}, { bot: this.bot });
+      return;
+    }
+    if (u.connection === "close") {
+      const code = u.lastDisconnect?.error?.output?.statusCode;
+      this.sock = undefined;
+      if (this.stopped) return;
+      if (code === 401) {
+        this.stopped = true;
+        this.state("error", "logout dari HP — tautkan lagi: pralite login whatsapp --phone <nomor-bot>");
+        this.a.h.bus.emit("whatsapp.error", {}, { error: "logged out" });
+        return;
+      }
+      const why = code === 440 ? "sesi dipakai proses lain (login/asisten kedua?)" : `koneksi putus${code ? ` (${code})` : ""}`;
+      this.state("error", `${why} — menyambung ulang…`);
+      this.scheduleReconnect(code === 440 ? 60_000 : undefined);
+    }
+  }
+
+  private scheduleReconnect(ms?: number) {
+    if (this.stopped) return;
+    const wait = ms ?? Math.min(60_000, 2000 * 2 ** this.retries++);
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => void this.open(), wait);
+  }
+
+  // ---------- kirim ----------
+
+  /** Notifier: kirim ke chat `wa:<jid>`; tombol → pilihan bernomor (disimpan untuk balasan berikutnya) */
+  send(chatId: string, text: string, buttons?: Button[][]): Promise<void> {
+    const jid = chatId.replace(/^wa:/, "");
+    const b = waButtons(buttons);
+    const body = waFormat(text) + b.text;
+    // pilihan hanya untuk pesan terakhir: pesan tanpa tombol menghapus pilihan lama supaya "1" tidak salah tekan
+    try { kvSet(this.a.h.db, `wa:btn:${chatId}`, b.options.length ? JSON.stringify({ at: Date.now(), options: b.options }) : ""); } catch {}
+    const p = this.sendChain.then(async () => {
+      const sock = this.sock;
+      if (!sock) throw new Error("WhatsApp belum tersambung");
+      for (const part of waChunks(body)) {
+        await sock.sendMessage(jid, { text: part });
+        if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
+      }
+    });
+    this.sendChain = p.catch(() => {});
+    return p as Promise<void>;
+  }
+
+  private pendingButtons(chatId: string): Button[] {
+    try {
+      const v = JSON.parse(kvGet(this.a.h.db, `wa:btn:${chatId}`) || "null");
+      if (v && Date.now() - v.at < BUTTONS_TTL_MS && Array.isArray(v.options)) return v.options;
+    } catch {}
+    return [];
+  }
+
+  // ---------- terima ----------
+
+  /** satu pesan masuk (dipisah supaya bisa dites tanpa jaringan) */
+  async handle(m: any) {
+    const key = m?.key ?? {};
+    if (key.fromMe || !isPersonalJid(key.remoteJid)) return;
+    if (key.id) {
+      if (this.seen.has(key.id)) return;
+      this.seen.add(key.id);
+      if (this.seen.size > 1000) this.seen.delete(this.seen.values().next().value!);
+    }
+    const ts = Number(m.messageTimestamp ?? 0) * 1000;
+    if (ts && Date.now() - ts > MAX_AGE_MS) return;
+    if (!waAllowed(this.a.cfg.whatsapp.allowNumbers, key)) {
+      const who = [key.remoteJid, key.remoteJidAlt].map(parseJid).filter(Boolean).map((j) => j!.user).join(" / ");
+      setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, rejected: who, rejectedAt: Date.now() });
+      this.a.h.bus.emit("whatsapp.rejected", {}, { from: who });
+      return;
+    }
+    const jid = canonicalJid(key);
+    if (!jid) return;
+    const chatId = `wa:${jid}`;
+    this.remember(chatId, m);
+    try { await this.sock?.readMessages?.([key]); } catch {}
+    const text = messageText(m);
+    if (!text) {
+      const kind = unsupportedKind(m);
+      if (kind) await this.send(chatId, `Maaf, ${kind} belum bisa gua baca — kirim sebagai teks ya.`);
+      return;
+    }
+    // balasan untuk pilihan bernomor dari pesan bot terakhir
+    const opts = this.pendingButtons(chatId);
+    const picked = opts.length ? pickButton(text, opts) : undefined;
+    if (picked) {
+      let reply: string;
+      try {
+        reply = await this.a.action(chatId, picked.data);
+      } catch (e: any) {
+        reply = `⚠ ${e?.message ?? e}`;
+      }
+      return this.send(chatId, reply);
+    }
+    const cmd = /^\/(\w+)\s*(.*)$/s.exec(text);
+    if (cmd) {
+      const reply = await this.command(chatId, cmd[1].toLowerCase());
+      if (reply !== undefined) return this.send(chatId, reply);
+    }
+    await this.typing(jid, async () => {
+      const reply = await this.a.chat(chatId, text, "whatsapp");
+      if (reply) await this.send(chatId, reply); // kosong = sudah dibalas lewat kartu konfirmasi delegasi
+    });
+  }
+
+  private async typing(jid: string, fn: () => Promise<void>) {
+    const sock = this.sock;
+    const ping = () => void sock?.sendPresenceUpdate?.("composing", jid).catch(() => {});
+    ping();
+    const t = setInterval(ping, TYPING_MS);
+    try {
+      await fn();
+    } finally {
+      clearInterval(t);
+      void sock?.sendPresenceUpdate?.("paused", jid).catch(() => {});
+    }
+  }
+
+  /** nama kontak untuk dashboard (kv `chat:<id>`), ditulis hanya kalau berubah */
+  private remember(chatId: string, m: any) {
+    try {
+      const v = JSON.stringify({ name: m.pushName || null, username: null, type: "private" });
+      if (kvGet(this.a.h.db, `chat:${chatId}`) !== v) kvSet(this.a.h.db, `chat:${chatId}`, v);
+    } catch {}
+  }
+
+  private async command(chatId: string, cmd: string): Promise<string | undefined> {
+    const a = this.a;
+    switch (cmd) {
+      case "start":
+      case "help":
+        return [
+          "Halo! Gua asisten pribadimu. Ngobrol biasa aja, contoh:",
+          "• jam 10 ingetin a, b, c; jam 12 ada meeting",
+          "• catat: mau baca One Piece ch.10, nggak tau kapan",
+          "",
+          "/today — agenda hari ini · /todo — todo someday · /new — mulai obrolan baru",
+        ].join("\n");
+      case "new":
+        await a.newSession(chatId);
+        return "🧹 Oke, obrolan baru. Reminder & todo tetap tersimpan.";
+      case "today": {
+        const { lastBoundary, fmtLocal } = await import("../time.ts");
+        const start = lastBoundary(Date.now(), a.tz, 0);
+        const list = a.items.reminders({ from: start, to: start + 864e5 });
+        return list.length ? `📅 Hari ini:\n${list.map((r) => `• ${fmtLocal(r.due_at!, a.tz, false)} ${r.title}`).join("\n")}` : "📅 Tidak ada reminder hari ini.";
+      }
+      case "todo": {
+        const list = a.items.todos();
+        return list.length ? `📋 Todo:\n${list.map((t) => `• ${t.title}${t.progress ? ` (${t.progress})` : ""}`).join("\n")}` : "📋 Todo kosong.";
+      }
+    }
+    return undefined; // perintah lain diteruskan ke asisten
+  }
+}
+
+// ---------------------------------------------------------------- Baileys
+
+async function authState(cfg: Pick<Config, "homeDir">) {
+  const { useMultiFileAuthState } = await import("baileys");
+  const dir = waAuthDir(cfg);
+  mkdirSync(dir, { recursive: true });
+  try { chmodSync(waDir(cfg), 0o700); chmodSync(dir, 0o700); } catch {}
+  return useMultiFileAuthState(dir);
+}
+
+/** socket Baileys untuk proses asisten (kredensial harus sudah ada) */
+export async function baileysSocket(cfg: Pick<Config, "homeDir">): Promise<WaSocket> {
+  const B = await import("baileys");
+  const { state, saveCreds } = await authState(cfg);
+  const sock = B.default({
+    auth: state,
+    logger: waLogger(),
+    markOnlineOnConnect: false,
+    syncFullHistory: false,
+    shouldSyncHistoryMessage: () => false,
+    getMessage: async () => undefined,
+  });
+  sock.ev.on("creds.update", saveCreds);
+  return sock as unknown as WaSocket;
+}
+
+/**
+ * Tautkan nomor bot dengan kode pairing (tanpa QR). Alur Baileys: minta kode saat socket siap → user mengetik
+ * kode di HP → server memutus dengan restartRequired (515) → sambung ulang → "open" = tertaut.
+ */
+export async function loginWhatsApp(cfg: Pick<Config, "homeDir">, phone: string, log: (s: string) => void = console.log, timeoutMs = 5 * 60_000): Promise<string> {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length < 8 || digits.length > 15) throw new Error("nomor tidak valid — pakai format internasional tanpa +, mis. 628123456789");
+  if (waLoggedIn(cfg)) throw new Error("WhatsApp sudah tertaut. Untuk ganti nomor: pralite logout whatsapp, lalu login lagi");
+  waLogout(cfg); // sisa login yang gagal
+  const B = await import("baileys");
+  let asked = false;
+  return await new Promise<string>((resolve, reject) => {
+    let sock: any;
+    const timer = setTimeout(() => {
+      try { sock?.end?.(undefined); } catch {}
+      reject(new Error("waktu habis menunggu kode dimasukkan di HP"));
+    }, timeoutMs);
+    const done = (err: Error | null, who?: string) => {
+      clearTimeout(timer);
+      try { sock?.end?.(undefined); } catch {}
+      err ? reject(err) : resolve(who!);
+    };
+    const open = async () => {
+      const { state, saveCreds } = await authState(cfg);
+      sock = B.default({ auth: state, logger: waLogger(), markOnlineOnConnect: false, syncFullHistory: false, shouldSyncHistoryMessage: () => false });
+      sock.ev.on("creds.update", saveCreds);
+      sock.ev.on("connection.update", async (u: any) => {
+        if ((u.qr || u.connection === "connecting") && !asked && !state.creds.registered) {
+          asked = true;
+          try {
+            const code: string = await sock.requestPairingCode(digits);
+            log(`Kode pairing: ${code.slice(0, 4)}-${code.slice(4)}`);
+            log("Di HP nomor bot: WhatsApp → Perangkat tertaut → Tautkan perangkat → Tautkan dengan nomor telepon, lalu ketik kode di atas.");
+          } catch (e: any) {
+            done(new Error(`gagal meminta kode pairing: ${e?.message ?? e}`));
+          }
+        }
+        if (u.connection === "open") {
+          const p = parseJid(sock.user?.id);
+          // beri waktu creds terakhir tersimpan
+          setTimeout(() => done(null, p ? `+${p.user}` : digits), 1500);
+        }
+        if (u.connection === "close") {
+          const code = u.lastDisconnect?.error?.output?.statusCode;
+          if (code === 515) return void open().catch((e) => done(e)); // restartRequired setelah pairing: normal
+          if (code === 401) return done(new Error("ditolak/logout — coba lagi"));
+          if (!asked) return done(new Error(`koneksi gagal (${code ?? "?"})`));
+          void open().catch((e) => done(e));
+        }
+      });
+    };
+    open().catch((e) => done(e));
+  });
+}
+

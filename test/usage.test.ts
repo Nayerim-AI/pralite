@@ -277,7 +277,7 @@ describe("gateway", () => {
     const det = await (await fetch(`${base}/api/usage/runs/${encodeURIComponent(runs[0].source)}/${id}`)).json();
     expect(det.calls).toHaveLength(1);
     const ch = await (await fetch(`${base}/api/channels`)).json();
-    expect(ch.channels.map((c: any) => c.id)).toEqual(["dashboard", "telegram", "discord", "cli"]);
+    expect(ch.channels.map((c: any) => c.id)).toEqual(["dashboard", "telegram", "whatsapp", "discord", "cli"]);
     expect((await fetch(`${base}/api/usage/report?source=nope`)).status).toBe(400);
     // pantauan
     const ov = await (await fetch(`${base}/api/overview`)).json();

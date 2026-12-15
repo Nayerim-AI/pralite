@@ -33,7 +33,8 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   claude auth login --claudeai              login resmi untuk provider claude-code
   pralite login discord --key <bot-token>   bot Discord (atau env DISCORD_BOT_TOKEN)
   pralite login telegram --key <bot-token>  bot Telegram untuk asisten (atau env TELEGRAM_BOT_TOKEN)
-  pralite logout chatgpt | claude | discord | telegram
+  pralite login whatsapp --phone <nomor-bot>   tautkan nomor WhatsApp (sekunder!) untuk asisten via kode pairing
+  pralite logout chatgpt | claude | discord | telegram | whatsapp
   pralite pin [set [PIN] | clear | status]  atur PIN login dashboard (4–12 digit)
   pralite model [provider/model | auto]     lihat / ganti model default (mis. opencode-go/kimi-k3)
   pralite model goal <id> <provider/model|default>
@@ -69,6 +70,7 @@ const { values: o, positionals: a } = parseArgs({
     port: { type: "string" },
     host: { type: "string" },
     key: { type: "string" },
+    phone: { type: "string" },
     "from-opencode": { type: "boolean" },
     pin: { type: "string" },
     criteria: { type: "string" },
@@ -180,6 +182,18 @@ async function main() {
       store.update((d) => (d.telegram = { token }));
       return console.log(`✓ token bot Telegram disimpan. Isi telegram.allowUsers (ID user Telegram kamu) di ${join(cfg.homeDir, "config.json")}, lalu: pralite assistant`);
     }
+  }
+  if (cmd === "login" && sub === "whatsapp") {
+    const { loginWhatsApp } = await import("./integrations/whatsapp.ts");
+    const phone = o.phone ?? prompt("Nomor WhatsApp bot (format 628…):") ?? "";
+    const who = await loginWhatsApp(cfg, phone);
+    console.log(`✓ WhatsApp tertaut sebagai ${who}. Isi whatsapp.allowNumbers (nomor kamu, mis. ["628…"]) di ${join(cfg.homeDir, "config.json")}, lalu restart: pralite assistant`);
+    return process.exit(0);
+  }
+  if (cmd === "logout" && sub === "whatsapp") {
+    const { waLogout } = await import("./integrations/whatsapp.ts");
+    waLogout(cfg);
+    return console.log("✓ logout whatsapp (sesi lokal dihapus; hapus juga perangkat tertaut di HP kalau masih ada)");
   }
   if (cmd === "logout" && sub === "telegram") return (store.update((d) => delete d.telegram), console.log("✓ logout telegram"));
 
@@ -565,9 +579,20 @@ async function runAssistant(mode: "assistant" | "chat") {
     tg.start();
     console.log(`telegram: aktif${a.cfg.telegram.allowUsers.length ? "" : " — PERINGATAN: telegram.allowUsers kosong, semua pesan ditolak"}`);
   } else console.log("telegram: belum ada token (pralite login telegram) — reminder hanya dicetak ke konsol");
+  let wa: import("./integrations/whatsapp.ts").WhatsApp | undefined;
+  {
+    const { WhatsApp, waLoggedIn } = await import("./integrations/whatsapp.ts");
+    if (a.cfg.whatsapp.enabled === false) console.log("whatsapp: dimatikan (whatsapp.enabled=false)");
+    else if (!waLoggedIn(a.cfg)) console.log("whatsapp: belum tertaut (pralite login whatsapp --phone <nomor-bot>)");
+    else {
+      wa = new WhatsApp(a);
+      await wa.start();
+      console.log(`whatsapp: menyambung${a.cfg.whatsapp.allowNumbers.length ? "" : " — PERINGATAN: whatsapp.allowNumbers kosong, semua pesan ditolak"}`);
+    }
+  }
   console.log(`asisten jalan (data: ${a.cfg.workspace}, zona waktu ${a.cfg.timezone}, profile ${a.cfg.assistant.profile})`);
   a.h.bus.on((e) => {
-    if (e.type.startsWith("reminder.") || e.type.startsWith("assistant.") || e.type.startsWith("telegram.")) console.log(`• ${e.type} ${JSON.stringify(e.data ?? {})}`);
+    if (e.type.startsWith("reminder.") || e.type.startsWith("assistant.") || e.type.startsWith("telegram.") || e.type.startsWith("whatsapp.")) console.log(`• ${e.type} ${JSON.stringify(e.data ?? {})}`);
   });
   let byeStarted = false;
   const bye = async (signal: string) => {
@@ -584,6 +609,7 @@ async function runAssistant(mode: "assistant" | "chat") {
       profile: a.cfg.assistant.profile,
     })));
     tg?.stop();
+    wa?.stop();
     a.close();
     process.exit(0);
   };

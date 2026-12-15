@@ -27,6 +27,16 @@ export interface Profile {
   askBack: AskBack;
   /** budget token default untuk goal profile ini */
   budgetTokens?: number;
+  /**
+   * Batas delegasi profile chat: ke workspace & profile worker mana saja boleh meneruskan pekerjaan.
+   * Field tidak diisi/null = semua; [] = tidak boleh sama sekali (tool delegasi disembunyikan).
+   */
+  delegate?: DelegatePolicy;
+}
+
+export interface DelegatePolicy {
+  workspaces?: string[] | null;
+  profiles?: string[] | null;
 }
 
 const MEM = ["memory_add", "memory_replace", "memory_remove", "memory_search"];
@@ -41,6 +51,9 @@ export const ASSISTANT_TOOLS = [
   "workspace_list", "delegate", "delegation_status", "goal_list", "goal_instruct",
 ];
 const BEAD_READ = ["bead_create", "bead_list", "bead_show"];
+
+/** tool yang berhubungan dengan worker/workspace — hilang kalau profile tidak boleh delegasi */
+export const DELEGATION_TOOLS = ["workspace_list", "delegate", "delegation_status", "goal_list", "goal_instruct"];
 
 export const BUILTIN: Record<string, Profile> = {
   coder: {
@@ -86,9 +99,20 @@ export const BUILTIN: Record<string, Profile> = {
     tools: [...ASSISTANT_TOOLS, ...MEM, ...KB],
     askBack: "when_ambiguous",
   },
+  pribadi: {
+    name: "pribadi",
+    mode: "chat",
+    description: "Asisten pribadi: tanya-jawab, web, reminder, todo, catatan — tanpa akses ke proyek/worker",
+    persona:
+      "Kamu asisten pribadi serba bisa, ngobrol santai dalam bahasa Indonesia sehari-hari, singkat dan jelas. " +
+      "Kamu menjawab pertanyaan apa saja (dari pengetahuanmu, atau cari sendiri di web untuk info terkini), mengurus reminder, todo, dan catatan. " +
+      "Kamu TIDAK punya akses ke proyek atau worker: kalau diminta mengerjakan sesuatu di proyek, bilang itu harus lewat channel lain (mis. Telegram/dashboard).",
+    tools: [...ASSISTANT_TOOLS.filter((t) => !DELEGATION_TOOLS.includes(t)), ...MEM, ...KB],
+    askBack: "when_ambiguous",
+  },
 };
 
-const KEYS = new Set(["name", "mode", "description", "persona", "tools", "models", "effort", "askBack", "budgetTokens"]);
+const KEYS = new Set(["name", "mode", "description", "persona", "tools", "models", "effort", "askBack", "budgetTokens", "delegate"]);
 
 /** Validasi profile.json; lempar error yang jelas kalau salah ketik. */
 export function validateProfile(name: string, p: any): void {
@@ -101,6 +125,13 @@ export function validateProfile(name: string, p: any): void {
   if (p.tools !== undefined && (!Array.isArray(p.tools) || p.tools.some((t: unknown) => typeof t !== "string"))) throw new Error(`${where}: tools harus array nama tool`);
   if (p.budgetTokens !== undefined && (typeof p.budgetTokens !== "number" || p.budgetTokens <= 0)) throw new Error(`${where}: budgetTokens harus angka > 0`);
   if (p.effort !== undefined) parseEffort(p.effort, `${where}: effort`);
+  if (p.delegate !== undefined) {
+    const d = p.delegate;
+    if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error(`${where}: delegate harus object { workspaces, profiles }`);
+    for (const k of Object.keys(d)) if (k !== "workspaces" && k !== "profiles") throw new Error(`${where}: delegate.${k} tidak dikenal (yang valid: workspaces, profiles)`);
+    for (const k of ["workspaces", "profiles"])
+      if (d[k] != null && (!Array.isArray(d[k]) || d[k].some((x: unknown) => typeof x !== "string" || !x))) throw new Error(`${where}: delegate.${k} harus array nama atau null (semua)`);
+  }
   if (p.models !== undefined) {
     if (typeof p.models !== "object" || Array.isArray(p.models)) throw new Error(`${where}: models harus object { main, summarize, classify }`);
     for (const [k, v] of Object.entries(p.models)) {
@@ -198,6 +229,54 @@ export function updateProfileModels(cfg: Config, name: string, patch: ProfileMod
   writeAtomic(f, JSON.stringify(raw, null, 2));
   return loadProfile(cfg, name);
 }
+
+/** Ubah batas delegasi profile (`delegate` di profile.json). null = hapus (semua boleh). */
+export function updateProfileDelegate(cfg: Config, name: string, policy: DelegatePolicy | null): Profile {
+  const cur = loadProfile(cfg, name);
+  if (cur.mode !== "chat") throw new Error(`profile "${name}" bukan profile chat — batas delegasi hanya untuk asisten`);
+  const f = join(profileDir(cfg, name), "profile.json");
+  let raw: Record<string, any> = {};
+  if (existsSync(f)) {
+    try {
+      raw = JSON.parse(readFileSync(f, "utf8"));
+    } catch (e: any) {
+      throw new Error(`profile "${name}": ${f} bukan JSON valid — ${e?.message ?? e}`);
+    }
+  }
+  const clean = (v: unknown) => (v == null ? null : [...new Set((v as string[]).map((x) => String(x).trim()).filter(Boolean))]);
+  const next = policy ? { workspaces: clean(policy.workspaces), profiles: clean(policy.profiles) } : null;
+  if (!next || (next.workspaces === null && next.profiles === null)) delete raw.delegate;
+  else raw.delegate = next;
+  validateProfile(name, raw);
+  ensureProfileDir(cfg, name);
+  writeAtomic(f, JSON.stringify(raw, null, 2));
+  return loadProfile(cfg, name);
+}
+
+/** profile worker yang bisa jadi tujuan delegasi (reviewer = pemeriksa otomatis, bukan tujuan) */
+export function workerProfiles(cfg: Config): string[] {
+  return listProfiles(cfg).filter((p) => p.mode === "worker" && p.name !== "reviewer").map((p) => p.name);
+}
+
+/**
+ * Cakupan delegasi efektif profile chat: workspace & worker yang boleh dituju.
+ * enabled=false kalau tool `delegate` tidak ada di allowlist profile atau salah satu daftar sengaja dikosongkan ([]).
+ */
+export function delegationScope(p: Profile, all: { workspaces: string[]; workers: string[] }) {
+  const toolOk = !p.tools || p.tools.includes("delegate");
+  const pick = (allowed: string[] | null | undefined, avail: string[]) => (allowed == null ? avail : avail.filter((x) => allowed.includes(x)));
+  const workspaces = pick(p.delegate?.workspaces, all.workspaces);
+  const profiles = pick(p.delegate?.profiles, all.workers);
+  return {
+    // daftar yang sengaja dikosongkan = delegasi mati; daftar yang kosong karena workspace belum terdaftar tidak menyembunyikan tool
+    enabled: toolOk && !(Array.isArray(p.delegate?.workspaces) && !p.delegate.workspaces.length) && !(Array.isArray(p.delegate?.profiles) && !p.delegate.profiles.length),
+    /** true = tanpa batas workspace (workspace baru otomatis ikut) */
+    allWorkspaces: p.delegate?.workspaces == null,
+    workspaces,
+    profiles,
+  };
+}
+export type DelegationScope = ReturnType<typeof delegationScope>;
 
 /** profile ini bisa menjalankan shell? (dipakai untuk konfirmasi delegasi) */
 export const hasShell = (p: Profile) => !p.tools || p.tools.includes("shell");

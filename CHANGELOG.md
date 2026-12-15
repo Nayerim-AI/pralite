@@ -12,7 +12,14 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - `web_fetch` memberi tanda jelas kalau situs menolak (HTTP 4xx/5xx) supaya agen pindah ke sumber lain; potongan teks per panggilan diperkecil (6rb karakter, lanjut pakai offset).
 
 ### Ditambahkan
+- **Asisten di WhatsApp** (Baileys, tanpa biaya, tanpa browser): `pralite login whatsapp --phone <nomor-bot>` menautkan nomor lewat kode pairing, lalu `pralite assistant` ikut melayani WhatsApp. Hanya chat pribadi dari `whatsapp.allowNumbers`; tombol jadi pilihan bernomor; sambung ulang otomatis; status & nomor yang ditolak tampil di halaman sistem dashboard. Tidak resmi — pakai nomor sekunder.
+- **Akses per channel**: tiap channel bisa memakai profile asisten berbeda, dan tiap profile chat punya batas delegasi (boleh/tidak, workspace mana, worker mana) — diatur di tab baru **asisten → akses** di dashboard, berlaku tanpa restart, ditegakkan di server.
+- Profile bawaan baru `pribadi`: asisten pribadi (reminder, todo, catatan, web, memori) tanpa akses ke proyek/worker — default untuk WhatsApp.
 - `pralite update`: perbarui kode Pralite tanpa `git pull` manual. Di branch → fast-forward ke upstream; di tag rilis atau `--tag` → tag rilis terbaru (tidak pernah mundur). `bun install` otomatis kalau dependensi berubah, catatan rilis yang baru ditampilkan, dan `--restart` me-restart unit systemd `pralite*`. `--dry-run` hanya mengecek. Perubahan lokal / branch menyimpang tidak ditimpa.
+
+### Perlu diperhatikan saat upgrade
+- Dependensi baru `baileys` — jalankan `bun install` (atau `pralite update`, otomatis).
+- Chat WhatsApp default memakai profile `pribadi` (tanpa delegasi). Untuk asisten penuh di WhatsApp, ganti di dashboard → asisten → akses.
 
 ## [0.13.0] — 2026-12-11
 

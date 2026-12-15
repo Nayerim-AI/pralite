@@ -44,6 +44,16 @@ export interface Config {
     /** notif lifecycle proses asisten & gateway (`serve`) ke semua allowUsers: nyala, mau berhenti, mati mendadak terdeteksi saat nyala lagi. Default aktif; undefined dianggap aktif supaya config lama tetap jalan */
     notifyLifecycle?: boolean;
   };
+  /**
+   * WhatsApp (channel asisten, lewat Baileys = WhatsApp Web tidak resmi; pakai nomor sekunder).
+   * Aktif di proses `pralite assistant` setelah `pralite login whatsapp --phone <nomor-bot>`.
+   */
+  whatsapp: {
+    /** nomor yang boleh memakai asisten (format internasional tanpa +, mis. 628123456789); ID @lid juga boleh */
+    allowNumbers: string[];
+    /** false = jangan sambungkan WhatsApp walau sudah login */
+    enabled: boolean;
+  };
   /** asisten pribadi (proses `pralite assistant`) */
   assistant: {
     profile: string;
@@ -150,6 +160,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
   telegram: { allowUsers: [], allowChats: [], notifyLifecycle: true },
+  whatsapp: { allowNumbers: [], enabled: true },
   assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 20, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19, nagEveryMin: 10, nagMax: 3 },
   pricing: DEFAULT_PRICING,
   provider: {

@@ -21,14 +21,15 @@ import { Harness } from "../harness.ts";
 import { Beads } from "../beads.ts";
 import { fitTokens } from "../memory.ts";
 import { hasilPath } from "../notebook.ts";
-import { hasShell, loadProfile, type Profile } from "../profiles.ts";
+import { delegationScope, hasShell, loadProfile, workerProfiles, type DelegationScope, type Profile } from "../profiles.ts";
 import { parsePick, type Provider } from "../providers/index.ts";
 import { fmtLocal, isoLocal, lastBoundary, zonedParts } from "../time.ts";
 import { describeRepeat } from "../recur.ts";
 import { KnowledgeBase } from "../kb.ts";
 import { Items, type Item } from "./items.ts";
-import { assistantTools } from "./tools.ts";
+import { assistantTools, scopeTools } from "./tools.ts";
 import { listWorkspaces, resolveWorkspace } from "./workspaces.ts";
+import { channelOfChat, channelProfileName } from "./routing.ts";
 import { runtimeFacts } from "../sysinfo.ts";
 import { Bus } from "../events.ts";
 import { answerQuestion, parseQuestion } from "../goals.ts";
@@ -103,6 +104,8 @@ export class Assistant {
   readonly h: Harness;
   readonly items: Items;
   notifier: Notifier = { send: async () => {} };
+  /** pengirim untuk chat WhatsApp (`wa:<jid>`); tidak diisi = WhatsApp tidak aktif di proses ini */
+  waNotifier?: Notifier;
   /** chat yang menerima kartu konfirmasi delegasi di giliran ini → balasan teks tambahan tidak dikirim */
   private cardSent = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
@@ -129,14 +132,30 @@ export class Assistant {
   get tz() {
     return this.cfg.timezone;
   }
-  profile(): Profile {
-    const p = loadProfile(this.cfg, this.cfg.assistant.profile);
-    if (p.mode !== "chat") throw new Error(`profile asisten "${p.name}" harus mode chat`);
-    return p;
+  /**
+   * Profile asisten untuk sebuah chat: sesuai channel-nya (~/.pralite/channel-profiles.json), tanpa chat = assistant.profile.
+   * Profile channel yang rusak/hilang tidak mematikan chat: jatuh ke assistant.profile dan dicatat sebagai error.
+   */
+  profile(chatId?: string): Profile {
+    const name = chatId ? channelProfileName(this.cfg, channelOfChat(chatId)) : this.cfg.assistant.profile;
+    try {
+      const p = loadProfile(this.cfg, name);
+      if (p.mode !== "chat") throw new Error(`profile asisten "${p.name}" harus mode chat`);
+      return p;
+    } catch (e: any) {
+      if (name === this.cfg.assistant.profile) throw e;
+      this.h.bus.emit("assistant.error", {}, { error: `profile channel ${channelOfChat(chatId!)}: ${e?.message ?? e} — pakai ${this.cfg.assistant.profile}` });
+      return this.profile();
+    }
   }
-  /** chat default untuk notifikasi (chat pribadi user pertama di allowlist) */
+  /** workspace & worker yang boleh dituju delegasi dari chat ini (tanpa chat = tanpa batas profile channel) */
+  delegationScope(chatId?: string): DelegationScope {
+    return delegationScope(this.profile(chatId), { workspaces: Object.keys(listWorkspaces(this.cfg)), workers: workerProfiles(this.cfg) });
+  }
+  /** chat default untuk notifikasi (chat pribadi user pertama di allowlist Telegram, lalu WhatsApp) */
   defaultChat(): string | undefined {
-    return this.cfg.telegram.allowUsers[0];
+    const wa = this.waNotifier ? this.cfg.whatsapp.allowNumbers.map((n) => n.replace(/\D/g, "")).find(Boolean) : undefined;
+    return this.cfg.telegram.allowUsers[0] ?? (wa ? `wa:${wa}@s.whatsapp.net` : undefined);
   }
   fmt(ms: number) {
     return `${fmtLocal(ms, this.tz)} ${tzLabel(this.tz)}`;
@@ -171,7 +190,7 @@ export class Assistant {
   /** pesan user → balasan asisten (antre per chat supaya urutan terjaga) */
   chat(chatId: string, text: string, channel?: string): Promise<string> {
     const prev = this.queues.get(chatId) ?? Promise.resolve();
-    const p = prev.catch(() => {}).then(() => this.chatNow(chatId, text, channel ?? (chatId === "cli" ? "cli" : "telegram")));
+    const p = prev.catch(() => {}).then(() => this.chatNow(chatId, text, channel ?? channelOfChat(chatId)));
     this.queues.set(chatId, p);
     return p.finally(() => {
       if (this.queues.get(chatId) === p) this.queues.delete(chatId);
@@ -221,8 +240,8 @@ export class Assistant {
       ? `[Kejadian di luar chat sejak pesan terakhir — sudah terjadi, tidak perlu dicek/ditanyakan lagi:\n${notes.map((n) => `• ${fmtLocal(n.at, this.tz, false)} ${n.text}`).join("\n")}]\n`
       : "";
     const prompt = `[${fmtLocal(at, this.tz)} ${tzLabel(this.tz)}] ${noteBlock}${text}`;
-    const profile = this.profile();
-    const tools = assistantTools(this.cfg).filter((t) => !profile.tools || profile.tools.includes(t.def.name));
+    const profile = this.profile(chatId);
+    const tools = scopeTools(assistantTools(this.cfg).filter((t) => !profile.tools || profile.tools.includes(t.def.name)), this.delegationScope(chatId));
     const extra = { assistant: this, chatId, userText: text, preferencePrompt };
     this.cardSent.delete(chatId);
     let r;
@@ -281,7 +300,7 @@ export class Assistant {
       .join("\n");
     if (!msgs) return;
     try {
-      const profile = this.profile();
+      const profile = this.profile(s.chat_id);
       const t0 = Date.now();
       const res = await this.h.provider.chat(
         {
@@ -308,7 +327,7 @@ export class Assistant {
   }
 
   /** system prompt sesi baru: persona → aturan → memori → agenda → ringkasan sesi lalu */
-  system(chatId: string, profile = this.profile()): string {
+  system(chatId: string, profile = this.profile(chatId)): string {
     const t = Date.now();
     const p = zonedParts(t, this.tz);
     const dayStart = lastBoundary(t, this.tz, 0);
@@ -455,6 +474,14 @@ export class Assistant {
     const ws = resolveWorkspace(this.cfg, req.workspace);
     const profile = loadProfile(this.cfg, req.profile || this.cfg.goal.defaultProfile);
     if (profile.mode !== "worker") throw new Error(`profile "${profile.name}" bukan profile worker`);
+    // batas dari profile channel dicek di sini juga, bukan cuma di skema tool — argumen model tidak dipercaya
+    if (chatId) {
+      const sc = this.delegationScope(chatId);
+      const who = `asisten di channel ${channelOfChat(chatId)} (profile ${this.profile(chatId).name})`;
+      if (!sc.enabled) throw new Error(`${who} tidak boleh mendelegasikan pekerjaan`);
+      if (!sc.workspaces.includes(ws.name)) throw new Error(`${who} tidak boleh mendelegasikan ke workspace "${ws.name}" (yang boleh: ${sc.workspaces.join(", ") || "tidak ada"})`);
+      if (!sc.profiles.includes(profile.name)) throw new Error(`${who} tidak boleh mendelegasikan ke worker "${profile.name}" (yang boleh: ${sc.profiles.join(", ") || "tidak ada"})`);
+    }
     const id = shortId("dlg");
     this.h.db
       .query("INSERT INTO delegations (id,workspace,path,title,criteria,check_cmd,profile,status,chat_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'pending_confirm',?,?,?)")
@@ -473,7 +500,7 @@ export class Assistant {
           [{ text: "✅ Jalankan", data: `dlg:ok:${id}` }, { text: "❌ Batal", data: `dlg:no:${id}` }],
         ]);
       }
-      if (chat && Assistant.isTelegramChat(chat)) this.cardSent.add(chat);
+      if (chat && Assistant.isDirectChat(chat)) this.cardSent.add(chat);
       return { id, status: "pending_confirm" as const, workspace: ws.name, profile: profile.name };
     }
     const g = this.createGoal(d);
@@ -506,10 +533,11 @@ export class Assistant {
    * Goal di semua workspace terdaftar — termasuk yang dibuat langsung dari dashboard/Discord/CLI, bukan cuma delegasi.
    * Default: yang belum selesai + yang berubah 24 jam terakhir. id → satu goal lengkap dengan langkahnya.
    */
-  goalsOverview(opts: { id?: string; all?: boolean } = {}) {
+  goalsOverview(opts: { id?: string; all?: boolean; workspaces?: string[] } = {}) {
     const out: any[] = [];
     const since = new Date(Date.now() - 86_400_000).toISOString();
     for (const [workspace, path] of Object.entries(listWorkspaces(this.cfg))) {
+      if (opts.workspaces && !opts.workspaces.includes(workspace)) continue;
       let db: DB;
       try { db = this.wsDb(path); } catch { continue; }
       const rows = (opts.id
@@ -552,8 +580,9 @@ export class Assistant {
    * menunggu/terblokir/dijeda diaktifkan lagi. Goal TIDAK dijalankan di proses ini — watcher proses pemilik
    * workspace (pralite serve, atau worker yang di-host asisten) yang mengambilnya, supaya jeda/batal tetap jalan.
    */
-  goalInstruct(id: string, text: string) {
-    for (const path of Object.values(listWorkspaces(this.cfg))) {
+  goalInstruct(id: string, text: string, workspaces?: string[]) {
+    for (const [workspace, path] of Object.entries(listWorkspaces(this.cfg))) {
+      if (workspaces && !workspaces.includes(workspace)) continue;
       let db: DB;
       try { db = this.wsDb(path); } catch { continue; }
       const g = db.query("SELECT id, status, epic_id, budget_tokens, used_tokens, budget_usd, used_cost_usd FROM goals WHERE id=?").get(id) as
@@ -762,12 +791,13 @@ export class Assistant {
       body = raw.join("\n");
     }
     // lampiran file hanya bisa di Telegram; dashboard/Discord cukup path laporannya
-    const canAttach = !!(report && chat && Assistant.isTelegramChat(chat) && this.notifier.sendFile);
+    const sender = chat ? this.notifierFor(chat) : undefined;
+    const canAttach = !!(report && chat && Assistant.isDirectChat(chat) && sender?.sendFile);
     const footer = report ? (canAttach ? "📎 laporan lengkap terlampir — tanya aja kalau mau detail" : `Laporan: ${report}`) : "";
     const msg = [header, body, footer].filter(Boolean).join("\n\n");
     if (chat) {
       await this.out(chat, msg).catch(() => {});
-      if (canAttach) await this.notifier.sendFile!(chat, report!, d.title.slice(0, 200)).catch((e) =>
+      if (canAttach) await sender!.sendFile!(chat, report!, d.title.slice(0, 200)).catch((e) =>
         this.h.bus.emit("assistant.error", {}, { error: `lampiran laporan ${d.id}: ${e?.message ?? e}` }),
       );
       const s = this.openSession(chat);
@@ -792,7 +822,7 @@ export class Assistant {
         : progress ? `LAPORAN: (belum ada laporan akhir — ini progres kerja worker sejauh ini)\n${progress}`
         : "LAPORAN: (tidak ada file laporan)",
     ].filter(Boolean).join("\n\n");
-    const profile = this.profile();
+    const profile = this.profile(d.chat_id ?? undefined);
     const system = profile.persona ? `${profile.persona}\n\n${DIGEST_SYSTEM}` : DIGEST_SYSTEM;
     const t0 = Date.now();
     const res = await this.h.provider.chat(
@@ -857,7 +887,7 @@ export class Assistant {
    * Chat dashboard (web) juga lewat outbox (mode notify): dashboard menampilkannya sebagai pesan asisten di transkrip.
    */
   out(chat: string, text: string, buttons?: Button[][]): Promise<void> {
-    if (chat !== "web" && !chat.startsWith("dc:")) return this.notifier.send(chat, text, buttons);
+    if (chat !== "web" && !chat.startsWith("dc:")) return this.notifierFor(chat)?.send(chat, text, buttons) ?? Promise.resolve();
     const at = Date.now();
     this.h.db
       .query("INSERT INTO outbox (chat_id, mode, text, status, reply, created_at, claimed_at, done_at, source, buttons) VALUES (?, 'notify', ?, 'done', ?, ?, ?, ?, 'assistant', ?)")
@@ -869,9 +899,18 @@ export class Assistant {
   static isTelegramChat(chatId: string) {
     return /^-?\d+$/.test(chatId);
   }
+  /** chat yang dikirimi langsung oleh proses ini (Telegram, WhatsApp) — bukan lewat outbox */
+  static isDirectChat(chatId: string) {
+    return Assistant.isTelegramChat(chatId) || chatId.startsWith("wa:");
+  }
+  /** pengirim untuk sebuah chat: WhatsApp → waNotifier, selain itu notifier (Telegram/konsol) */
+  notifierFor(chatId: string): Notifier | undefined {
+    return chatId.startsWith("wa:") ? this.waNotifier : this.notifier;
+  }
 
   async handleOutbox(r: { id: number; chat_id: string; mode: string; text: string }) {
-    const tg = Assistant.isTelegramChat(r.chat_id);
+    const tg = Assistant.isDirectChat(r.chat_id);
+    const send = (text: string) => this.notifierFor(r.chat_id)?.send(r.chat_id, text) ?? Promise.resolve();
     let reply: string | null = null;
     try {
       if (r.mode === "new") {
@@ -879,16 +918,16 @@ export class Assistant {
         reply = "🧹 Oke, obrolan baru. Reminder & todo tetap tersimpan.";
       } else if (r.mode === "action") {
         reply = await this.action(r.chat_id, r.text);
-        if (tg) await this.notifier.send(r.chat_id, reply).catch(() => {});
+        if (tg) await send(reply).catch(() => {});
       } else if (r.mode === "send") {
-        if (!tg) throw new Error("kirim langsung hanya untuk chat Telegram");
-        await this.notifier.send(r.chat_id, r.text);
+        if (!tg) throw new Error("kirim langsung hanya untuk chat Telegram/WhatsApp");
+        await send(r.text);
         const s = this.openSession(r.chat_id);
         if (s) this.log(s.id, "dashboard", r.text, Date.now());
       } else {
-        if (tg) await this.notifier.send(r.chat_id, `💻 dari dashboard: ${r.text}`).catch(() => {});
-        reply = await this.chat(r.chat_id, r.text, tg ? "telegram" : r.chat_id === "cli" ? "cli" : r.chat_id.startsWith("dc:") ? "discord" : "dashboard");
-        if (tg && reply) await this.notifier.send(r.chat_id, reply);
+        if (tg) await send(`💻 dari dashboard: ${r.text}`).catch(() => {});
+        reply = await this.chat(r.chat_id, r.text, channelOfChat(r.chat_id));
+        if (tg && reply) await send(reply);
       }
       this.h.db.query("UPDATE outbox SET status='done', reply=?, done_at=? WHERE id=?").run(reply, Date.now(), r.id);
       this.h.bus.emit("assistant.outbox", {}, { id: r.id, mode: r.mode, chat_id: r.chat_id });

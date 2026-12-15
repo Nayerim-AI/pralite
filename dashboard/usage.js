@@ -35,7 +35,7 @@ function slotOf(key) {
 }
 const colorOf = (key) => `var(--series-${slotOf(key) + 1})`;
 
-const CH_ICON = { dashboard: "▣", telegram: "✈", discord: "◆", cli: "›_" };
+const CH_ICON = { dashboard: "▣", telegram: "✈", whatsapp: "✆", discord: "◆", cli: "›_" };
 const ST_LABEL = { online: "online", offline: "offline", error: "error", not_configured: "belum diatur", idle: "siap" };
 const ST_CLASS = { online: "ok", offline: "warn", error: "err", not_configured: "", idle: "" };
 const KIND_LABEL = { chat: "chat asisten", work: "kerja (bead)", plan: "rencana", review: "review", followup: "follow-up", heartbeat: "heartbeat", "-": "lainnya" };

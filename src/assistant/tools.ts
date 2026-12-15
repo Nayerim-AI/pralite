@@ -14,6 +14,7 @@ import type { Assistant } from "./assistant.ts";
 import { describeOffset, describeRepeat, parseAlerts, repeatWarnings } from "../recur.ts";
 import { planReminder, previewEvents, type Item } from "./items.ts";
 import { listWorkspaces } from "./workspaces.ts";
+import { DELEGATION_TOOLS, type DelegationScope } from "../profiles.ts";
 
 type Ctx = ToolCtx & { assistant: Assistant; chatId?: string; userText?: string; preferencePrompt?: boolean };
 
@@ -242,7 +243,10 @@ const noteTools: Tool[] = [
 const delegateTools: Tool[] = [
   {
     def: { name: "workspace_list", description: "Daftar workspace/proyek yang bisa diberi pekerjaan.", parameters: obj({}) },
-    run: (_a, ctx: Ctx) => JSON.stringify(listWorkspaces(ctx.cfg)),
+    run: (_a, ctx: Ctx) => {
+      const sc = ctx.assistant.delegationScope(ctx.chatId);
+      return JSON.stringify(Object.fromEntries(Object.entries(listWorkspaces(ctx.cfg)).filter(([n]) => sc.workspaces.includes(n))));
+    },
   },
   {
     def: {
@@ -281,7 +285,10 @@ const delegateTools: Tool[] = [
         "Daftar goal di SEMUA workspace (termasuk yang dibuat dari dashboard/Discord, bukan cuma delegasimu): default yang belum selesai + yang berubah 24 jam terakhir. all=true untuk 20 terbaru apa pun statusnya. id → detail satu goal (kriteria, langkah, catatan langkah yang terblokir).",
       parameters: obj({ id: str("id goal (opsional)"), all: { type: "boolean", description: "termasuk yang sudah lama selesai" } }),
     },
-    run: (a, ctx: Ctx) => JSON.stringify(ctx.assistant.goalsOverview({ id: a.id || undefined, all: !!a.all })),
+    run: (a, ctx: Ctx) => {
+      const sc = ctx.assistant.delegationScope(ctx.chatId);
+      return JSON.stringify(ctx.assistant.goalsOverview({ id: a.id || undefined, all: !!a.all, workspaces: sc.allWorkspaces ? undefined : sc.workspaces }));
+    },
   },
   {
     def: {
@@ -292,7 +299,8 @@ const delegateTools: Tool[] = [
     },
     sideEffect: true,
     run(a, ctx: Ctx) {
-      const r = ctx.assistant.goalInstruct(String(a.id), String(a.text));
+      const sc = ctx.assistant.delegationScope(ctx.chatId);
+      const r = ctx.assistant.goalInstruct(String(a.id), String(a.text), sc.allWorkspaces ? undefined : sc.workspaces);
       const note =
         r.mode === "answer" ? `dicatat sebagai jawaban atas pertanyaan agen ("${String(r.question).slice(0, 120)}"); langkah yang menunggu dibuka lagi${r.status === "active" ? " dan goal dilanjutkan" : ` — goal berstatus ${r.status}, sampaikan apa adanya`}`
         : r.status === "active" ? "arahan diteruskan; goal aktif lagi dan dilanjutkan oleh proses yang memegang workspace-nya"
@@ -309,7 +317,8 @@ const delegateTools: Tool[] = [
     },
     run(a, ctx: Ctx) {
       const as = ctx.assistant;
-      const list = a.id ? [as.delegation(a.id)].filter(Boolean) : as.delegations(8);
+      const sc = as.delegationScope(ctx.chatId);
+      const list = (a.id ? [as.delegation(a.id)].filter(Boolean) : as.delegations(8)).filter((d) => sc.allWorkspaces || sc.workspaces.includes(d!.workspace));
       return JSON.stringify(
         list.map((d, i) => {
           const s = as.delegationStatus(d!);
@@ -351,6 +360,21 @@ const memoryLearnTool: Tool = {
   },
 };
 
+
+/**
+ * Sesuaikan tool dengan cakupan delegasi profile chat: delegasi mati → semua tool worker/workspace hilang;
+ * selain itu pilihan worker di `delegate` hanya yang diizinkan (pengecekan keras tetap di Assistant.delegate).
+ */
+export function scopeTools(tools: Tool[], scope: DelegationScope): Tool[] {
+  if (!scope.enabled) return tools.filter((t) => !DELEGATION_TOOLS.includes(t.def.name));
+  return tools.map((t) => {
+    if (t.def.name !== "delegate") return t;
+    const params = structuredClone(t.def.parameters) as any;
+    params.properties.profile = { type: "string", enum: scope.profiles.length ? scope.profiles : ["coder"] };
+    const limits = scope.allWorkspaces ? "" : ` Workspace yang boleh: ${scope.workspaces.join(", ") || "(tidak ada)"}.`;
+    return { ...t, def: { ...t.def, description: `${t.def.description} Worker yang boleh: ${scope.profiles.join(", ") || "(tidak ada)"}.${limits}`, parameters: params } };
+  });
+}
 
 export function assistantTools(cfg?: Pick<Config, "tools">): Tool[] {
   const allMemory = memoryToolsFor(["user", "profile"]);
