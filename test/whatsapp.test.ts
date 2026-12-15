@@ -50,12 +50,12 @@ async function assistant(fn: (req: ChatRequest, i: number) => Partial<ChatRespon
 }
 
 function fakeSock() {
-  const sent: { jid: string; text: string }[] = [];
+  const sent: { jid: string; text: string; mentions?: string[] }[] = [];
   const presence: string[] = [];
   const sock: WaSocket = {
     ev: { on() {} },
     user: { id: "62899:3@s.whatsapp.net" },
-    sendMessage: async (jid, c) => void sent.push({ jid, text: c.text }),
+    sendMessage: async (jid, c) => void sent.push(c.mentions ? { jid, text: c.text, mentions: c.mentions } : { jid, text: c.text }),
     sendPresenceUpdate: async (t) => void presence.push(t),
     readMessages: async () => {},
   };
@@ -261,6 +261,21 @@ describe("whatsapp grup", () => {
     expect(names).toContain("note_search");
     for (const n of ["memory_learn", "memory_search", "search_history", "delegate", "goal_list"]) expect(names).not.toContain(n);
     expect(a.profile("wa:1203@g.us").name).toBe("grup");
+
+    // mention anggota: LID → nama (kalau pernah terlihat), balasan @Nama → mention sungguhan
+    await w.handle(msg({ remoteJid: "1203@g.us", participant: "888@lid" }, undefined, { pushName: "Youhan", message: { conversation: "halo semua" } }));
+    sent.length = 0;
+    p.reqs.length = 0;
+    const replyText = "Siap, @Youhan founder.";
+    const orig = a.chat.bind(a);
+    a.chat = async (c, t, ch) => { await orig(c, t, ch); return replyText; };
+    await w.handle(msg({ remoteJid: "1203@g.us", participant: "555@lid" }, undefined, {
+      pushName: "Budi",
+      message: { extendedTextMessage: { text: "@777 founder kita @888 ya", contextInfo: { mentionedJid: ["777@lid", "888@lid"] } } },
+    }));
+    expect(JSON.stringify(p.reqs.at(-1)!.messages)).toContain("[Budi]: founder kita @Youhan ya");
+    expect(sent.at(-1)).toMatchObject({ text: "Siap, @888 founder.", mentions: ["888@lid"] });
+    a.chat = orig;
 
     // perintah pribadi tidak jalan di grup
     sent.length = 0;

@@ -128,7 +128,7 @@ function unsupportedKind(m: any): string | null {
 /** bagian socket Baileys yang dipakai (dipisah supaya bisa dites tanpa jaringan) */
 export interface WaSocket {
   ev: { on(event: string, fn: (x: any) => void): void };
-  sendMessage(jid: string, content: { text: string }, opts?: { quoted?: any }): Promise<unknown>;
+  sendMessage(jid: string, content: { text: string; mentions?: string[] }, opts?: { quoted?: any }): Promise<unknown>;
   user?: { id: string; name?: string; lid?: string } | null;
   groupFetchAllParticipating?(): Promise<Record<string, { id: string; subject?: string }>>;
   groupMetadata?(jid: string): Promise<{ id: string; subject?: string }>;
@@ -268,8 +268,11 @@ export class WhatsApp {
   private async handleGroup(m: any) {
     const key = m.key;
     const gid: string = key.remoteJid;
+    const allowed = waGroupAllowed(this.a.cfg.whatsapp.allowGroups, gid);
+    // nama anggota dari pesan mereka (termasuk yang tidak me-mention bot) → mention bisa dibaca sebagai nama
+    if (allowed && key.participant && m.pushName) this.rememberMembers(gid, [[key.participant, String(m.pushName)]]);
     if (!this.mentionsMe(m)) return;
-    if (!waGroupAllowed(this.a.cfg.whatsapp.allowGroups, gid)) {
+    if (!allowed) {
       const subject = await this.groupName(gid);
       setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, rejectedGroup: `${gid}${subject ? ` (${subject})` : ""}`, rejectedAt: Date.now() });
       this.a.h.bus.emit("whatsapp.rejected", {}, { group: gid, subject });
@@ -284,7 +287,16 @@ export class WhatsApp {
     const me = [this.sock?.user?.id, this.sock?.user?.lid].map(parseJid).filter(Boolean).map((j) => j!.user);
     // buang "@<nomor-bot>" dari teks
     const raw = messageText(m) ?? "";
-    const text = me.reduce((t, u) => t.split(`@${u}`).join(" "), raw).replace(/\s+/g, " ").trim();
+    let text = me.reduce((t, u) => t.split(`@${u}`).join(" "), raw).replace(/\s+/g, " ").trim();
+    // "@5098159771692" (LID) → "@Youhan" kalau namanya pernah terlihat
+    const others = mentionedJids(m).filter((j) => !me.includes(parseJid(j)?.user ?? "\0"));
+    this.rememberMembers(gid, others.map((j) => [j, undefined]));
+    const members = this.members(gid);
+    for (const j of others) {
+      const u = parseJid(j)?.user;
+      const name = u && members[u]?.name;
+      if (name) text = text.split(`@${u}`).join(`@${name}`);
+    }
     if (!text) return;
     try { await this.sock?.readMessages?.([key]); } catch {}
     const who = String(m.pushName || parseJid(key.participantAlt ?? key.participant)?.user || "anggota").replace(/[\[\]\n]/g, "").slice(0, 40);
@@ -295,8 +307,41 @@ export class WhatsApp {
     if (/^\/(help|start)\b/i.test(text)) return this.send(chatId, "Mention gua + pertanyaan, mis. “@bot cuaca Jakarta hari ini?”. /new — mulai obrolan baru.", undefined, m);
     await this.typing(gid, async () => {
       const reply = await this.a.chat(chatId, `[${who}]: ${text}`, "whatsapp_group");
-      if (reply) await this.send(chatId, reply, undefined, m);
+      if (!reply) return;
+      const { text: out, mentions } = this.withMentions(gid, reply);
+      await this.send(chatId, out, undefined, m, mentions);
     });
+  }
+
+  /** anggota grup yang pernah terlihat: user → { jid, name? } (kv, maks 300 entri) */
+  private members(gid: string): Record<string, { jid: string; name?: string }> {
+    try { return JSON.parse(kvGet(this.a.h.db, `wa:members:${gid}`) || "{}"); } catch { return {}; }
+  }
+  private rememberMembers(gid: string, list: [string, string | undefined][]) {
+    if (!list.length) return;
+    const all = this.members(gid);
+    let changed = false;
+    for (const [jid, rawName] of list) {
+      const u = parseJid(jid)?.user;
+      if (!u) continue;
+      const name = rawName?.replace(/[\[\]\n@]/g, "").trim().slice(0, 40) || all[u]?.name;
+      if (all[u]?.jid === jid && all[u]?.name === name) continue;
+      all[u] = { jid, ...(name ? { name } : {}) };
+      changed = true;
+    }
+    if (!changed) return;
+    const keys = Object.keys(all);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete all[k];
+    try { kvSet(this.a.h.db, `wa:members:${gid}`, JSON.stringify(all)); } catch {}
+  }
+  /** "@Nama" / "@<nomor>" anggota yang dikenal di balasan → mention WhatsApp sungguhan */
+  withMentions(gid: string, text: string): { text: string; mentions: string[] } {
+    const members = Object.entries(this.members(gid));
+    const byName = members.filter(([, v]) => v.name).sort((a, b) => b[1].name!.length - a[1].name!.length);
+    for (const [u, v] of byName) text = text.split(`@${v.name}`).join(`@${u}`);
+    const known = new Map(members);
+    const mentions = [...new Set([...text.matchAll(/@(\d+)/g)].map((x) => known.get(x[1])?.jid).filter((j): j is string => !!j))];
+    return { text, mentions };
   }
 
   private scheduleReconnect(ms?: number) {
@@ -309,7 +354,7 @@ export class WhatsApp {
   // ---------- kirim ----------
 
   /** Notifier: kirim ke chat `wa:<jid>`; tombol → pilihan bernomor (disimpan untuk balasan berikutnya) */
-  send(chatId: string, text: string, buttons?: Button[][], quoted?: any): Promise<void> {
+  send(chatId: string, text: string, buttons?: Button[][], quoted?: any, mentions?: string[]): Promise<void> {
     const jid = chatId.replace(/^wa:/, "");
     const b = waButtons(buttons);
     const body = waFormat(text) + b.text;
@@ -319,7 +364,7 @@ export class WhatsApp {
       const sock = this.sock;
       if (!sock) throw new Error("WhatsApp belum tersambung");
       for (const [i, part] of waChunks(body).entries()) {
-        await sock.sendMessage(jid, { text: part }, i === 0 && quoted ? { quoted } : undefined);
+        await sock.sendMessage(jid, mentions?.length ? { text: part, mentions } : { text: part }, i === 0 && quoted ? { quoted } : undefined);
         if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
       }
     });

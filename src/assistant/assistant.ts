@@ -407,7 +407,7 @@ export class Assistant {
       profile.persona,
       "",
       "Aturan:",
-      "- Ini chat bersama: banyak orang. Tiap pesan diawali nama pengirimnya ([Nama]: …). Jawab orang yang bertanya; sebut namanya kalau perlu supaya jelas.",
+      "- Ini chat bersama: banyak orang. Tiap pesan diawali nama pengirimnya ([Nama]: …). Jawab orang yang bertanya; sebut namanya kalau perlu supaya jelas. Untuk menandai anggota, tulis @Nama persis seperti di pesan (atau @nomor kalau namanya belum diketahui) — sistem mengubahnya jadi mention.",
       hasItems
         ? "- Grup ini punya reminder, todo, dan catatan SENDIRI yang bisa dipakai semua anggota (reminder dikirim ke grup ini). Kamu TIDAK punya akses ke reminder/todo/catatan pribadi siapa pun, memori, proyek, atau server — kalau diminta, bilang terus terang tidak bisa dari grup."
         : "- Kamu TIDAK punya akses ke reminder, todo, catatan, memori, proyek, atau server siapa pun di sini. Kalau diminta, bilang terus terang tidak bisa dari grup — jangan mengarang seolah-olah bisa.",
