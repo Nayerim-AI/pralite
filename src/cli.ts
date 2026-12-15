@@ -11,7 +11,7 @@ import { hashPin, resolvePin } from "./pin.ts";
 import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chatgpt.ts";
 import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.ts";
 import { Discord } from "./integrations/discord.ts";
-import { formatLifecycleShutdown, formatLifecycleStartup, markLifecycleOnline, markLifecycleStopped, readPreviousLifecycle, sendBestEffort, touchLifecycle } from "./lifecycle.ts";
+import { formatLifecycleShort, formatLifecycleShutdown, formatLifecycleStartup, markLifecycleOnline, markLifecycleStopped, readPreviousLifecycle, sendBestEffort, touchLifecycle } from "./lifecycle.ts";
 import { checkGalleryFiles, cloneGalleryItem } from "./themes.ts";
 import { VERSION } from "./version.ts";
 import type { MemoryTarget } from "./memory.ts";
@@ -563,6 +563,15 @@ async function runAssistant(mode: "assistant" | "chat") {
     if (!t || a.cfg.telegram.notifyLifecycle === false) return [] as Array<() => Promise<unknown>>;
     return [...new Set(a.cfg.telegram.allowUsers)].map((chatId) => () => t.send(chatId, text));
   };
+  // WhatsApp: teks lengkap ke allowNumbers, teks singkat ke allowGroups (opt-in)
+  const waLifecycleSinks = (text: string, short: string) => {
+    const w = wa;
+    const c = a.cfg.whatsapp;
+    if (!w) return [] as Array<() => Promise<unknown>>;
+    const nums = c.notifyLifecycle === false ? [] : [...new Set(c.allowNumbers)].map((n) => `wa:${n.replace(/\D/g, "")}@s.whatsapp.net`);
+    const groups = c.notifyLifecycleGroups ? [...new Set(c.allowGroups ?? [])].map((g) => `wa:${g}`) : [];
+    return [...nums.map((id) => () => w.send(id, text)), ...groups.map((id) => () => w.send(id, short))];
+  };
   if (token) {
     const { Telegram } = await import("./integrations/telegram.ts");
     tg = new Telegram(a, token);
@@ -586,6 +595,15 @@ async function runAssistant(mode: "assistant" | "chat") {
     else if (!waLoggedIn(a.cfg)) console.log("whatsapp: belum tertaut (pralite login whatsapp --phone <nomor-bot>)");
     else {
       wa = new WhatsApp(a);
+      wa.onOnline = () => {
+        void sendBestEffort(waLifecycleSinks(formatLifecycleStartup({
+          kind: "assistant",
+          at: lifecycleStartedAt,
+          tz: a.cfg.timezone,
+          prev: lifecyclePrev,
+          profile: a.cfg.assistant.profile,
+        }), formatLifecycleShort(lifecyclePrev)), 15_000);
+      };
       await wa.start();
       const w = a.cfg.whatsapp;
       console.log(`whatsapp: menyambung (${w.allowNumbers.length} nomor, ${w.allowGroups?.length ?? 0} grup diizinkan)${w.allowNumbers.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
@@ -601,14 +619,15 @@ async function runAssistant(mode: "assistant" | "chat") {
     byeStarted = true;
     clearInterval(lifecycleHeartbeat);
     markLifecycleStopped(a.h.db, "assistant", lifecycleStartedAt, signal);
-    await sendBestEffort(lifecycleSinks(formatLifecycleShutdown({
+    const downText = formatLifecycleShutdown({
       kind: "assistant",
       at: Date.now(),
       tz: a.cfg.timezone,
       startedAt: lifecycleStartedAt,
       signal,
       profile: a.cfg.assistant.profile,
-    })));
+    });
+    await sendBestEffort([...lifecycleSinks(downText), ...(wa?.online ? waLifecycleSinks(downText, formatLifecycleShort()) : [])]);
     tg?.stop();
     wa?.stop();
     a.close();

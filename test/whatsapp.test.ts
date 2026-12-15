@@ -513,3 +513,24 @@ test("grup: reply angka ke reminder bertombol → langsung dijalankan tanpa mode
   await w.handle(reply("ini jam berapa ya?"));
   expect(p.reqs).toHaveLength(1);
 });
+
+test("onOnline dipanggil sekali saat koneksi pertama terbuka, bukan tiap sambung ulang", async () => {
+  const { a } = await assistant(() => ({ text: "x" }));
+  const w = new WhatsApp(a);
+  const handlers: Record<string, (x: any) => void> = {};
+  const { sock } = fakeSock();
+  sock.ev = { on: (e, fn) => void (handlers[e] = fn) };
+  (w as any).connect = async () => sock;
+  let up = 0;
+  w.onOnline = () => void up++;
+  await w.start();
+  expect(w.online).toBe(false);
+  handlers["connection.update"]({ connection: "open" });
+  expect(w.online).toBe(true);
+  expect(up).toBe(1);
+  w.stop();
+  await w.start();
+  handlers["connection.update"]({ connection: "open" });
+  expect(up).toBe(1);
+  w.stop();
+});

@@ -8,6 +8,7 @@ import {
   formatDuration,
   formatLifecycleShutdown,
   formatLifecycleStartup,
+  formatLifecycleShort,
   markLifecycleOnline,
   markLifecycleStopped,
   readPreviousLifecycle,
@@ -105,4 +106,14 @@ describe("lifecycle notify", () => {
     expect(calls[0].url).toBe("https://api.telegram.org/botTOKEN/sendMessage");
     expect(JSON.parse(calls[0].init.body)).toMatchObject({ chat_id: "42", text: "halo" });
   });
+});
+
+test("formatLifecycleShort: teks singkat untuk grup, tanpa host/PID", () => {
+  expect(formatLifecycleShort()).toContain("berhenti sebentar");
+  expect(formatLifecycleShort({ kind: "first" })).toBe("🟢 Bot nyala.");
+  const clean = formatLifecycleShort({ kind: "clean", stoppedAt: 0, downMs: 12_000, upMs: 1 });
+  expect(clean).toStartWith("🟢 Bot nyala lagi");
+  const unclean = formatLifecycleShort({ kind: "unclean", lastSeenAt: 0, startedAt: 0, downMs: 600_000 });
+  expect(unclean).toContain("mati mendadak");
+  expect(unclean).not.toMatch(/PID|Host/);
 });

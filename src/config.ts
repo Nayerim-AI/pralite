@@ -56,6 +56,10 @@ export interface Config {
      * Siapa pun di grup itu bisa bertanya, tapi bot hanya menjawab kalau di-@mention. Profile default: `grup`.
      */
     allowGroups: string[];
+    /** notif lifecycle asisten ke allowNumbers (teks lengkap: nyala, mau berhenti, mati mendadak). Default aktif */
+    notifyLifecycle?: boolean;
+    /** notif singkat ke allowGroups saat bot nyala / mau berhenti (berguna kalau anggota grup mengandalkan bot). Default mati */
+    notifyLifecycleGroups?: boolean;
     /** false = jangan sambungkan WhatsApp walau sudah login */
     enabled: boolean;
   };

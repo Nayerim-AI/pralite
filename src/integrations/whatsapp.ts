@@ -208,6 +208,15 @@ export class WhatsApp {
     private connect: (w: WhatsApp) => Promise<WaSocket> = (w) => baileysSocket(w.a.cfg),
   ) {}
 
+  /** dipanggil sekali saat koneksi pertama terbuka (notif lifecycle "nyala") */
+  onOnline?: () => void;
+  private wasOnline = false;
+  private connected = false;
+  /** koneksi sedang terbuka (bisa kirim) */
+  get online(): boolean {
+    return this.connected && !!this.sock;
+  }
+
   async start() {
     this.a.waNotifier = this;
     this.stopped = false;
@@ -254,14 +263,20 @@ export class WhatsApp {
     }
     if (u.connection === "open") {
       this.retries = 0;
+      this.connected = true;
       const p = parseJid(sock.user?.id);
       this.bot = p ? `+${p.user}` : undefined;
       this.state("online");
       this.a.h.bus.emit("whatsapp.online", {}, { bot: this.bot });
       void this.listGroups(sock);
+      if (!this.wasOnline) {
+        this.wasOnline = true;
+        try { this.onOnline?.(); } catch {}
+      }
       return;
     }
     if (u.connection === "close") {
+      this.connected = false;
       const code = u.lastDisconnect?.error?.output?.statusCode;
       this.sock = undefined;
       if (this.stopped) return;
