@@ -250,7 +250,7 @@ export function createUsageController({ get, esc, toast }) {
         ${c.hint ? `<div class="small c-hint">${esc(c.hint)}</div>` : ""}
         ${c.rejected ? `<div class="small muted">ditolak terakhir: ${esc(c.rejected)}</div>` : ""}
         ${c.rejectedGroup ? `<div class="small muted">grup belum diizinkan: ${esc(c.rejectedGroup)}</div>` : ""}
-        ${c.groups?.length ? `<details class="small"><summary>${c.groups.length} grup</summary>${c.groups.map((g) => `<div>${g.allowed ? "✓" : "·"} ${esc(g.subject || "(tanpa nama)")} <code>${esc(g.id)}</code></div>`).join("")}<div class="muted">izinkan lewat <code>whatsapp.allowGroups</code> di config</div></details>` : ""}
+        ${c.groups?.length ? `<details class="small"><summary>${c.groups.length} grup</summary>${c.groups.map((g) => `<div>${g.mode === "observe" ? "👁" : g.allowed ? "✓" : "·"} ${esc(g.subject || "(tanpa nama)")} <code>${esc(g.id)}</code>${g.mode ? ` <span class="muted">${g.mode === "observe" ? "observe (diam, mencatat)" : "aktif"}</span>` : ""}</div>`).join("")}<div class="muted">aktif: <code>whatsapp.allowGroups</code> · observe: <code>whatsapp.observeGroups</code>, atau otomatis kalau ada nomor <code>allowNumbers</code> di grup</div></details>` : ""}
       </div>`)
       .join("");
     const a = r.assistant;

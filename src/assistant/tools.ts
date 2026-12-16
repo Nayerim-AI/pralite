@@ -15,6 +15,7 @@ import { describeOffset, describeRepeat, parseAlerts, repeatWarnings } from "../
 import { inScope, isSharedChat, noteImages, planReminder, previewEvents, type Item, type ItemScope } from "./items.ts";
 import { imageById } from "./media.ts";
 import { groupMemoryAdd, groupMemoryRemove, groupMemoryReplace } from "./group-memory.ts";
+import { groupDigest, groupSubject, loggedGroups, parseRange } from "./group-log.ts";
 import { listWorkspaces } from "./workspaces.ts";
 import { DELEGATION_TOOLS, type DelegationScope } from "../profiles.ts";
 
@@ -308,6 +309,44 @@ const noteTools: Tool[] = [
       const r = a.action === "add" ? groupMemoryAdd(db, chat, a.text) : a.action === "replace" ? groupMemoryReplace(db, chat, a.old, a.text) : a.action === "remove" ? groupMemoryRemove(db, chat, a.old) : undefined;
       if (!r) throw new Error("action: add | replace | remove");
       return JSON.stringify({ ok: true, ...r, note: "berlaku di prompt sesi berikutnya; di sesi ini kamu sudah tahu isinya" });
+    },
+  },
+  {
+    def: {
+      name: "group_digest",
+      description:
+        "Rangkum obrolan grup WhatsApp tempat bot berada (bot mencatat obrolan grup beberapa hari terakhir). Pakai kalau user tanya \"ada apa di grup X?\" atau minta rangkuman grup. " +
+        "Tanpa `since`: sejak user terakhir bicara di grup itu atau sejak rangkuman terakhir. Tanpa `group` padahal ada beberapa grup → hasilnya daftar grup; tanyakan user mau yang mana. " +
+        "Hasilnya sudah berupa rangkuman — sampaikan apa adanya (boleh dipersingkat), jangan mengarang tambahan.",
+      parameters: obj({
+        group: str("nama grup (sebagian boleh) atau ID-nya; kosongkan kalau user tidak menyebut"),
+        since: str("opsional: awal rentang — ISO 8601 dengan offset, atau mundur dari sekarang: 3h, 1d, \"hari ini\", \"kemarin\", \"seminggu\""),
+      }),
+    },
+    async run(a, ctx: Ctx) {
+      const A = ctx.assistant;
+      if (ctx.chatId && (isSharedChat(ctx.chatId) || A.profile(ctx.chatId).shared)) throw new Error("rangkuman grup hanya lewat chat pribadi pemilik");
+      const db = A.h.db;
+      const groups = loggedGroups(db).map((g) => ({ ...g, subject: groupSubject(db, g.gid) || g.gid }));
+      if (!groups.length) return "Belum ada catatan obrolan grup (bot belum ada di grup yang dilayani, atau grupnya belum ramai).";
+      const q = String(a.group ?? "").trim().toLowerCase();
+      const hits = q ? groups.filter((g) => g.gid.toLowerCase() === q || g.gid.split("@")[0] === q || g.subject.toLowerCase().includes(q)) : groups;
+      if (hits.length !== 1)
+        return JSON.stringify({
+          pilih_grup: true,
+          note: hits.length ? "ada beberapa grup — tanyakan user mau yang mana" : `tidak ada grup yang cocok dengan "${a.group}"`,
+          groups: groups.map((g) => ({ group: g.subject, id: g.gid, pesan: g.n, terakhir: A.fmt(g.last) })),
+        });
+      const g = hits[0];
+      const at = Date.now();
+      let since: number | undefined;
+      if (a.since) {
+        const s = String(a.since).trim();
+        since = hasOffset(s) ? Date.parse(s) : parseRange(s, at, lastBoundary(at, A.tz, 0));
+        if (since === undefined || !Number.isFinite(since)) throw new Error(`since "${s}" tidak dikenali — pakai ISO dengan offset atau 3h / 1d / hari ini / kemarin`);
+      }
+      const ids = A.cfg.whatsapp.allowNumbers.map((n) => String(n).replace(/\D/g, "")).filter(Boolean);
+      return groupDigest(A, { gid: g.gid, subject: g.subject, ids, who: "owner", since });
     },
   },
   {

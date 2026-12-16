@@ -56,7 +56,7 @@ const GROUP_ITEMS = [
 export const ASSISTANT_TOOLS = [
   "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",
   "todo_add", "todo_list", "todo_update",
-  "note_add", "note_search", "note_get", "note_update", "note_delete", "image_send", "search_history",
+  "note_add", "note_search", "note_get", "note_update", "note_delete", "image_send", "search_history", "group_digest",
   "web_search", "web_fetch",
   "memory_learn",
   "workspace_list", "delegate", "delegation_status", "goal_list", "goal_instruct",

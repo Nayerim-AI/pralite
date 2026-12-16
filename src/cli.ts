@@ -692,7 +692,10 @@ async function runAssistant(mode: "assistant" | "chat") {
     const c = a.cfg.whatsapp;
     if (!w) return [] as Array<() => Promise<unknown>>;
     const nums = c.notifyLifecycle === false ? [] : [...new Set(c.allowNumbers)].map((n) => `wa:${n.replace(/\D/g, "")}@s.whatsapp.net`);
-    const groups = c.notifyLifecycleGroups ? [...new Set(c.allowGroups ?? [])].map((g) => `wa:${g}`) : [];
+    // grup observe tidak pernah dikirimi pesan (bot diam di sana)
+    const gnum = (g: string) => String(g).trim().replace(/@g\.us$/, "");
+    const observe = new Set((c.observeGroups ?? []).map(gnum));
+    const groups = c.notifyLifecycleGroups ? [...new Set(c.allowGroups ?? [])].filter((g) => !observe.has(gnum(g))).map((g) => `wa:${g}`) : [];
     return [...nums.map((id) => () => w.send(id, text)), ...groups.map((id) => () => w.send(id, short))];
   };
   if (token) {
@@ -729,7 +732,7 @@ async function runAssistant(mode: "assistant" | "chat") {
       };
       await wa.start();
       const w = a.cfg.whatsapp;
-      console.log(`whatsapp: menyambung (${w.allowNumbers.length} nomor, ${w.allowGroups?.length ?? 0} grup diizinkan)${w.allowNumbers.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
+      console.log(`whatsapp: menyambung (${w.allowNumbers.length} nomor, ${w.allowGroups?.length ?? 0} grup aktif, ${w.observeGroups?.length ?? 0} grup observe${w.autoGroups === false ? "" : ", grup berisi pemilik otomatis observe"})${w.allowNumbers.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
     }
   }
   console.log(`asisten jalan (data: ${a.cfg.workspace}, zona waktu ${a.cfg.timezone}, profile ${a.cfg.assistant.profile})`);

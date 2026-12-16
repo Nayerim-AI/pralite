@@ -56,6 +56,20 @@ export interface Config {
      * Siapa pun di grup itu bisa bertanya, tapi bot hanya menjawab kalau di-@mention. Profile default: `grup`.
      */
     allowGroups: string[];
+    /**
+     * grup mode observe: bot diam total (mention diabaikan), hanya mencatat obrolan untuk rangkuman lewat chat pribadi.
+     * Menimpa allowGroups. ID grup `1203…@g.us` atau angkanya saja.
+     */
+    observeGroups?: string[];
+    /**
+     * grup yang ada nomor allowNumbers di dalamnya otomatis dilayani dalam mode observe, tanpa didaftarkan. Default aktif.
+     * Grup tanpa pemilik tetap ditolak.
+     */
+    autoGroups?: boolean;
+    /** catatan obrolan grup disimpan berapa hari (default 7) */
+    groupLogDays?: number;
+    /** batas rangkuman grup per hari untuk anggota grup yang nomornya tidak di allowNumbers (default 5; 0 = matikan) */
+    groupDigestPerDay?: number;
     /** notif lifecycle asisten ke allowNumbers (teks lengkap: nyala, mau berhenti, mati mendadak). Default aktif */
     notifyLifecycle?: boolean;
     /** notif singkat ke allowGroups saat bot nyala / mau berhenti (berguna kalau anggota grup mengandalkan bot). Default mati */
@@ -179,7 +193,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
   telegram: { allowUsers: [], allowChats: [], notifyLifecycle: true },
-  whatsapp: { allowNumbers: [], allowGroups: [], enabled: true },
+  whatsapp: { allowNumbers: [], allowGroups: [], observeGroups: [], autoGroups: true, groupLogDays: 7, groupDigestPerDay: 5, enabled: true },
   assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 20, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19, nagEveryMin: 10, nagMax: 3 },
   pricing: DEFAULT_PRICING,
   provider: {

@@ -125,6 +125,18 @@ CREATE TABLE IF NOT EXISTS delegations (
   updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+-- obrolan grup WhatsApp yang dicatat untuk rangkuman (lihat assistant/group-log.ts; dihapus otomatis setelah N hari)
+CREATE TABLE IF NOT EXISTS group_log (
+  gid TEXT NOT NULL,
+  msg_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  user TEXT NOT NULL,
+  alt TEXT,
+  name TEXT,
+  text TEXT NOT NULL,
+  PRIMARY KEY (gid, msg_id)
+);
+CREATE INDEX IF NOT EXISTS group_log_at ON group_log(gid, at);
 -- satu baris per panggilan LLM (riwayat pemakaian akurat per waktu, termasuk ringkasan/kompaksi)
 CREATE TABLE IF NOT EXISTS llm_calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

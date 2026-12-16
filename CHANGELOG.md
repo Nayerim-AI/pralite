@@ -6,6 +6,15 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Mode observe grup WhatsApp + rangkuman lewat chat pribadi**: bot bisa diam total di grup (`whatsapp.observeGroups`, atau otomatis untuk grup yang berisi nomor `allowNumbers` — `whatsapp.autoGroups`, default aktif) dan hanya mencatat obrolan. Pemilik minta rangkuman lewat chat pribadi (tool `group_digest`); anggota grup yang tidak terdaftar boleh minta rangkuman grup yang dia ikuti dalam mode terbatas (`whatsapp.groupDigestPerDay`, default 5/hari). Patokan default: sejak peminta terakhir bicara di grup atau rangkuman terakhirnya.
+- Catatan obrolan grup (`group_log`, `whatsapp.groupLogDays`, default 7 hari) untuk semua grup yang dilayani; pesan ditarik/diedit ikut diperbarui. Di grup aktif, obrolan sebelum mention ikut sebagai konteks.
+- Anggota grup dikenali dari metadata grup (nomor & LID), diperbarui saat bot masuk grup / anggota berubah. Kartu WhatsApp di dashboard menampilkan mode tiap grup.
+
+### Perlu diperhatikan saat upgrade
+- Dengan `allowNumbers` terisi, grup yang berisi nomor itu sekarang **otomatis dilayani (mode observe: diam, mencatat)**. Set `whatsapp.autoGroups: false` kalau tidak mau.
+- Grup aktif (`allowGroups`) kini juga dicatat untuk rangkuman.
+
 ### Diperbaiki
 - Kabar proaktif (mis. hasil delegasi) untuk chat terminal `cli` tidak lagi dikirim ke API Telegram saat `pralite assistant` jalan dengan Telegram — sebelumnya gagal "chat not found" dan dicoba ulang tiap tick; sekarang dicetak ke log/konsol.
 
