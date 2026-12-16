@@ -713,3 +713,13 @@ describe("grup observe & rangkuman", () => {
     expect(String((p.reqs.at(-1)!.messages as any[]).at(-1).content)).not.toContain("(obrolan grup sebelum pesan ini");
   });
 });
+
+describe("rangkuman grup: rapikan keluaran model", () => {
+  test("judul/pembuka dari model dibuang, poin tetap", async () => {
+    const { stripPreamble } = await import("../src/assistant/group-log.ts");
+    expect(stripPreamble("Rangkuman untuk Youhan, grup X (sejak 20:51):\n\n• a\n• b")).toBe("• a\n• b");
+    expect(stripPreamble("**Ringkasan obrolan:**\n• a")).toBe("• a");
+    expect(stripPreamble("• Rangkuman rapat: besok jam 9")).toBe("• Rangkuman rapat: besok jam 9");
+    expect(stripPreamble("Rangkuman:")).toBe("Rangkuman:");
+  });
+});
