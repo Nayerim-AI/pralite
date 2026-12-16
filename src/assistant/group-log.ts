@@ -196,7 +196,7 @@ export async function groupDigest(a: Assistant, r: DigestRequest): Promise<strin
   const sinceTxt = fmtLocal(since, a.tz, false);
   if (!rows.length) {
     markDigest(db, r.gid, r.who, at);
-    return `Belum ada obrolan baru di grup *${label}* sejak ${sinceTxt}.`;
+    return `Belum ada obrolan baru di grup **${label}** sejak ${sinceTxt}.`;
   }
   // konteks: pesan peminta sendiri tetap ikut supaya rangkuman nyambung
   const all = groupLog(db, r.gid, since, at);
@@ -218,6 +218,6 @@ export async function groupDigest(a: Assistant, r: DigestRequest): Promise<strin
   }
   body = stripPreamble(body);
   markDigest(db, r.gid, r.who, at);
-  const intro = auto ? `Selama kamu ga bales (sejak ${sinceTxt}), di grup *${label}* ada pembahasan berikut:` : `Rangkuman grup *${label}* sejak ${sinceTxt}:`;
+  const intro = auto ? `Selama kamu ga bales (sejak ${sinceTxt}), di grup **${label}** ada pembahasan berikut:` : `Rangkuman grup **${label}** sejak ${sinceTxt}:`;
   return `${intro}\n\n${fitTokens(body || "(rangkuman kosong)", 1500)}`;
 }
