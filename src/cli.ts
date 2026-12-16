@@ -732,7 +732,7 @@ async function runAssistant(mode: "assistant" | "chat") {
       };
       await wa.start();
       const w = a.cfg.whatsapp;
-      console.log(`whatsapp: menyambung (${w.allowNumbers.length} nomor, ${w.allowGroups?.length ?? 0} grup aktif, ${w.observeGroups?.length ?? 0} grup observe${w.autoGroups === false ? "" : ", grup berisi pemilik otomatis observe"})${w.allowNumbers.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
+      console.log(`whatsapp: menyambung (${w.allowNumbers.length} nomor, ${(w.allowGroups ?? []).filter((g) => !w.observeGroups?.includes(g)).length} grup aktif, ${w.observeGroups?.length ?? 0} grup observe${w.autoGroups === false ? "" : ", grup berisi pemilik otomatis observe"})${w.allowNumbers.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
     }
   }
   console.log(`asisten jalan (data: ${a.cfg.workspace}, zona waktu ${a.cfg.timezone}, profile ${a.cfg.assistant.profile})`);
