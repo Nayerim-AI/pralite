@@ -55,7 +55,7 @@ function fakeSock() {
   const sock: WaSocket = {
     ev: { on() {} },
     user: { id: "62899:3@s.whatsapp.net" },
-    sendMessage: async (jid, c) => (sent.push(c.mentions ? { jid, text: c.text, mentions: c.mentions } : { jid, text: c.text }), { key: { id: `out${sent.length}` } }),
+    sendMessage: async (jid, c) => (sent.push(c.react ? { jid, text: `react:${c.react.text}` } : c.mentions ? { jid, text: c.text, mentions: c.mentions } : { jid, text: c.text }), { key: { id: `out${sent.length}` } }),
     sendPresenceUpdate: async (t) => void presence.push(t),
     readMessages: async () => {},
   };
@@ -746,6 +746,35 @@ describe("grup observe & rangkuman", () => {
     const r = w.withMentions(G, "@Nana: 3, @nana casmana lagi, @Herlina: 2, @Alif R. Putra: 3, @Alif ambigu, @Nizar: 3, @Nanaku");
     expect(r.text).toBe("@100: 3, @100 lagi, @400: 2, @200: 3, @Alif ambigu, @Nizar: 3, @Nanaku");
     expect(r.mentions.sort()).toEqual(["100@lid", "200@lid", "400@lid"]);
+  });
+
+  test("grup aktif: jawaban kosong → reaksi, tag ke penanya dibuang, kuota harian, rahasia disensor", async () => {
+    let reply = "";
+    const { a, p, w, sent } = await setup(() => ({ text: reply }), { allowGroups: [G], groupActivePerDay: 3 });
+    (w as any).rememberMembers(G, [["200@lid", "Youhan"], ["300@lid", "Budi"]]);
+    // model memilih tidak menjawab → reaksi, bukan pesan "👍"
+    await w.handle(gmsg(YOUHAN, "@777 zenzenzense", { mention: "777@lid" }));
+    expect(sent.at(-1)).toEqual({ jid: G, text: "react:👍" });
+    // sapaan ke penanya dibuang, tag orang lain tetap
+    reply = "@Youhan, hasilnya 9. Tanya @Budi juga";
+    await w.handle(gmsg(YOUHAN, "@777 3x3?", { mention: "777@lid" }));
+    expect(sent.at(-1)).toMatchObject({ jid: G, text: "Hasilnya 9. Tanya @300 juga", mentions: ["300@lid"] });
+    // rahasia disensor sebelum dicatat & dikirim ke model
+    reply = "jangan kirim OTP";
+    await w.handle(gmsg(BUDI, "@777 kode OTP ku: 367912", { mention: "777@lid" }));
+    expect(JSON.stringify(p.reqs.at(-1)!.messages)).not.toContain("367912");
+    expect(JSON.stringify(a.h.db.query("SELECT text FROM group_log").all())).not.toContain("367912");
+    // kuota 3/hari habis → sekali pemberitahuan, lalu reaksi ⏳
+    const n = p.reqs.length;
+    await w.handle(gmsg(BUDI, "@777 lagi", { mention: "777@lid" }));
+    expect(sent.at(-1)!.text).toContain("Kuota tanya gua di grup ini hari ini udah habis (3x)");
+    await w.handle(gmsg(BUDI, "@777 lagi dong", { mention: "777@lid" }));
+    expect(sent.at(-1)).toEqual({ jid: G, text: "react:⏳" });
+    expect(p.reqs.length).toBe(n);
+    // pemilik tidak dihitung
+    reply = "siap";
+    await w.handle(gmsg(EVAN, "@777 halo", { mention: "777@lid" }));
+    expect(sent.at(-1)!.text).toBe("siap");
   });
 
   test("pesan ke grup: wantsAnswer & matchGroups", async () => {

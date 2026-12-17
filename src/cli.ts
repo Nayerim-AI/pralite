@@ -687,7 +687,7 @@ async function runAssistant(mode: "assistant" | "chat") {
     return [...new Set(a.cfg.telegram.allowUsers)].map((chatId) => () => t.send(chatId, text));
   };
   // WhatsApp: teks lengkap ke allowNumbers, teks singkat ke allowGroups (opt-in)
-  const waLifecycleSinks = (text: string, short: string) => {
+  const waLifecycleSinks = (text: string, short: string | undefined) => {
     const w = wa;
     const c = a.cfg.whatsapp;
     if (!w) return [] as Array<() => Promise<unknown>>;
@@ -695,8 +695,8 @@ async function runAssistant(mode: "assistant" | "chat") {
     // grup observe tidak pernah dikirimi pesan (bot diam di sana)
     const gnum = (g: string) => String(g).trim().replace(/@g\.us$/, "");
     const observe = new Set((c.observeGroups ?? []).map(gnum));
-    const groups = c.notifyLifecycleGroups ? [...new Set(c.allowGroups ?? [])].filter((g) => !observe.has(gnum(g))).map((g) => `wa:${g}`) : [];
-    return [...nums.map((id) => () => w.send(id, text)), ...groups.map((id) => () => w.send(id, short))];
+    const groups = c.notifyLifecycleGroups && short ? [...new Set(c.allowGroups ?? [])].filter((g) => !observe.has(gnum(g))).map((g) => `wa:${g}`) : [];
+    return [...nums.map((id) => () => w.send(id, text)), ...groups.map((id) => () => w.send(id, short!))];
   };
   if (token) {
     const { Telegram } = await import("./integrations/telegram.ts");

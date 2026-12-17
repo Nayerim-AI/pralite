@@ -25,8 +25,17 @@ export interface LogRow { gid: string; msg_id: string; at: number; user: string;
 
 let lastPurge = 0;
 /** `to` = ID (angka) yang di-mention atau dibalas pesannya — untuk mendeteksi pesan yang ditujukan ke seseorang */
+/**
+ * Sensor rahasia yang ditempel di grup (OTP, PIN, password, token) sebelum dicatat/dikirim ke model:
+ * kata kunci + nilai yang mengandung angka ("kode OTP ku: 367912", 'password saya "abc123"').
+ */
+const SECRET_RE = /\b((?:otp|pin|password|passwd|pass|pw|sandi|kata\s*sandi|token|kode(?:\s+(?:otp|verifikasi|akses|keamanan))?)(?:nya|ku|mu)?)\b((?:\s*(?:ku|saya|nya|gua|gw|aku|kamu|lu|mu))?\s*(?:adalah|:|=|is)?\s*)(["'“”]?)(?=[^\s"'“”]*\d)([^\s"'“”]{4,})/giu;
+export function redactSecrets(text: string): string {
+  return text.replace(SECRET_RE, (_m, k, mid, q) => `${k}${mid}${q}[disensor]`);
+}
+
 export function logGroupMessage(db: DB, r: { gid: string; id: string; at: number; user: string; alt?: string | null; name?: string | null; text: string; to?: string[] }, days = DEFAULT_LOG_DAYS) {
-  const text = r.text.trim().slice(0, 4000);
+  const text = redactSecrets(r.text.trim()).slice(0, 4000);
   if (!text) return;
   const to = [...new Set((r.to ?? []).filter(Boolean))];
   db.query("INSERT OR REPLACE INTO group_log (gid,msg_id,at,user,alt,name,text,to_ids) VALUES (?,?,?,?,?,?,?,?)").run(r.gid, r.id, r.at, r.user, r.alt ?? null, r.name ?? null, text, to.length ? ` ${to.join(" ")} ` : null);
@@ -42,7 +51,7 @@ export function setGroupMessageText(db: DB, gid: string, id: string, text: strin
 }
 
 export function editGroupMessage(db: DB, gid: string, id: string, text: string) {
-  db.query("UPDATE group_log SET text=? WHERE gid=? AND msg_id=?").run(`${text.trim().slice(0, 4000)} (diedit)`, gid, id);
+  db.query("UPDATE group_log SET text=? WHERE gid=? AND msg_id=?").run(`${redactSecrets(text.trim()).slice(0, 4000)} (diedit)`, gid, id);
 }
 
 export function deleteGroupMessage(db: DB, gid: string, id: string) {

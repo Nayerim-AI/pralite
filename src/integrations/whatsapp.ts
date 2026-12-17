@@ -24,7 +24,7 @@ import { pickButton, waButtons, waChunks, waFormat } from "./wa-format.ts";
 import { isImageMime, MAX_IMAGE_BYTES, saveImage, type ImageRef } from "../assistant/media.ts";
 import {
   autoReason, autoUsed, countAuto, countDigest, DEFAULT_DIGEST_PER_DAY, DEFAULT_LOG_DAYS, DEFAULT_SUMMARY_DAYS, deleteGroupMessage, deleteUserLog,
-  describeImage, digestUsed, editGroupMessage, groupAsk, groupDigest, groupLog, groupSubject, inQuietHours, knownNames, lastSpoke, loggedGroups,
+  describeImage, redactSecrets, digestUsed, editGroupMessage, groupAsk, groupDigest, groupLog, groupSubject, inQuietHours, knownNames, lastSpoke, loggedGroups,
   logGroupMessage, memberPref, memberPrefs, noLogIds, parseRange, setGroupMessageText, setGroupSubject, setMemberPref, setNoLog, summarizeDays,
   userLogStats, type MemberPref,
   isBotEcho,
@@ -70,6 +70,24 @@ export function waGroupAllowed(allow: string[] | undefined, jid: string): boolea
 export type GroupMode = "active" | "observe";
 
 /** angka ID (nomor/LID) dari daftar nomor config */
+/**
+ * buang sapaan "@<id>" orang-orang ini di baris pertama ("@Nana, hasilnya…", "Oke @Nana, betul") — balasan sudah
+ * mengutip pesannya. Isi lain (daftar "• @Nana: 3 kali", baris berikutnya) tidak disentuh.
+ */
+export function dropMentions(text: string, ids: string[]): string {
+  const alt = ids.map((u) => u.replace(/\D/g, "")).filter(Boolean).join("|");
+  if (!alt) return text;
+  const nl = text.indexOf("\n");
+  const first = nl < 0 ? text : text.slice(0, nl);
+  if (/^\s*[•\-*\d]/.test(first)) return text;
+  let line = first.replace(new RegExp(`(^|[ \\t(])@(?:${alt})(?![\\p{L}\\p{N}:])`, "gu"), "$1");
+  if (line === first) return text;
+  line = line.replace(/[ \t]+([,.!?])/g, "$1").replace(/^[ \t]*[,:][ \t]*/, "").replace(/[ \t]{2,}/g, " ").trim();
+  if (!line) return nl < 0 ? text : text.slice(nl + 1).replace(/^\n+/, "");
+  line = line[0].toUpperCase() + line.slice(1);
+  return nl < 0 ? line : line + text.slice(nl);
+}
+
 const digitsSet = (list: string[] | undefined) => new Set((list ?? []).map((n) => String(n).replace(/\D/g, "")).filter(Boolean));
 
 /**
@@ -699,6 +717,7 @@ export class WhatsApp {
     if (images.failed) text = `${text} (${images.failed} gambar gagal diambil${images.reason ? `: ${images.reason}` : ""})`.trim();
     if (!text && !images.refs.length) return;
     if (!text) text = "(mengirim gambar)";
+    text = redactSecrets(text);
     // reply ke pesan anggota lain + tag bot → sertakan pesan yang dibalas (pesan bot sendiri sudah ada di riwayat)
     const q = quotedOf(m);
     const qUser = parseJid(q?.participant)?.user;
@@ -725,12 +744,36 @@ export class WhatsApp {
       return this.send(chatId, "🧹 Oke, obrolan baru di grup ini.", undefined, m);
     }
     if (/^\/(help|start)\b/i.test(text)) return this.send(chatId, "Mention gua + pertanyaan (mis. “@bot cuaca Jakarta hari ini?”), atau reply pesan gua. /new — mulai obrolan baru.", undefined, m);
+    // kuota per grup per hari (pemilik tidak dihitung)
+    const askerIds = this.expand([parseJid(key.participant)?.user, parseJid(key.participantAlt)?.user].filter((u): u is string => !!u));
+    const owners = digitsSet(this.a.cfg.whatsapp.allowNumbers);
+    const limit = this.a.cfg.whatsapp.groupActivePerDay ?? 150;
+    if (limit > 0 && !askerIds.some((u) => owners.has(u))) {
+      const db = this.a.h.db;
+      const k = `gact:${gid}:${lastBoundary(Date.now(), this.a.tz, 0)}`;
+      const used = Number(kvGet(db, k) ?? 0);
+      kvSet(db, k, String(used + 1));
+      if (used >= limit) {
+        if (used === limit) return this.send(chatId, `Kuota tanya gua di grup ini hari ini udah habis (${limit}x). Besok lagi ya 🙏`, undefined, m);
+        return this.react(gid, key, "⏳");
+      }
+    }
     await this.typing(gid, async () => {
       const reply = await this.a.chat(chatId, `${this.groupRoster(gid)}${this.recentContext(gid, key.id)}[${who}]: ${text}`, "whatsapp_group", images.refs);
       if (!reply) return;
-      const { text: out, mentions } = this.withMentions(gid, reply);
+      // model memilih tidak menjawab → reaksi saja, bukan pesan "👍"
+      if (reply.trim() === "👍") return this.react(gid, key, "👍");
+      const r = this.withMentions(gid, reply);
+      // balasan sudah mengutip pesan penanya → tag ke penanya dibuang (notif dobel)
+      const out = dropMentions(r.text, askerIds);
+      const mentions = r.mentions.filter((j) => out.includes(`@${parseJid(j)?.user}`));
       await this.send(chatId, out, undefined, m, mentions);
     });
+  }
+
+  /** reaksi emoji ke pesan (best effort) */
+  private async react(jid: string, key: any, emoji: string) {
+    try { await this.sock?.sendMessage(jid, { react: { text: emoji, key } }); } catch {}
   }
 
   /** tombol di grup: hanya aksi reminder/todo, dan hanya untuk item milik grup ini */

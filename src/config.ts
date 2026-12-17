@@ -84,6 +84,8 @@ export interface Config {
     groupImagesPerDay?: number;
     /** catat juga grup yang belum dilayani (bot diam, tanpa deskripsi gambar/ringkasan harian) → riwayat sudah ada saat grup dinyalakan; pengaturan dashboard "mati" = tidak dicatat */
     logAllGroups?: boolean;
+    /** batas pertanyaan ke bot per grup aktif per hari (pemilik tidak dihitung); 0 = tanpa batas */
+    groupActivePerDay?: number;
     /** notif lifecycle asisten ke allowNumbers (teks lengkap: nyala, mau berhenti, mati mendadak). Default aktif */
     notifyLifecycle?: boolean;
     /** notif singkat ke allowGroups saat bot nyala / mau berhenti (berguna kalau anggota grup mengandalkan bot). Default mati */
@@ -207,7 +209,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
   telegram: { allowUsers: [], allowChats: [], notifyLifecycle: true },
-  whatsapp: { allowNumbers: [], allowGroups: [], observeGroups: [], autoGroups: true, groupLogDays: 7, groupDigestPerDay: 5, groupAutoMin: 15, groupQuietMin: 45, groupAutoPerDay: 2, groupQuietHours: [22, 7], groupSummaryDays: 90, groupImagesPerDay: 30, logAllGroups: true, enabled: true },
+  whatsapp: { allowNumbers: [], allowGroups: [], observeGroups: [], autoGroups: true, groupLogDays: 7, groupDigestPerDay: 5, groupAutoMin: 15, groupQuietMin: 45, groupAutoPerDay: 2, groupQuietHours: [22, 7], groupSummaryDays: 90, groupImagesPerDay: 30, logAllGroups: true, groupActivePerDay: 150, enabled: true },
   assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 20, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19, nagEveryMin: 10, nagMax: 3 },
   pricing: DEFAULT_PRICING,
   provider: {
