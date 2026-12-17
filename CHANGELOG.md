@@ -10,6 +10,8 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - **Mode observe grup WhatsApp + rangkuman lewat chat pribadi**: bot bisa diam total di grup (`whatsapp.observeGroups`, atau otomatis untuk grup yang berisi nomor `allowNumbers` — `whatsapp.autoGroups`, default aktif) dan hanya mencatat obrolan. Pemilik minta rangkuman lewat chat pribadi (tool `group_digest`); anggota grup yang tidak terdaftar boleh minta rangkuman grup yang dia ikuti dalam mode terbatas (`whatsapp.groupDigestPerDay`, default 5/hari). Patokan default: sejak peminta terakhir bicara di grup atau rangkuman terakhirnya.
 - Catatan obrolan grup (`group_log`, `whatsapp.groupLogDays`, default 7 hari) untuk semua grup yang dilayani; pesan ditarik/diedit ikut diperbarui. Di grup aktif, obrolan sebelum mention ikut sebagai konteks.
 - Observe grup lanjutan: tanya-jawab isi grup lewat chat pribadi; voice note/dokumen/gambar tercatat (gambar dideskripsikan model, `whatsapp.groupImagesPerDay`); ringkasan harian tersimpan untuk rentang panjang (`group_day`, `whatsapp.groupSummaryDays`); kiriman otomatis opt-in (**otomatis on**, **pantau …**) saat disebut/ketinggalan/kata kunci dibahas (`whatsapp.groupAutoMin`, `groupQuietMin`, `groupAutoPerDay`, `groupQuietHours`); alert "ada yang nyebut kamu" untuk pemilik; perintah privasi anggota (**data aku**, **jangan catat aku**, **catat aku lagi**, **hapus data aku**); pemilik dikabari saat bot masuk grup baru.
+- Mention ke bot di grup observe kini dibalas lewat chat pribadi orang yang memanggil (bot tetap diam di grup).
+- Rangkuman & jawaban grup lebih luwes: paham slang/candaan/balasan, boleh menyimpulkan wajar (ditandai "kayaknya"), kutipan harus persis; pemakaian LLM tercatat terpisah (`group_ask`, `group_day`, `group_image`).
 - Anggota grup dikenali dari metadata grup (nomor & LID), diperbarui saat bot masuk grup / anggota berubah. Kartu WhatsApp di dashboard menampilkan mode tiap grup.
 
 ### Perlu diperhatikan saat upgrade
@@ -17,6 +19,8 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Grup aktif (`allowGroups`) kini juga dicatat untuk rangkuman.
 
 ### Diperbaiki
+- Rangkuman untuk orang yang belum pernah ngomong di grup tidak lagi dibuka "Selama kamu ga bales", dan waktu mulainya tidak lebih awal dari awal catatan.
+- Rangkuman bot yang diteruskan/ditempel ke grup dan notif nyala/mati bot tidak lagi ikut dirangkum; mention ke bot tercatat sebagai "@Asisten".
 - Kabar proaktif (mis. hasil delegasi) untuk chat terminal `cli` tidak lagi dikirim ke API Telegram saat `pralite assistant` jalan dengan Telegram — sebelumnya gagal "chat not found" dan dicoba ulang tiap tick; sekarang dicetak ke log/konsol.
 
 ## [0.15.0] — 2026-12-15

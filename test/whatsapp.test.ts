@@ -599,18 +599,23 @@ describe("grup observe & rangkuman", () => {
     expect(waGroupMode({ ...wa, autoGroups: false }, "3@g.us", ["628111"])).toBeNull();
   });
 
-  test("grup berisi pemilik → observe otomatis: semua pesan dicatat, mention diabaikan, bot tidak pernah kirim ke grup", async () => {
+  test("grup berisi pemilik → observe otomatis: semua pesan dicatat, mention dibalas lewat chat pribadi, bot tidak pernah kirim ke grup", async () => {
     const { a, p, w, sent } = await setup();
     await w.handle(gmsg(BUDI, "besok deploy jam 9 ya"));
     await w.handle(gmsg(YOUHAN, "@777 rangkum dong", { mention: "777@lid" }));
     await w.handle(msg({ remoteJid: G, participant: "300@lid" }, undefined, { pushName: "Budi", message: { imageMessage: { mimetype: "image/jpeg", caption: "screenshot error" } } }));
-    expect(sent).toHaveLength(0);
-    expect(p.reqs).toHaveLength(0);
+    // mention ke bot: tidak dibalas di grup, tapi lewat chat pribadi yang memanggil
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.jid).toBe("628222@s.whatsapp.net");
+    expect(sent[0]!.text).toContain("Kamu manggil gua di grup *qzi-chiron*");
+    expect(sent[0]!.text).toContain("Budi bahas deploy");
+    expect(p.reqs).toHaveLength(1);
+    expect(String(p.reqs[0]!.messages.at(-1)!.content)).toContain("besok deploy jam 9");
     const rows = a.h.db.query("SELECT user, alt, name, text FROM group_log WHERE gid=? ORDER BY at, rowid").all(G) as any[];
-    expect(rows.map((r) => r.text)).toEqual(["besok deploy jam 9 ya", "@777 rangkum dong", "[gambar] screenshot error"]);
+    expect(rows.map((r) => r.text)).toEqual(["besok deploy jam 9 ya", "@Asisten rangkum dong", "[gambar] screenshot error"]);
     expect(rows[1]).toMatchObject({ user: "200", alt: "628222", name: "Youhan" });
     await expect(w.send(`wa:${G}`, "halo")).rejects.toThrow(/observe/);
-    expect(sent).toHaveLength(0);
+    expect(sent.filter((x) => x.jid === G)).toHaveLength(0);
 
     // grup lain tanpa pemilik → tidak dicatat
     await w.handle({ ...gmsg(BUDI, "rahasia grup asing"), key: { id: "x1", remoteJid: "5555@g.us", participant: "300@lid", fromMe: false } });
@@ -736,7 +741,7 @@ describe("grup observe & rangkuman", () => {
     expect(texts).toEqual(["besok deploy jam 9", "[voice note 1:15]", "[file: invoice.pdf]"]);
     await w.handle(msg({ remoteJid: "200@lid", remoteJidAlt: "628222@s.whatsapp.net" }, "kapan deploy?", { pushName: "Youhan" }));
     expect(sent.at(-1)!.text).toContain("Budi bilang deploy besok");
-    expect(String(p.reqs.at(-1)!.system)).toContain("HANYA berdasarkan catatan");
+    expect(String(p.reqs.at(-1)!.system)).toContain("berdasarkan catatan obrolan");
     expect(String(p.reqs.at(-1)!.messages.at(-1)!.content)).toContain("PERTANYAAN: kapan deploy?");
   });
 
@@ -845,6 +850,32 @@ describe("grup observe & rangkuman", () => {
     a.out = async (chat: string, text: string) => void outs.push({ chat, text });
     await (w as any).announceGroup(G);
     expect(outs[0]?.text).toContain("Bot dimasukkan ke grup **qzi-chiron**");
+  });
+
+  test("rangkuman bot yang diteruskan/ditempel & notif nyala-mati tidak ikut dirangkum; pembuka untuk yang belum pernah ngomong", async () => {
+    const { a, p, w, sent } = await setup();
+    const { logGroupMessage, isBotEcho, ECHO_MARK } = await import("../src/assistant/group-log.ts");
+    expect(isBotEcho("Selama kamu ga bales (sejak 20:51), di grup *X* ada…")).toBe(true);
+    expect(isBotEcho("*qzi-chiron* — Obrolannya terjadi hari Rabu", "qzi-chiron")).toBe(true);
+    expect(isBotEcho("rangkuman meeting kemarin: oke")).toBe(false);
+    const t = Date.now() - 3600_000;
+    logGroupMessage(a.h.db, { gid: G, id: "b1", at: t, user: "bot", name: "Asisten", text: "🟢 Bot nyala lagi (berhenti 3 detik)." }, 7);
+    await w.handle(gmsg(BUDI, "deploy jam 9", { at: t + 60_000 }));
+    await w.handle(gmsg(EVAN, "Selama kamu ga bales (sejak 20:51), di grup *qzi-chiron* ada pembahasan berikut: • Budi deploy", { at: t + 120_000 }));
+    expect((a.h.db.query("SELECT text FROM group_log WHERE user='100'").get() as any).text).toBe(ECHO_MARK);
+    // Budi (300) belum pernah tanya & YOUHAN belum pernah ngomong → pembuka netral, dimulai dari awal catatan
+    await w.handle(msg({ remoteJid: "200@lid", remoteJidAlt: "628222@s.whatsapp.net" }, "ada apa?", { pushName: "Youhan" }));
+    const input = String(p.reqs.at(-1)!.messages.at(-1)!.content);
+    expect(input).toContain("deploy jam 9");
+    expect(input).not.toContain("Bot nyala");
+    expect(input).not.toContain("Selama kamu");
+    expect(input).not.toContain(ECHO_MARK);
+    expect(sent.at(-1)!.text).toStartWith("Rangkuman grup *qzi-chiron* sejak");
+    expect(sent.at(-1)!.text).not.toContain("ga bales");
+    // tanya-jawab tercatat terpisah di llm_calls
+    await w.handle(msg({ remoteJid: "200@lid", remoteJidAlt: "628222@s.whatsapp.net" }, "kapan deploy?", { pushName: "Youhan" }));
+    const purposes = (a.h.db.query("SELECT purpose FROM llm_calls ORDER BY id").all() as any[]).map((r) => r.purpose);
+    expect(purposes).toEqual(["group_digest", "group_ask"]);
   });
 });
 

@@ -26,6 +26,8 @@ import {
   describeImage, digestUsed, editGroupMessage, groupAsk, groupDigest, groupLog, groupSubject, inQuietHours, knownNames, lastSpoke, loggedGroups,
   logGroupMessage, memberPref, memberPrefs, noLogIds, parseRange, setGroupMessageText, setGroupSubject, setMemberPref, setNoLog, summarizeDays,
   userLogStats, type MemberPref,
+  isBotEcho,
+  ECHO_MARK,
 } from "../assistant/group-log.ts";
 import { lastBoundary } from "../time.ts";
 
@@ -491,10 +493,11 @@ export class WhatsApp {
   /** "@<id>" di teks → "@Nama" kalau nama anggota itu pernah terlihat */
   private readableMentions(gid: string, text: string, m: any, skip: string[] = []): string {
     const members = this.members(gid);
+    const me = this.myIds();
     for (const j of mentionedJids(m)) {
       const u = parseJid(j)?.user;
       if (!u || skip.includes(u)) continue;
-      const name = members[u]?.name;
+      const name = me.includes(u) ? "Asisten" : members[u]?.name;
       if (name) text = text.split(`@${u}`).join(`@${name}`);
     }
     return text;
@@ -520,6 +523,8 @@ export class WhatsApp {
     if (kind === "file" && msg.documentMessage?.fileName) kind = `file: ${String(msg.documentMessage.fileName).slice(0, 80)}`;
     let text = body ? (kind && kind !== "file" ? `[${kind}] ${body}` : body) : kind ? `[${kind}]` : null;
     if (!text) return;
+    // rangkuman/jawaban bot yang diteruskan/ditempel ke grup → penanda saja (supaya tidak dirangkum ulang)
+    if (body && isBotEcho(body, this.groupNames.get(gid))) text = ECHO_MARK;
     text = this.readableMentions(gid, text, m);
     const me = this.myIds();
     const q = quotedOf(m);
@@ -590,7 +595,11 @@ export class WhatsApp {
     if (allowed) {
       try { this.logIncoming(gid, m); } catch (e: any) { this.a.h.bus.emit("whatsapp.error", {}, { error: `catatan grup: ${e?.message ?? e}` }); }
     }
-    if (mode === "observe") return;
+    if (mode === "observe") {
+      // bot tetap diam di grup; yang memanggil dibalas lewat chat pribadi
+      if (this.mentionsMe(m)) await this.observeMention(gid, m).catch((e) => this.a.h.bus.emit("whatsapp.error", {}, { error: `mention grup observe: ${e?.message ?? e}` }));
+      return;
+    }
     if (!this.mentionsMe(m)) {
       if (allowed && key.participant && imageInfo(m.message)) {
         const list = (this.pendingImages.get(gid) ?? []).filter((x) => Date.now() - x.at < PENDING_IMAGE_MS).slice(-7);
@@ -827,6 +836,7 @@ export class WhatsApp {
         "Yang bisa kamu minta di sini:",
         "• **ada apa di grup?**, **rangkum kemarin**, **rangkum 3 jam terakhir** — rangkuman (tanpa rentang = sejak kamu terakhir ngomong di grup)",
         "• tanya langsung, mis. **kapan meeting sama klien?**, **tugas aku apa aja?**, **link figma kemarin mana?**",
+        "• atau mention gua di grup (mis. **@Asisten ada apa?**) — gua bales lewat chat ini",
         ...(autoPer > 0 ? [
           "• **otomatis on** — gua DM rangkuman kalau ada yang nyebut/bales kamu atau kamu ketinggalan banyak chat",
           "• **pantau server, invoice** — gua kabarin kalau kata itu dibahas",
@@ -908,33 +918,67 @@ export class WhatsApp {
       return reply(`Grup yang mana?\n${groups.map((g, i) => `${i + 1}. ${g.subject}`).join("\n")}\n\nBalas dengan angka.`);
     }
     try { kvSet(db, pickKey, ""); } catch {}
+    return this.answerMember({ chatId, typingJid: key.remoteJid, who, ids, name, target, text, perDay });
+  }
+
+  /** rangkuman atau jawaban soal satu grup untuk satu orang (dengan kuota harian kalau perDay diisi) */
+  private async answerMember(o: { chatId: string; typingJid: string; who: string; ids: string[]; name?: string; target: { gid: string; subject: string }; text: string; perDay?: number; head?: string; spokeBefore?: number }): Promise<boolean> {
+    const db = this.a.h.db;
+    const { chatId, who, ids, name, target, text, perDay } = o;
     const day = String(lastBoundary(Date.now(), this.a.tz, 0));
-    const used = digestUsed(db, who, day);
-    if (used >= perDay) {
-      // cukup sekali diberi tahu per hari; selebihnya diam (hemat & anti-spam)
-      if (used === perDay) {
-        countDigest(db, who, day);
-        return reply(`Batas permintaan hari ini sudah habis (${perDay}x/hari). Coba lagi besok ya.`);
+    if (perDay !== undefined) {
+      const used = digestUsed(db, who, day);
+      if (used >= perDay) {
+        // cukup sekali diberi tahu per hari; selebihnya diam (hemat & anti-spam)
+        if (used === perDay) {
+          countDigest(db, who, day);
+          await this.send(chatId, `${o.head ?? ""}Batas permintaan hari ini sudah habis (${perDay}x/hari). Coba lagi besok ya.`);
+        }
+        return true;
       }
-      return true;
     }
     const since = parseRange(text, Date.now(), lastBoundary(Date.now(), this.a.tz, 0));
-    const ask = wantsAnswer(text, target.subject);
-    await this.typing(key.remoteJid, async () => {
+    const ask = !!text.trim() && wantsAnswer(text, target.subject);
+    await this.typing(o.typingJid, async () => {
       let out: string;
       try {
         out = ask
-          ? await groupAsk(this.a, { gid: target!.gid, subject: target!.subject, question: text, ids, name })
-          : await groupDigest(this.a, { gid: target!.gid, subject: target!.subject, ids, who, name, since });
-        countDigest(db, who, day);
+          ? await groupAsk(this.a, { gid: target.gid, subject: target.subject, question: text, ids, name })
+          : await groupDigest(this.a, { gid: target.gid, subject: target.subject, ids, who, name, since, spokeBefore: o.spokeBefore });
+        if (perDay !== undefined) countDigest(db, who, day);
       } catch (e: any) {
         this.a.h.bus.emit("whatsapp.error", {}, { error: `${ask ? "tanya" : "rangkuman"} grup: ${e?.message ?? e}` });
         out = `⚠ Maaf, gagal ${ask ? "jawab" : "bikin rangkuman"} sekarang. Coba lagi sebentar lagi.`;
       }
-      await this.send(chatId, out);
+      await this.send(chatId, (o.head ?? "") + out);
     });
     this.a.h.bus.emit(ask ? "whatsapp.group_ask" : "whatsapp.group_digest", {}, { group: target.gid, for: who });
     return true;
+  }
+
+  /** di-mention di grup observe → jawab lewat chat pribadi orang itu (teks setelah mention = permintaannya) */
+  private async observeMention(gid: string, m: any) {
+    const key = m.key ?? {};
+    const user = parseJid(key.participant)?.user;
+    if (!user) return;
+    const alt = parseJid(key.participantAlt)?.user ?? null;
+    const pnUser = [key.participant, key.participantAlt].map(parseJid).find(isPn)?.user;
+    const chatJid = pnUser ? `${pnUser}@s.whatsapp.net` : `${user}@lid`;
+    const ids = this.expand([user, ...(alt ? [alt] : [])]);
+    const cfg = this.a.cfg.whatsapp;
+    const owner = ids.some((u) => digitsSet(cfg.allowNumbers).has(u));
+    const perDay = owner ? undefined : (cfg.groupDigestPerDay ?? DEFAULT_DIGEST_PER_DAY);
+    if (perDay !== undefined && perDay <= 0) return;
+    if (!owner && noLogIds(this.a.h.db).has(user)) return;
+    const subject = (await this.groupName(gid)) || "grup";
+    const me = this.myIds();
+    const text = me.reduce((t, u) => t.split(`@${u}`).join(" "), messageText(m) ?? "").replace(/\s+/g, " ").trim();
+    const name = m.pushName ? String(m.pushName).slice(0, 40) : undefined;
+    await this.answerMember({
+      chatId: `wa:${chatJid}`, typingJid: chatJid, who: owner ? "owner" : chatJid.split("@")[0]!, ids, name, target: { gid, subject }, text, perDay,
+      spokeBefore: Number(m.messageTimestamp ?? 0) * 1000 || Date.now(),
+      head: `Kamu manggil gua di grup **${subject}** — di sana gua cuma nyimak, jadi balesnya di sini ya.\n\n`,
+    });
   }
 
   /**
