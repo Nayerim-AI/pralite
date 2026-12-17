@@ -169,6 +169,7 @@ pralite logout whatsapp                        # hapus sesi lokal
   - anggota grup yang nomornya **tidak** di `allowNumbers`: boleh chat pribadi ke bot dalam **mode terbatas** — hanya rangkuman grup yang dia ikuti, tanpa tool lain/memori pemilik, maks `whatsapp.groupDigestPerDay` kali per hari (default 5; 0 = matikan). Ikut beberapa grup → bot menanyakan grup yang mana.
   - Tanpa rentang ("kemarin", "3 jam", "hari ini", "seminggu"), rangkuman dimulai sejak peminta terakhir bicara di grup itu atau rangkuman terakhirnya.
   - Di grup aktif, obrolan sejak bot terakhir dipanggil (maks 15 pesan, 3 jam) ikut sebagai konteks saat bot di-mention.
+  - Di grup aktif, bot juga tahu nama & jumlah anggota grup ("disini ada siapa aja?") dan bisa tanya/rangkum isi obrolan grup itu sendiri lewat `group_digest` (hanya grup tempat ia ditanya).
   - Bot mencatat isi obrolan grup: beri tahu anggota grup bahwa ada bot di sana.
   - **Tanya isi grup**: selain rangkuman, bisa tanya langsung ("kapan deploy?", "link figma yang dikirim Budi kemarin") — dijawab hanya dari catatan grup (pemilik lewat `group_digest` dengan `question`; anggota cukup chat pertanyaannya).
   - **Media**: voice note tercatat sebagai `[voice note M:SS]` (belum ditranskrip), dokumen sebagai `[file: nama]`, gambar dideskripsikan singkat oleh model (`[gambar: …]`, maks `whatsapp.groupImagesPerDay` gambar per grup per hari, default 30; 0 = matikan).
