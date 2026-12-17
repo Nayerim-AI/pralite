@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { account } from "../src/agent/loop.ts";
@@ -219,6 +219,18 @@ describe("koneksi", () => {
     expect(rep.sessions[0]).toMatchObject({ channel: "telegram", chat_id: "42", open: true, messages: 2 });
     expect(rep.sessions[0].tokens).toBeGreaterThan(0);
 
+    // mode grup WhatsApp dari dashboard menimpa mode config di laporan
+    const { setGroupSetting } = await import("../src/wa-groups.ts");
+    setChannelState(a.h.db, "whatsapp", { status: "online", groups: [{ id: "1@g.us", subject: "A", mode: "observe", configMode: "observe", allowed: true }, { id: "2@g.us", subject: "B", mode: null, allowed: false }] });
+    setGroupSetting(h.cfg.homeDir, "1@g.us", "active");
+    setGroupSetting(h.cfg.homeDir, "2@g.us", "observe");
+    let groups = channelsReport(h).channels.find((c) => c.id === "whatsapp")!.groups!;
+    expect(groups).toMatchObject([{ id: "1@g.us", mode: "active", configMode: "observe", setting: "active" }, { id: "2@g.us", mode: "observe", configMode: null, setting: "observe" }]);
+    setGroupSetting(h.cfg.homeDir, "1@g.us", null);
+    setGroupSetting(h.cfg.homeDir, "2@g.us", "off");
+    groups = channelsReport(h).channels.find((c) => c.id === "whatsapp")!.groups!;
+    expect(groups).toMatchObject([{ id: "1@g.us", mode: "observe", setting: null }, { id: "2@g.us", mode: null, allowed: false, setting: "off" }]);
+
     setChannelState(a.h.db, "telegram", { status: "error", detail: "HTTP 401" });
     expect(getChannelState(a.h.db, "telegram")).toMatchObject({ status: "error", detail: "HTTP 401", bot: "@bot_test" });
     setChannelState(a.h.db, "telegram", { status: "online" });
@@ -281,6 +293,13 @@ describe("gateway", () => {
     const ch = await (await fetch(`${base}/api/channels`)).json();
     expect(ch.channels.map((c: any) => c.id)).toEqual(["dashboard", "telegram", "whatsapp", "discord", "cli"]);
     expect((await fetch(`${base}/api/usage/report?source=nope`)).status).toBe(400);
+    const setG = (body: any) => fetch(`${base}/api/whatsapp/group`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect((await setG({ id: "bukan-grup", mode: "observe" })).status).toBe(400);
+    expect((await setG({ id: "9@g.us", mode: "galak" })).status).toBe(400);
+    expect((await setG({ id: "9@g.us", mode: "observe" })).status).toBe(200);
+    expect(JSON.parse(readFileSync(join(h.cfg.homeDir, "wa-groups.json"), "utf8"))).toEqual({ "9@g.us": "observe" });
+    expect((await setG({ id: "9@g.us", mode: null })).status).toBe(200);
+    expect(JSON.parse(readFileSync(join(h.cfg.homeDir, "wa-groups.json"), "utf8"))).toEqual({});
     // pantauan
     const ov = await (await fetch(`${base}/api/overview`)).json();
     expect(ov.goals.total).toBe(0);

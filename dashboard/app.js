@@ -405,7 +405,7 @@ const inspector = createInspectorController({
   onClose: () => togglePanel(false),
 });
 
-const usage = createUsageController({ get, esc, toast: (e) => toast(e) });
+const usage = createUsageController({ get, api, esc, toast: (e) => toast(e) });
 const pages = createPages({ toast: (e) => toast(e), usage, openGoal: (id) => go(`goal/${id}`), modelCtl, onToggleInspector: () => togglePanel() });
 $("#slModel").onclick = () => go("sistem");
 $("#slModel").style.cursor = "pointer";

@@ -13,6 +13,7 @@
  *   Pilihan hanya berlaku untuk pesan bot terakhir di chat itu.
  * - Koneksi putus → sambung ulang otomatis (backoff); logout dari HP → berhenti, status channel error.
  */
+import { readGroupSettings, type GroupSetting } from "../wa-groups.ts";
 import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Assistant, Button } from "../assistant/assistant.ts";
@@ -75,7 +76,10 @@ const digitsSet = (list: string[] | undefined) => new Set((list ?? []).map((n) =
  * Mode grup: observeGroups → observe (diam, hanya mencatat); allowGroups → active (menjawab mention);
  * selain itu, kalau autoGroups aktif dan salah satu anggotanya ada di allowNumbers → observe. null = tidak dilayani.
  */
-export function waGroupMode(wa: Pick<Config["whatsapp"], "allowNumbers" | "allowGroups" | "observeGroups" | "autoGroups">, gid: string, members?: Iterable<string>): GroupMode | null {
+export function waGroupMode(wa: Pick<Config["whatsapp"], "allowNumbers" | "allowGroups" | "observeGroups" | "autoGroups">, gid: string, members?: Iterable<string>, settings?: Record<string, GroupSetting>): GroupMode | null {
+  // diatur dari dashboard (wa-groups.json) → menang atas config
+  const set = settings?.[gid];
+  if (set) return set === "off" ? null : set;
   if (waGroupAllowed(wa.observeGroups, gid)) return "observe";
   if (waGroupAllowed(wa.allowGroups, gid)) return "active";
   if (wa.autoGroups === false || !members) return null;
@@ -407,8 +411,11 @@ export class WhatsApp {
   /** daftar grup + mode di status channel (dashboard) */
   private publishGroups() {
     const groups = [...this.groupNames.entries()].map(([id, subject]) => {
-      const mode = waGroupMode(this.a.cfg.whatsapp, id, this.groupInfo.get(id)?.members);
-      return { id, subject, mode, allowed: !!mode };
+      const members = this.groupInfo.get(id)?.members;
+      const mode = waGroupMode(this.a.cfg.whatsapp, id, members, this.groupSettings());
+      // mode menurut config saja (tanpa pengaturan dashboard) → dashboard bisa menampilkan "ikut config (…)"
+      const configMode = waGroupMode(this.a.cfg.whatsapp, id, members);
+      return { id, subject, mode, configMode, allowed: !!mode };
     });
     try { setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, groups }); } catch {}
   }
@@ -450,7 +457,7 @@ export class WhatsApp {
     const name = this.groupNames.get(gid) || gid;
     const what = mode === "observe" ? "mode **observe** (diam, mencatat obrolan)" : mode === "active" ? "mode **aktif** (menjawab mention, mencatat obrolan)" : "**tidak dilayani** (diabaikan, tidak dicatat)";
     this.a.h.bus.emit("whatsapp.group_joined", {}, { group: gid, subject: name, mode });
-    await this.a.out(chat, `📥 Bot dimasukkan ke grup **${name}** — ${what}.\nID: ${gid}\nAtur lewat whatsapp.observeGroups / allowGroups di config.`);
+    await this.a.out(chat, `📥 Bot dimasukkan ke grup **${name}** — ${what}.\nID: ${gid}\nUbah mode di dashboard (halaman sistem → kartu WhatsApp → grup) atau config.`);
   }
 
   private async groupName(jid: string): Promise<string> {
@@ -461,9 +468,16 @@ export class WhatsApp {
     return this.groupNames.get(jid) ?? "";
   }
 
+  /** mode grup yang diatur dari dashboard (dibaca ulang kalau file berubah) */
+  private groupSettings(): Record<string, GroupSetting> {
+    return readGroupSettings(this.a.cfg.homeDir);
+  }
+
   /** mode grup ini (lihat waGroupMode); anggota diambil dari metadata kalau perlu (di-cache) */
   async groupMode(gid: string): Promise<GroupMode | null> {
     const wa = this.a.cfg.whatsapp;
+    const settings = this.groupSettings();
+    if (settings[gid]) return waGroupMode(wa, gid, undefined, settings);
     const fixed = waGroupMode(wa, gid);
     if (fixed || wa.autoGroups === false || !digitsSet(wa.allowNumbers).size) return fixed;
     const info = this.groupInfo.get(gid);
@@ -1038,7 +1052,7 @@ export class WhatsApp {
     const jid = chatId.replace(/^wa:/, "");
     const group = isGroupJid(jid);
     // grup observe: bot tidak pernah bicara di sana (apa pun sumbernya: reminder, notif lifecycle, dashboard)
-    if (group && waGroupMode(this.a.cfg.whatsapp, jid, this.groupInfo.get(jid)?.members) === "observe")
+    if (group && waGroupMode(this.a.cfg.whatsapp, jid, this.groupInfo.get(jid)?.members, this.groupSettings()) === "observe")
       return Promise.reject(new Error("grup ini mode observe — bot tidak mengirim pesan ke grup"));
     // grup: angka hanya terbaca kalau me-reply pesan ini (pesan tanpa tag/reply diabaikan bot)
     const b = waButtons(buttons, group ? "Reply pesan ini dengan angka:" : undefined);

@@ -5,6 +5,7 @@
  * Telegram & heartbeat asisten di DB asisten, Discord di DB workspace yang menjalankan `serve`.
  * Dashboard membaca keduanya → bisa melihat proses `pralite assistant` yang terpisah.
  */
+import { readGroupSettings, type GroupSetting } from "./wa-groups.ts";
 import { kvGet, kvSet, type DB } from "./db.ts";
 import type { Harness } from "./harness.ts";
 import { AuthStore } from "./providers/auth-store.ts";
@@ -25,6 +26,16 @@ export interface ChannelState {
 const lastWrite = new WeakMap<DB, Map<string, number>>();
 
 /** tulis status channel; `throttleMs` untuk update rutin (poll sukses) supaya tidak menulis tiap detik */
+/** grup dari status WhatsApp + pengaturan dashboard terbaru (status proses asisten bisa tertinggal ±30 dtk) */
+function withGroupSettings(groups: any[], settings: Record<string, GroupSetting>) {
+  return groups.map((g) => {
+    const configMode = g.configMode !== undefined ? g.configMode : g.mode;
+    const setting = settings[g.id] ?? null;
+    const mode = setting ? (setting === "off" ? null : setting) : configMode;
+    return { ...g, configMode, setting, mode, allowed: !!mode };
+  });
+}
+
 export function setChannelState(db: DB, id: string, s: Omit<ChannelState, "at">, throttleMs = 0) {
   const key = `${id}:${s.status}`;
   const last = lastWrite.get(db) ?? new Map<string, number>();
@@ -91,7 +102,7 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
       status: h.cfg.whatsapp.enabled === false ? "offline" : status(waConfigured, wa, assistantAlive), bot: wa?.bot, detail: wa?.detail,
       lastSeen: wa?.at ?? null, allowUsers: h.cfg.whatsapp.allowNumbers.length || undefined,
       rejected: wa?.rejected ?? undefined, rejectedGroup: wa?.rejectedGroup ?? undefined,
-      groups: Array.isArray(wa?.groups) ? wa!.groups : undefined, allowGroups: h.cfg.whatsapp.allowGroups?.length || undefined,
+      groups: Array.isArray(wa?.groups) ? withGroupSettings(wa!.groups, readGroupSettings(h.cfg.homeDir)) : undefined, allowGroups: h.cfg.whatsapp.allowGroups?.length || undefined,
       hint: !waConfigured ? "pralite login whatsapp --phone <nomor-bot>"
         : h.cfg.whatsapp.enabled === false ? "whatsapp.enabled=false di config"
         : !assistantAlive ? "proses `pralite assistant` tidak jalan (systemctl status pralite-assistant)"

@@ -877,6 +877,28 @@ describe("grup observe & rangkuman", () => {
     const purposes = (a.h.db.query("SELECT purpose FROM llm_calls ORDER BY id").all() as any[]).map((r) => r.purpose);
     expect(purposes).toEqual(["group_digest", "group_ask"]);
   });
+
+  test("mode grup dari dashboard (wa-groups.json) menimpa config & berlaku tanpa restart", async () => {
+    const { a, w, sent } = await setup();
+    const { setGroupSetting } = await import("../src/wa-groups.ts");
+    const { waGroupMode } = await import("../src/integrations/whatsapp.ts");
+    expect(waGroupMode({ allowNumbers: [], allowGroups: ["1@g.us"] }, "1@g.us", [], { "1@g.us": "observe" })).toBe("observe");
+    expect(waGroupMode({ allowNumbers: [], allowGroups: ["1@g.us"] }, "1@g.us", [], { "1@g.us": "off" })).toBeNull();
+    // G otomatis observe (ada pemilik) → dimatikan dari dashboard: tidak dicatat
+    setGroupSetting(a.cfg.homeDir, G, "off");
+    await w.handle(gmsg(BUDI, "jangan dicatat"));
+    expect((a.h.db.query("SELECT COUNT(*) n FROM group_log").get() as any).n).toBe(0);
+    // → observe: dicatat, mention dibalas lewat DM
+    setGroupSetting(a.cfg.homeDir, G, "observe");
+    await w.handle(gmsg(BUDI, "dicatat"));
+    expect((a.h.db.query("SELECT COUNT(*) n FROM group_log").get() as any).n).toBe(1);
+    await expect(w.send(`wa:${G}`, "halo")).rejects.toThrow(/observe/);
+    // → aktif: bot boleh kirim ke grup
+    setGroupSetting(a.cfg.homeDir, G, "active");
+    expect(await w.groupMode(G)).toBe("active");
+    await w.send(`wa:${G}`, "halo");
+    expect(sent.at(-1)).toMatchObject({ jid: G, text: "halo" });
+  });
 });
 
 describe("rangkuman grup: rapikan keluaran model", () => {

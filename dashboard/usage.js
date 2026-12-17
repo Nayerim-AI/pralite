@@ -39,9 +39,11 @@ const CH_ICON = { dashboard: "▣", telegram: "✈", whatsapp: "✆", whatsapp_g
 const ST_LABEL = { online: "online", offline: "offline", error: "error", not_configured: "belum diatur", idle: "siap" };
 const ST_CLASS = { online: "ok", offline: "warn", error: "err", not_configured: "", idle: "" };
 const KIND_LABEL = { chat: "chat asisten", work: "kerja (bead)", plan: "rencana", review: "review", followup: "follow-up", heartbeat: "heartbeat", "-": "lainnya" };
-const PURPOSE_LABEL = { main: "", compact: "kompaksi", session_summary: "ringkasan sesi", legacy: "data lama" };
+const PURPOSE_LABEL = { main: "", compact: "kompaksi", session_summary: "ringkasan sesi", legacy: "data lama", group_digest: "rangkuman grup", group_ask: "tanya isi grup", group_day: "ringkasan harian grup", group_image: "gambar grup" };
+const GMODE_LABEL = { active: "aktif — jawab kalau di-mention", observe: "observe — diam, mencatat", off: "mati — diabaikan" };
+const GMODE_SHORT = { active: "aktif", observe: "observe", off: "mati" };
 
-export function createUsageController({ get, esc, toast }) {
+export function createUsageController({ get, api, esc, toast }) {
   const U = { days: Number(localStorage.getItem("pralite.usage.days") || 7), source: "all", metric: "tokens", tab: "ringkasan", model: "" };
   let report = null;
   let runs = [];
@@ -234,10 +236,29 @@ export function createUsageController({ get, esc, toast }) {
     try {
       const r = await get("/api/channels");
       if (r.error) throw new Error(r.error);
+      const open = body.querySelector("details.c-groups")?.open;
+      if (body.querySelector("select[data-wa-group]:focus")) return; // jangan ganggu yang sedang memilih
       body.innerHTML = connHtml(r);
+      if (open) body.querySelector("details.c-groups")?.setAttribute("open", "");
     } catch (e) {
       body.innerHTML = `<p class="err-msg">gagal memuat: ${esc(e.message)}</p>`;
     }
+  }
+
+  function groupsHtml(groups) {
+    const icon = (m) => (m === "observe" ? "👁" : m === "active" ? "✓" : "·");
+    const rows = [...groups]
+      .sort((a, b) => (a.subject || "").localeCompare(b.subject || ""))
+      .map((g) => {
+        const def = `ikut config (${GMODE_SHORT[g.configMode ?? "off"]})`;
+        const opts = [["", def], ...Object.entries(GMODE_LABEL)].map(([v, l]) => `<option value="${v}"${(g.setting ?? "") === v ? " selected" : ""}>${esc(l)}</option>`).join("");
+        return `<div class="c-group"><span>${icon(g.mode ?? "off")} ${esc(g.subject || "(tanpa nama)")} <code>${esc(g.id)}</code></span>
+          <select data-wa-group="${esc(g.id)}" aria-label="mode grup ${esc(g.subject || g.id)}">${opts}</select></div>`;
+      })
+      .join("");
+    const n = (m) => groups.filter((g) => (g.mode ?? "off") === m).length;
+    return `<details class="small c-groups"><summary>${groups.length} grup · ${n("active")} aktif · ${n("observe")} observe</summary>${rows}
+      <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-groups.json</code>). "ikut config" = <code>whatsapp.allowGroups</code> / <code>observeGroups</code>, atau observe otomatis kalau ada nomor <code>allowNumbers</code> di grup.</div></details>`;
   }
 
   function connHtml(r) {
@@ -250,7 +271,7 @@ export function createUsageController({ get, esc, toast }) {
         ${c.hint ? `<div class="small c-hint">${esc(c.hint)}</div>` : ""}
         ${c.rejected ? `<div class="small muted">ditolak terakhir: ${esc(c.rejected)}</div>` : ""}
         ${c.rejectedGroup ? `<div class="small muted">grup belum diizinkan: ${esc(c.rejectedGroup)}</div>` : ""}
-        ${c.groups?.length ? `<details class="small"><summary>${c.groups.length} grup</summary>${c.groups.map((g) => `<div>${g.mode === "observe" ? "👁" : g.allowed ? "✓" : "·"} ${esc(g.subject || "(tanpa nama)")} <code>${esc(g.id)}</code>${g.mode ? ` <span class="muted">${g.mode === "observe" ? "observe (diam, mencatat)" : "aktif"}</span>` : ""}</div>`).join("")}<div class="muted">aktif: <code>whatsapp.allowGroups</code> · observe: <code>whatsapp.observeGroups</code>, atau otomatis kalau ada nomor <code>allowNumbers</code> di grup</div></details>` : ""}
+        ${c.groups?.length ? groupsHtml(c.groups) : ""}
       </div>`)
       .join("");
     const a = r.assistant;
@@ -317,6 +338,19 @@ export function createUsageController({ get, esc, toast }) {
       if (t.dataset.cSes) return openSession(t.dataset.cSes);
       if (t.dataset.cReload !== undefined) return loadConn();
     } catch (e) { toast?.(e); }
+  });
+  cdlg.addEventListener("change", async (ev) => {
+    const sel = ev.target.closest?.("select[data-wa-group]");
+    if (!sel) return;
+    sel.disabled = true;
+    try {
+      await api("/api/whatsapp/group", { id: sel.dataset.waGroup, mode: sel.value || null });
+      sel.blur();
+      await loadConn();
+    } catch (e) {
+      toast?.(e);
+      sel.disabled = false;
+    }
   });
   cdlg.addEventListener("keydown", (ev) => {
     const tr = ev.target.closest?.("tr[data-c-ses]");

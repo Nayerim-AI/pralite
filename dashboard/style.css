@@ -859,6 +859,10 @@ dialog.wide { width: min(1120px, 96vw); }
 .c-st .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
 .c-card.ok { border-color: var(--ok-line); } .c-card.ok .c-st { color: var(--green); } .c-card.ok .dot { background: var(--green); }
 .c-card.warn { border-color: var(--amber-line); } .c-card.warn .c-st { color: var(--amber); } .c-card.warn .dot { background: var(--amber); }
+.c-group { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+.c-group code { opacity: .6; font-size: .9em; }
+.c-group select { max-width: 100%; }
+.c-groups summary { cursor: pointer; }
 .c-card.err { border-color: var(--red-line); } .c-card.err .c-st { color: var(--red); } .c-card.err .dot { background: var(--red); }
 .c-hint { color: var(--amber); }
 .ok-t { color: var(--green); } .warn-t { color: var(--amber); }
