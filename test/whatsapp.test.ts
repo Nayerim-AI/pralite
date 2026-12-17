@@ -740,6 +740,14 @@ describe("grup observe & rangkuman", () => {
     expect(input).toContain("group_digest");
   });
 
+  test("withMentions: nama lengkap, nama sebagian (unik), tidak dikenal tetap teks", async () => {
+    const { w } = await setup();
+    (w as any).rememberMembers(G, [["100@lid", "Nana Casmana Ade Wikarta"], ["628100@s.whatsapp.net", "Nana Casmana Ade Wikarta"], ["200@lid", "Alif R. Putra"], ["300@lid", "Alif Rahman"], ["400@lid", "Herlina Risma"]]);
+    const r = w.withMentions(G, "@Nana: 3, @nana casmana lagi, @Herlina: 2, @Alif R. Putra: 3, @Alif ambigu, @Nizar: 3, @Nanaku");
+    expect(r.text).toBe("@100: 3, @100 lagi, @400: 2, @200: 3, @Alif ambigu, @Nizar: 3, @Nanaku");
+    expect(r.mentions.sort()).toEqual(["100@lid", "200@lid", "400@lid"]);
+  });
+
   test("pesan ke grup: wantsAnswer & matchGroups", async () => {
     const { wantsAnswer, matchGroups } = await import("../src/integrations/whatsapp.ts");
     expect(wantsAnswer("ada apa di grup?")).toBe(false);
