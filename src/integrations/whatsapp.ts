@@ -22,8 +22,10 @@ import { kvGet, kvSet } from "../db.ts";
 import { pickButton, waButtons, waChunks, waFormat } from "./wa-format.ts";
 import { isImageMime, MAX_IMAGE_BYTES, saveImage, type ImageRef } from "../assistant/media.ts";
 import {
-  countDigest, DEFAULT_DIGEST_PER_DAY, DEFAULT_LOG_DAYS, deleteGroupMessage, digestUsed, editGroupMessage, groupDigest, groupLog,
-  groupSubject, lastSpoke, loggedGroups, logGroupMessage, parseRange, setGroupSubject,
+  autoReason, autoUsed, countAuto, countDigest, DEFAULT_DIGEST_PER_DAY, DEFAULT_LOG_DAYS, DEFAULT_SUMMARY_DAYS, deleteGroupMessage, deleteUserLog,
+  describeImage, digestUsed, editGroupMessage, groupAsk, groupDigest, groupLog, groupSubject, inQuietHours, knownNames, lastSpoke, loggedGroups,
+  logGroupMessage, memberPref, memberPrefs, noLogIds, parseRange, setGroupMessageText, setGroupSubject, setMemberPref, setNoLog, summarizeDays,
+  userLogStats, type MemberPref,
 } from "../assistant/group-log.ts";
 import { lastBoundary } from "../time.ts";
 
@@ -183,6 +185,30 @@ function unsupportedKind(m: any): string | null {
   return null;
 }
 
+/** grup yang disebut di teks: nama utuh, atau kata khas dari namanya (≥4 huruf, mis. "chiron" untuk "QZI - Chiron") */
+export function matchGroups<T extends { subject: string }>(text: string, groups: T[]): T[] {
+  const l = text.toLowerCase();
+  const full = groups.filter((g) => g.subject && l.includes(g.subject.toLowerCase()));
+  if (full.length) return full;
+  const words = new Set(l.split(/[^\p{L}\p{N}]+/u));
+  const common = new Set(["grup", "group", "chat", "team", "tim"]);
+  return groups.filter((g) => g.subject.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w) => w.length >= 4 && !common.has(w) && words.has(w)));
+}
+
+/**
+ * Pesan anggota di chat pribadi: pertanyaan spesifik soal isi grup (→ dijawab) atau minta rangkuman?
+ * Rangkuman kalau ada kata "rangkum/ada apa/ketinggalan…" atau pesannya pendek tanpa tanda tanya.
+ */
+export function wantsAnswer(text: string, subject = ""): boolean {
+  let t = text.toLowerCase();
+  if (subject) t = t.split(subject.toLowerCase()).join(" ");
+  t = t.replace(/\bgrup\b|\bgroup\b/g, " ").replace(/\s+/g, " ").trim();
+  if (/\b(rangkum\w*|ringkas\w*|recap|rekap|summary|ada apa( aja| saja)?|ada (lagi|yang baru|info|kabar)|apa (aja|saja) yang|ketinggalan|update(an)?|ngobrolin apa|bahas apa)\b/.test(t)) return false;
+  if (/\?\s*$/.test(t)) return true;
+  if (/^(siapa|kapan|apa|apakah|di ?mana|berapa|gimana|bagaimana|kenapa|mengapa|mana|link|tugas|keputusan|jadwal|cari|carikan|tolong cari)\b/.test(t)) return true;
+  return t.split(" ").filter(Boolean).length > 4;
+}
+
 // ---------------------------------------------------------------- adapter
 
 /** bagian socket Baileys yang dipakai (dipisah supaya bisa dites tanpa jaringan) */
@@ -223,6 +249,8 @@ const GROUP_META_TTL_MS = 30 * 60_000;
 const CTX_WINDOW_MS = 3 * 3600_000;
 const CTX_MAX_MSGS = 15;
 const CTX_MAX_CHARS = 1500;
+/** cek kiriman otomatis (rangkuman/alert grup) & rangkuman harian tiap sekian ms */
+const AUTO_TICK_MS = 5 * 60_000;
 
 export class WhatsApp {
   sock?: WaSocket;
@@ -235,6 +263,12 @@ export class WhatsApp {
   private groupNames = new Map<string, string>();
   /** anggota grup (semua ID angka: nomor & LID) dari metadata + pesan yang terlihat */
   private groupInfo = new Map<string, { members: Set<string>; at: number }>();
+  /** ID yang sama orangnya (nomor ↔ LID), dari metadata grup & pesan */
+  private alias = new Map<string, Set<string>>();
+  /** daftar grup awal sudah diambil (grup yang muncul setelahnya = bot baru dimasukkan) */
+  private listed = false;
+  private autoTimer?: ReturnType<typeof setInterval>;
+  private autoBusy = false;
   /** jeda antar-pesan (anti-spam/ban); tes memakai 0 */
   sendGapMs = SEND_GAP_MS;
   /** foto tanpa mention di grup (album sebelum "@bot simpan ini"): gid → pesan terbaru */
@@ -263,12 +297,16 @@ export class WhatsApp {
   async start() {
     this.a.waNotifier = this;
     this.stopped = false;
+    this.autoTimer ??= setInterval(() => void this.autoTick().catch(() => {}), AUTO_TICK_MS);
+    (this.autoTimer as any).unref?.();
     await this.open();
   }
 
   stop() {
     this.stopped = true;
     clearTimeout(this.reconnectTimer);
+    clearInterval(this.autoTimer);
+    this.autoTimer = undefined;
     try { this.sock?.end?.(undefined); } catch {}
     this.sock = undefined;
     if (this.a.waNotifier === this) this.a.waNotifier = undefined;
@@ -299,7 +337,11 @@ export class WhatsApp {
     });
     // bot dimasukkan ke grup baru / anggota masuk-keluar → segarkan anggota & mode
     sock.ev.on("groups.upsert", (list: any) => {
-      for (const g of Array.isArray(list) ? list : []) this.setGroup(g);
+      for (const g of Array.isArray(list) ? list : []) {
+        const isNew = this.listed && !!g?.id && !this.groupNames.has(g.id);
+        this.setGroup(g);
+        if (isNew) void this.announceGroup(g.id).catch(() => {});
+      }
       this.publishGroups();
     });
     sock.ev.on("group-participants.update", (u: any) => {
@@ -355,6 +397,7 @@ export class WhatsApp {
       const all = await sock.groupFetchAllParticipating?.();
       if (!all) return;
       for (const g of Object.values(all)) this.setGroup(g);
+      this.listed = true;
       this.publishGroups();
     } catch {}
   }
@@ -375,7 +418,37 @@ export class WhatsApp {
       this.groupNames.set(g.id, g.subject ?? "");
       try { setGroupSubject(this.a.h.db, g.id, g.subject ?? ""); } catch {}
     }
+    if (Array.isArray(g.participants)) for (const p of g.participants) this.link(participantIds(p));
     if (Array.isArray(g.participants)) this.groupInfo.set(g.id, { members: new Set(g.participants.flatMap(participantIds)), at: Date.now() });
+  }
+
+  /** catat bahwa ID-ID ini orang yang sama */
+  private link(ids: (string | null | undefined)[]) {
+    const u = [...new Set(ids.filter((x): x is string => !!x))];
+    if (u.length < 2) return;
+    const s = new Set<string>();
+    for (const x of u) for (const y of this.alias.get(x) ?? [x]) s.add(y);
+    for (const x of s) this.alias.set(x, s);
+  }
+  /** ID + semua ID lain milik orang yang sama */
+  private expand(ids: string[]): string[] {
+    const s = new Set(ids);
+    for (const u of ids) for (const y of this.alias.get(u) ?? []) s.add(y);
+    return [...s];
+  }
+  private myIds(): string[] {
+    return [this.sock?.user?.id, this.sock?.user?.lid].map(parseJid).filter(Boolean).map((j) => j!.user);
+  }
+
+  /** bot baru dimasukkan ke grup → kabari pemilik (mode grup & cara mengaturnya) */
+  private async announceGroup(gid: string) {
+    const chat = this.a.defaultChat();
+    if (!chat) return;
+    const mode = await this.groupMode(gid);
+    const name = this.groupNames.get(gid) || gid;
+    const what = mode === "observe" ? "mode **observe** (diam, mencatat obrolan)" : mode === "active" ? "mode **aktif** (menjawab mention, mencatat obrolan)" : "**tidak dilayani** (diabaikan, tidak dicatat)";
+    this.a.h.bus.emit("whatsapp.group_joined", {}, { group: gid, subject: name, mode });
+    await this.a.out(chat, `📥 Bot dimasukkan ke grup **${name}** — ${what}.\nID: ${gid}\nAtur lewat whatsapp.observeGroups / allowGroups di config.`);
   }
 
   private async groupName(jid: string): Promise<string> {
@@ -432,23 +505,52 @@ export class WhatsApp {
     const key = m.key ?? {};
     const user = parseJid(key.participant)?.user;
     if (!user || !key.id) return;
+    const alt = parseJid(key.participantAlt)?.user ?? null;
+    this.link([user, alt]);
+    const info = this.groupInfo.get(gid);
+    if (info) for (const u of [user, alt]) if (u) info.members.add(u);
+    const db = this.a.h.db;
+    const nolog = noLogIds(db);
+    if (nolog.has(user) || (alt && nolog.has(alt))) return;
     const body = messageText(m);
-    const kind = unsupportedKind(m);
+    const msg = unwrap(m.message) ?? {};
+    let kind = unsupportedKind(m);
+    const secs = Number(msg.audioMessage?.seconds ?? 0);
+    if (kind === "voice note" && secs > 0) kind = `voice note ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+    if (kind === "file" && msg.documentMessage?.fileName) kind = `file: ${String(msg.documentMessage.fileName).slice(0, 80)}`;
     let text = body ? (kind && kind !== "file" ? `[${kind}] ${body}` : body) : kind ? `[${kind}]` : null;
     if (!text) return;
     text = this.readableMentions(gid, text, m);
+    const me = this.myIds();
     const q = quotedOf(m);
+    const qu = parseJid(q?.participant)?.user;
     if (q) {
-      const qu = parseJid(q.participant)?.user;
-      const me = [this.sock?.user?.id, this.sock?.user?.lid].map(parseJid).filter(Boolean).map((j) => j!.user);
       const qn = qu && me.includes(qu) ? "Asisten" : (qu && this.members(gid)[qu]?.name) || "anggota";
       text = `(membalas ${qn}${q.text ? `: "${q.text.replace(/\s+/g, " ").slice(0, 80)}"` : ""}) ${text}`;
     }
-    const alt = parseJid(key.participantAlt)?.user ?? null;
-    const info = this.groupInfo.get(gid);
-    if (info) for (const u of [user, alt]) if (u) info.members.add(u);
+    const to = this.expand([...mentionedJids(m).map((j) => parseJid(j)?.user), qu].filter((u): u is string => !!u && !me.includes(u)));
     const ts = Number(m.messageTimestamp ?? 0) * 1000 || Date.now();
-    logGroupMessage(this.a.h.db, { gid, id: key.id, at: ts, user, alt, name: m.pushName ? String(m.pushName).slice(0, 40) : null, text }, this.a.cfg.whatsapp.groupLogDays ?? DEFAULT_LOG_DAYS);
+    logGroupMessage(db, { gid, id: key.id, at: ts, user, alt, name: m.pushName ? String(m.pushName).slice(0, 40) : null, text, to }, this.a.cfg.whatsapp.groupLogDays ?? DEFAULT_LOG_DAYS);
+    if (msg.imageMessage) void this.captionImage(gid, key.id, m, text, body ?? undefined).catch(() => {});
+  }
+
+  /** gambar di grup → deskripsi singkat dari model, menggantikan penanda [gambar] di catatan (dibatasi per grup per hari) */
+  private async captionImage(gid: string, id: string, m: any, text: string, caption?: string) {
+    const perDay = this.a.cfg.whatsapp.groupImagesPerDay ?? 30;
+    const info = imageInfo(m.message);
+    if (perDay <= 0 || !info || info.size > MAX_IMAGE_BYTES || !isImageMime(info.mime)) return;
+    const db = this.a.h.db;
+    const k = `gimg:${gid}:${lastBoundary(Date.now(), this.a.tz, 0)}`;
+    const used = Number(kvGet(db, k) ?? 0);
+    if (used >= perDay) return;
+    kvSet(db, k, String(used + 1));
+    const ref = saveImage(this.a.h.cfg.dataDir, await this.download(m), info.mime);
+    try {
+      const desc = await describeImage(this.a, gid, ref, caption);
+      if (desc) setGroupMessageText(db, gid, id, text.replace("[gambar]", `[gambar: ${desc}]`));
+    } finally {
+      try { rmSync(ref.path, { force: true }); } catch {}
+    }
   }
 
   /** obrolan grup sejak bot terakhir dipanggil (maks beberapa pesan) → konteks untuk model */
@@ -688,14 +790,16 @@ export class WhatsApp {
   }
 
   /**
-   * Chat pribadi dari nomor yang tidak terdaftar: kalau dia anggota grup yang dilayani → rangkuman grup itu
-   * (tanpa tool lain, tanpa memori pemilik, dibatasi per hari). false = bukan anggota (tolak seperti biasa).
+   * Chat pribadi dari nomor yang tidak terdaftar: kalau dia anggota grup yang dilayani → mode terbatas khusus grup:
+   * rangkuman, tanya-jawab isi grup, langganan rangkuman otomatis, pantau kata kunci, dan kontrol data pribadinya.
+   * Tanpa tool lain/memori pemilik; permintaan yang memanggil model dibatasi per hari. false = bukan anggota (tolak).
    */
   private async memberDigest(m: any): Promise<boolean> {
-    const perDay = this.a.cfg.whatsapp.groupDigestPerDay ?? DEFAULT_DIGEST_PER_DAY;
+    const cfg = this.a.cfg.whatsapp;
+    const perDay = cfg.groupDigestPerDay ?? DEFAULT_DIGEST_PER_DAY;
     if (perDay <= 0) return false;
     const key = m.key ?? {};
-    const ids = await this.senderIds(key);
+    const ids = this.expand(await this.senderIds(key));
     if (!ids.length) return false;
     const groups = await this.groupsOf(ids);
     if (!groups.length) return false;
@@ -704,16 +808,86 @@ export class WhatsApp {
     const chatId = `wa:${jid}`;
     const db = this.a.h.db;
     const who = jid.split("@")[0];
+    const name = m.pushName ? String(m.pushName).slice(0, 40) : undefined;
     try { await this.sock?.readMessages?.([key]); } catch {}
     let text = (messageText(m) ?? "").trim();
-    if (/^\/(help|start)\b/i.test(text) || /^(halo|hai|hi|hello|p)\W*$/i.test(text))
-      return this.send(chatId, [
-        "Halo! Gua bisa ngerangkum obrolan grup yang lagi kamu ikutin:",
+    const low = text.toLowerCase();
+    const reply = (t: string) => this.send(chatId, t).then(() => true);
+    const autoPer = cfg.groupAutoPerDay ?? 2;
+    const pref: MemberPref = memberPref(db, who) ?? { chat: chatId, ids };
+    const savePref = (p: Partial<MemberPref>) => setMemberPref(db, who, { ...pref, ...p, chat: chatId, ids, name });
+    const qh = cfg.groupQuietHours ?? [22, 7];
+    const autoRules = `setelah obrolan reda ${cfg.groupQuietMin ?? 45} menit, maks ${autoPer}x/hari, nggak dikirim jam ${qh[0]}.00–${qh[1]}.00`;
+
+    if (/^\/(help|start)\b/.test(low) || /^(halo|hai|hi|hello|p|menu|bantuan|help)\W*$/.test(low))
+      return reply([
+        "Halo! Gua nyimak grup yang kamu ikutin:",
         ...groups.map((g) => `• ${g.subject}`),
         "",
-        "Ketik misalnya: *ada apa di grup?*, *rangkum kemarin*, atau *rangkum 3 jam terakhir*. Tanpa rentang = sejak kamu terakhir ngomong di grup.",
-      ].join("\n")).then(() => true);
-    // pilihan grup yang tertunda ("1"/nama) dari pesan sebelumnya
+        "Yang bisa kamu minta di sini:",
+        "• **ada apa di grup?**, **rangkum kemarin**, **rangkum 3 jam terakhir** — rangkuman (tanpa rentang = sejak kamu terakhir ngomong di grup)",
+        "• tanya langsung, mis. **kapan meeting sama klien?**, **tugas aku apa aja?**, **link figma kemarin mana?**",
+        ...(autoPer > 0 ? [
+          "• **otomatis on** — gua DM rangkuman kalau ada yang nyebut/bales kamu atau kamu ketinggalan banyak chat",
+          "• **pantau server, invoice** — gua kabarin kalau kata itu dibahas",
+        ] : []),
+        "• **data aku** · **hapus data aku** · **jangan catat aku**",
+        "",
+        `ℹ️ Gua mencatat obrolan grup selama ${cfg.groupLogDays ?? DEFAULT_LOG_DAYS} hari untuk dirangkum${(cfg.groupImagesPerDay ?? 30) > 0 ? " (gambar dideskripsikan)" : ""}. Rangkuman/pertanyaan maks ${perDay}x/hari.`,
+      ].join("\n"));
+
+    // ---- privasi
+    if (/^(jangan|stop|berhenti|gak usah|ga usah|nggak usah)\s+(catat|nyatet|nyimpen|simpan)/.test(low)) {
+      setNoLog(db, ids, true);
+      const n = deleteUserLog(db, ids);
+      return reply(`Oke, pesan kamu di grup nggak dicatat lagi, dan ${n} pesan lama kamu udah dihapus dari catatan. Ketik **catat aku lagi** kalau berubah pikiran.`);
+    }
+    if (/^(catat|boleh catat)\b/.test(low) && /\blagi\b|^boleh/.test(low)) {
+      setNoLog(db, ids, false);
+      return reply("Oke, pesan kamu di grup dicatat lagi mulai sekarang.");
+    }
+    if (/^hapus\s+(semua\s+)?data/.test(low)) {
+      const n = deleteUserLog(db, ids);
+      setMemberPref(db, who, null);
+      return reply(`Beres: ${n} pesan kamu dihapus dari catatan grup, rangkuman otomatis & pantauan dimatikan. (Pesan baru tetap dicatat — ketik **jangan catat aku** kalau mau berhenti.)`);
+    }
+    if (/^(data (aku|saya|gua|gue|ku)|apa (aja |saja )?yang (kamu |lu |lo |elu )?(simpan|catat))/.test(low)) {
+      const stats = userLogStats(db, ids);
+      const sub = (gid: string) => groups.find((g) => g.gid === gid)?.subject || groupSubject(db, gid) || gid;
+      const nolog = ids.some((u) => noLogIds(db).has(u));
+      return reply([
+        "Data kamu yang gua simpan:",
+        ...(stats.length ? stats.map((x) => `• ${sub(x.gid)}: ${x.n} pesan (${this.a.fmt(x.first)} – ${this.a.fmt(x.last)})`) : ["• belum ada pesan kamu di catatan grup"]),
+        `• rangkuman otomatis: ${pref.auto ? "aktif" : "mati"}${pref.watch?.length ? ` · pantau: ${pref.watch.join(", ")}` : ""}`,
+        `• pencatatan pesan kamu: ${nolog ? "dimatikan" : "aktif"}`,
+        "",
+        `Catatan grup otomatis dihapus setelah ${cfg.groupLogDays ?? DEFAULT_LOG_DAYS} hari. Ketik **hapus data aku** untuk hapus sekarang, **jangan catat aku** untuk berhenti dicatat.`,
+      ].join("\n"));
+    }
+
+    // ---- kiriman otomatis (opt-in)
+    const am = /^(berhenti langganan|stop langganan|otomatis|langganan|auto)\b\s*(on|off|aktif|nyala|mati|stop|berhenti)?\W*$/.exec(low);
+    if (am) {
+      if (autoPer <= 0) return reply("Kiriman otomatis lagi dimatikan pemilik bot. Kamu tetap bisa minta rangkuman kapan aja.");
+      const off = /^(berhenti|stop)/.test(am[1]!) || /off|mati|stop|berhenti/.test(am[2] ?? "");
+      savePref({ auto: !off });
+      return reply(off ? "Oke, rangkuman otomatis dimatikan." : `Oke! Gua bakal DM kamu rangkuman kalau ada yang nyebut/bales kamu, atau kamu ketinggalan ≥${cfg.groupAutoMin ?? 15} pesan (${autoRules}). Ketik **otomatis off** buat berhenti.`);
+    }
+    const pm = /^pantau\b\s*(.*)$/is.exec(text);
+    if (pm) {
+      if (autoPer <= 0) return reply("Kiriman otomatis lagi dimatikan pemilik bot.");
+      const arg = pm[1]!.trim();
+      let watch = pref.watch ?? [];
+      if (!arg) return reply(watch.length ? `Kata kunci yang dipantau: ${watch.join(", ")}\nHapus: **pantau hapus <kata>** atau **pantau hapus semua**.` : "Belum ada yang dipantau. Contoh: **pantau server, invoice**");
+      const del = /^(hapus|stop|berhenti)\s+(.+)$/i.exec(arg);
+      const words = (del ? del[2]! : arg).split(/[,;]+/).map((w) => w.trim().toLowerCase()).filter((w) => w.length >= 3);
+      if (del) watch = /^semua$/i.test(del[2]!.trim()) ? [] : watch.filter((w) => !words.includes(w));
+      else watch = [...new Set([...watch, ...words])].slice(0, 10);
+      savePref({ watch });
+      return reply(watch.length ? `Oke, gua kabarin kalau ada yang bahas: ${watch.join(", ")} (${autoRules}).` : "Pantauan kata kunci dikosongkan.");
+    }
+
+    // ---- rangkuman / tanya-jawab: pilih grup dulu
     const pickKey = `wa:gpick:${chatId}`;
     let pending: { gids: string[]; text: string; at: number } | undefined;
     try { pending = JSON.parse(kvGet(db, pickKey) || "null") ?? undefined; } catch {}
@@ -726,13 +900,12 @@ export class WhatsApp {
       text = pending.text;
     }
     if (!target) {
-      const low = text.toLowerCase();
-      const byName = groups.filter((g) => g.subject && low.includes(g.subject.toLowerCase()));
+      const byName = matchGroups(text, groups);
       target = byName.length === 1 ? byName[0] : groups.length === 1 ? groups[0] : undefined;
     }
     if (!target) {
       try { kvSet(db, pickKey, JSON.stringify({ gids: groups.map((g) => g.gid), text, at: Date.now() })); } catch {}
-      return this.send(chatId, `Grup yang mana?\n${groups.map((g, i) => `${i + 1}. ${g.subject}`).join("\n")}\n\nBalas dengan angka.`).then(() => true);
+      return reply(`Grup yang mana?\n${groups.map((g, i) => `${i + 1}. ${g.subject}`).join("\n")}\n\nBalas dengan angka.`);
     }
     try { kvSet(db, pickKey, ""); } catch {}
     const day = String(lastBoundary(Date.now(), this.a.tz, 0));
@@ -741,24 +914,77 @@ export class WhatsApp {
       // cukup sekali diberi tahu per hari; selebihnya diam (hemat & anti-spam)
       if (used === perDay) {
         countDigest(db, who, day);
-        return this.send(chatId, `Batas rangkuman hari ini sudah habis (${perDay}x/hari). Coba lagi besok ya.`).then(() => true);
+        return reply(`Batas permintaan hari ini sudah habis (${perDay}x/hari). Coba lagi besok ya.`);
       }
       return true;
     }
     const since = parseRange(text, Date.now(), lastBoundary(Date.now(), this.a.tz, 0));
+    const ask = wantsAnswer(text, target.subject);
     await this.typing(key.remoteJid, async () => {
-      let reply: string;
+      let out: string;
       try {
-        reply = await groupDigest(this.a, { gid: target!.gid, subject: target!.subject, ids, who, name: m.pushName ? String(m.pushName) : undefined, since });
+        out = ask
+          ? await groupAsk(this.a, { gid: target!.gid, subject: target!.subject, question: text, ids, name })
+          : await groupDigest(this.a, { gid: target!.gid, subject: target!.subject, ids, who, name, since });
         countDigest(db, who, day);
       } catch (e: any) {
-        this.a.h.bus.emit("whatsapp.error", {}, { error: `rangkuman grup: ${e?.message ?? e}` });
-        reply = "⚠ Maaf, gagal bikin rangkuman sekarang. Coba lagi sebentar lagi.";
+        this.a.h.bus.emit("whatsapp.error", {}, { error: `${ask ? "tanya" : "rangkuman"} grup: ${e?.message ?? e}` });
+        out = `⚠ Maaf, gagal ${ask ? "jawab" : "bikin rangkuman"} sekarang. Coba lagi sebentar lagi.`;
       }
-      await this.send(chatId, reply);
+      await this.send(chatId, out);
     });
-    this.a.h.bus.emit("whatsapp.group_digest", {}, { group: target.gid, for: who });
+    this.a.h.bus.emit(ask ? "whatsapp.group_ask" : "whatsapp.group_digest", {}, { group: target.gid, for: who });
     return true;
+  }
+
+  /**
+   * Kiriman otomatis (dipanggil berkala): rangkuman harian per grup, lalu — di luar jam tenang — rangkuman/alert untuk
+   * anggota yang berlangganan (`otomatis on` / `pantau …`) dan alert "ada yang nyebut kamu" untuk pemilik.
+   */
+  async autoTick(at = Date.now()) {
+    if (this.autoBusy || !this.sock) return;
+    this.autoBusy = true;
+    const err = (e: any) => this.a.h.bus.emit("whatsapp.error", {}, { error: `otomatis grup: ${e?.message ?? e}` });
+    try {
+      const cfg = this.a.cfg.whatsapp;
+      const db = this.a.h.db;
+      const tz = this.a.tz;
+      const dayStart = lastBoundary(at, tz, 0);
+      if ((cfg.groupSummaryDays ?? DEFAULT_SUMMARY_DAYS) > 0 && at - dayStart >= 3600_000)
+        await summarizeDays(this.a, dayStart, 2, (g) => this.groupNames.get(g) || groupSubject(db, g)).catch(err);
+      const perDay = cfg.groupAutoPerDay ?? 2;
+      if (perDay <= 0 || inQuietHours(at, tz, cfg.groupQuietHours ?? [22, 7])) return;
+      const day = String(dayStart);
+      const minMsgs = cfg.groupAutoMin ?? 15;
+      const quietMs = (cfg.groupQuietMin ?? 45) * 60_000;
+      const targets = memberPrefs(db).map(([who, p]) => {
+        const ids = this.expand(p.ids ?? []);
+        return { who, chat: p.chat, ids, names: p.name ? [p.name] : knownNames(db, ids), auto: !!p.auto, watch: p.watch ?? [], owner: false };
+      });
+      const ownerChat = this.a.defaultChat();
+      const ownerIds = this.expand([...digitsSet(cfg.allowNumbers)]);
+      if (ownerChat && ownerIds.length) targets.push({ who: "owner", chat: ownerChat, ids: ownerIds, names: knownNames(db, ownerIds), auto: true, watch: [], owner: true });
+      for (const t of targets) {
+        if (!t.ids.length || !t.chat) continue;
+        for (const g of await this.groupsOf(t.ids)) {
+          if (autoUsed(db, t.who, day) >= perDay) break;
+          // pemilik: hanya alert "ada yang nyebut kamu" (rangkuman penuh tinggal minta)
+          const r = autoReason(db, { gid: g.gid, who: t.who, ids: t.ids, names: t.names, watch: t.watch, auto: t.auto, at, minMsgs: t.owner ? Infinity : minMsgs, quietMs });
+          if (!r) continue;
+          countAuto(db, t.who, day);
+          try {
+            const body = await groupDigest(this.a, { gid: g.gid, subject: g.subject, ids: t.ids, who: t.who, name: t.names[0], at });
+            const head = r.kind === "mention" ? `🔔 Ada yang nyebut/bales kamu di grup **${g.subject}**.\n\n` : r.kind === "watch" ? `🔔 "${r.word}" lagi dibahas di grup **${g.subject}**.\n\n` : "";
+            await (t.owner ? this.a.out(t.chat, head + body) : this.send(t.chat, head + body));
+            this.a.h.bus.emit("whatsapp.group_auto", {}, { group: g.gid, for: t.who, reason: r.kind });
+          } catch (e) {
+            err(e);
+          }
+        }
+      }
+    } finally {
+      this.autoBusy = false;
+    }
   }
 
   // ---------- kirim ----------

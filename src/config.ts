@@ -70,6 +70,18 @@ export interface Config {
     groupLogDays?: number;
     /** batas rangkuman grup per hari untuk anggota grup yang nomornya tidak di allowNumbers (default 5; 0 = matikan) */
     groupDigestPerDay?: number;
+    /** rangkuman otomatis (opt-in anggota): kirim kalau ada ≥ sekian pesan baru dari orang lain sejak dia terakhir nyimak (default 15) */
+    groupAutoMin?: number;
+    /** rangkuman otomatis baru dikirim setelah obrolan reda sekian menit (default 45) */
+    groupQuietMin?: number;
+    /** maks rangkuman otomatis per orang per hari (default 2; 0 = matikan fitur otomatis & alert) */
+    groupAutoPerDay?: number;
+    /** jam tenang [mulai, selesai] (jam lokal) — tidak ada kiriman otomatis (default [22, 7]) */
+    groupQuietHours?: [number, number];
+    /** rangkuman harian per grup disimpan sekian hari (default 90; 0 = tidak membuat rangkuman harian) */
+    groupSummaryDays?: number;
+    /** gambar di grup dideskripsikan model (supaya ikut terangkum); maks per grup per hari (default 30; 0 = matikan) */
+    groupImagesPerDay?: number;
     /** notif lifecycle asisten ke allowNumbers (teks lengkap: nyala, mau berhenti, mati mendadak). Default aktif */
     notifyLifecycle?: boolean;
     /** notif singkat ke allowGroups saat bot nyala / mau berhenti (berguna kalau anggota grup mengandalkan bot). Default mati */
@@ -193,7 +205,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
   telegram: { allowUsers: [], allowChats: [], notifyLifecycle: true },
-  whatsapp: { allowNumbers: [], allowGroups: [], observeGroups: [], autoGroups: true, groupLogDays: 7, groupDigestPerDay: 5, enabled: true },
+  whatsapp: { allowNumbers: [], allowGroups: [], observeGroups: [], autoGroups: true, groupLogDays: 7, groupDigestPerDay: 5, groupAutoMin: 15, groupQuietMin: 45, groupAutoPerDay: 2, groupQuietHours: [22, 7], groupSummaryDays: 90, groupImagesPerDay: 30, enabled: true },
   assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 20, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19, nagEveryMin: 10, nagMax: 3 },
   pricing: DEFAULT_PRICING,
   provider: {

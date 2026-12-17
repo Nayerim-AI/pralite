@@ -15,7 +15,7 @@ import { describeOffset, describeRepeat, parseAlerts, repeatWarnings } from "../
 import { inScope, isSharedChat, noteImages, planReminder, previewEvents, type Item, type ItemScope } from "./items.ts";
 import { imageById } from "./media.ts";
 import { groupMemoryAdd, groupMemoryRemove, groupMemoryReplace } from "./group-memory.ts";
-import { groupDigest, groupSubject, loggedGroups, parseRange } from "./group-log.ts";
+import { groupAsk, groupDigest, groupSubject, loggedGroups, parseRange } from "./group-log.ts";
 import { listWorkspaces } from "./workspaces.ts";
 import { DELEGATION_TOOLS, type DelegationScope } from "../profiles.ts";
 
@@ -315,11 +315,13 @@ const noteTools: Tool[] = [
     def: {
       name: "group_digest",
       description:
-        "Rangkum obrolan grup WhatsApp tempat bot berada (bot mencatat obrolan grup beberapa hari terakhir). Pakai kalau user tanya \"ada apa di grup X?\" atau minta rangkuman grup. " +
+        "Rangkum atau tanya isi obrolan grup WhatsApp tempat bot berada (bot mencatat obrolan grup beberapa hari terakhir + rangkuman harian). Pakai kalau user tanya \"ada apa di grup X?\", minta rangkuman grup, " +
+        "atau tanya hal spesifik soal isi grup (\"kapan meeting diputusin?\", \"link figma yang dikirim kemarin?\", \"tugas gua di grup apa?\") — isi `question` untuk yang terakhir. " +
         "Tanpa `since`: sejak user terakhir bicara di grup itu atau sejak rangkuman terakhir. Tanpa `group` padahal ada beberapa grup → hasilnya daftar grup; tanyakan user mau yang mana. " +
         "Hasilnya sudah berupa rangkuman — sampaikan apa adanya (boleh dipersingkat), jangan mengarang tambahan.",
       parameters: obj({
         group: str("nama grup (sebagian boleh) atau ID-nya; kosongkan kalau user tidak menyebut"),
+        question: str("opsional: pertanyaan spesifik soal isi grup (dijawab dari catatan obrolan); kosongkan untuk rangkuman"),
         since: str("opsional: awal rentang — ISO 8601 dengan offset, atau mundur dari sekarang: 3h, 1d, \"hari ini\", \"kemarin\", \"seminggu\""),
       }),
     },
@@ -346,6 +348,7 @@ const noteTools: Tool[] = [
         if (since === undefined || !Number.isFinite(since)) throw new Error(`since "${s}" tidak dikenali — pakai ISO dengan offset atau 3h / 1d / hari ini / kemarin`);
       }
       const ids = A.cfg.whatsapp.allowNumbers.map((n) => String(n).replace(/\D/g, "")).filter(Boolean);
+      if (String(a.question ?? "").trim()) return groupAsk(A, { gid: g.gid, subject: g.subject, question: String(a.question), ids, name: "pemilik" });
       return groupDigest(A, { gid: g.gid, subject: g.subject, ids, who: "owner", since });
     },
   },

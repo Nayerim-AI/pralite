@@ -134,9 +134,19 @@ CREATE TABLE IF NOT EXISTS group_log (
   alt TEXT,
   name TEXT,
   text TEXT NOT NULL,
+  to_ids TEXT,
   PRIMARY KEY (gid, msg_id)
 );
 CREATE INDEX IF NOT EXISTS group_log_at ON group_log(gid, at);
+-- rangkuman harian per grup (dibuat otomatis tiap hari; dipakai untuk rentang panjang & tanya-jawab; disimpan lebih lama dari catatan mentah)
+CREATE TABLE IF NOT EXISTS group_day (
+  gid TEXT NOT NULL,
+  day TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  summary TEXT NOT NULL,
+  PRIMARY KEY (gid, day)
+);
 -- satu baris per panggilan LLM (riwayat pemakaian akurat per waktu, termasuk ringkasan/kompaksi)
 CREATE TABLE IF NOT EXISTS llm_calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -196,6 +206,7 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
   // migrasi kolom baru (idempoten)
   for (const sql of [
     "ALTER TABLE goals ADD COLUMN model TEXT",
+    "ALTER TABLE group_log ADD COLUMN to_ids TEXT",
     "ALTER TABLE goals ADD COLUMN profile TEXT",
     "ALTER TABLE goals ADD COLUMN origin TEXT",
     "ALTER TABLE goals ADD COLUMN used_cost_usd REAL NOT NULL DEFAULT 0",

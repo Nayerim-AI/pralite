@@ -348,8 +348,8 @@ describe("item per grup", () => {
   });
 });
 
+const PNG = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64"));
 describe("gambar", () => {
-  const PNG = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64"));
   const img = (caption?: string, ctx: any = {}) => ({ imageMessage: { mimetype: "image/png", fileLength: PNG.length, ...(caption ? { caption } : {}), contextInfo: ctx } });
 
   test("pribadi: foto + caption → tersimpan, terlampir ke model; simpan ke catatan & kirim balik", async () => {
@@ -402,7 +402,7 @@ describe("gambar", () => {
   });
 
   test("grup: album tanpa tag lalu '@bot simpan ini' → semua foto pengirim itu ikut; reply ke foto + tag juga", async () => {
-    const { a, p } = await assistant(() => ({ text: "oke" }), { whatsapp: { allowNumbers: [], allowGroups: ["1203@g.us"], enabled: true } });
+    const { a, p } = await assistant(() => ({ text: "oke" }), { whatsapp: { allowNumbers: [], allowGroups: ["1203@g.us"], groupImagesPerDay: 0, enabled: true } });
     const w = new WhatsApp(a);
     w.sendGapMs = 0;
     const { sock } = fakeSock();
@@ -657,7 +657,7 @@ describe("grup observe & rangkuman", () => {
 
     // batas harian (2): pesan ke-3 diberi tahu sekali, ke-4 diam
     await w.handle(dm("rangkum hari ini"));
-    expect(sent[2].text).toContain("Batas rangkuman");
+    expect(sent[2].text).toContain("Batas permintaan");
     await w.handle(dm("rangkum lagi"));
     expect(sent).toHaveLength(3);
   });
@@ -711,6 +711,140 @@ describe("grup observe & rangkuman", () => {
     // mention berikutnya: konteks lama tidak diulang
     await w.handle(gmsg(YOUHAN, "@777 makasih", { mention: "777@lid" }));
     expect(String((p.reqs.at(-1)!.messages as any[]).at(-1).content)).not.toContain("(obrolan grup sebelum pesan ini");
+  });
+
+  test("pesan ke grup: wantsAnswer & matchGroups", async () => {
+    const { wantsAnswer, matchGroups } = await import("../src/integrations/whatsapp.ts");
+    expect(wantsAnswer("ada apa di grup?")).toBe(false);
+    expect(wantsAnswer("ada lagi?")).toBe(false);
+    expect(wantsAnswer("rangkum kemarin")).toBe(false);
+    expect(wantsAnswer("chat chiron", "QZI - Chiron")).toBe(false);
+    expect(wantsAnswer("kapan deploy?")).toBe(true);
+    expect(wantsAnswer("link figma yang dikirim evan kemarin")).toBe(true);
+    const gs = [{ subject: "QZI - Chiron" }, { subject: "Quadcore ZenTech Innovation" }];
+    expect(matchGroups("chat chiron", gs)).toEqual([gs[0]]);
+    expect(matchGroups("ada apa di grup quadcore?", gs)).toEqual([gs[1]]);
+    expect(matchGroups("ada apa?", gs)).toEqual([]);
+  });
+
+  test("tanya-jawab isi grup lewat chat pribadi; voice note & file tercatat dengan penanda", async () => {
+    const { a, p, w, sent } = await setup(() => ({ text: "Budi bilang deploy besok jam 9 (10:00)." }));
+    await w.handle(gmsg(BUDI, "besok deploy jam 9"));
+    await w.handle(msg({ remoteJid: G, participant: "300@lid" }, undefined, { pushName: "Budi", message: { audioMessage: { seconds: 75 } } }));
+    await w.handle(msg({ remoteJid: G, participant: "300@lid" }, undefined, { pushName: "Budi", message: { documentMessage: { fileName: "invoice.pdf", mimetype: "application/pdf" } } }));
+    const texts = (a.h.db.query("SELECT text FROM group_log WHERE gid=? ORDER BY at, rowid").all(G) as any[]).map((r) => r.text);
+    expect(texts).toEqual(["besok deploy jam 9", "[voice note 1:15]", "[file: invoice.pdf]"]);
+    await w.handle(msg({ remoteJid: "200@lid", remoteJidAlt: "628222@s.whatsapp.net" }, "kapan deploy?", { pushName: "Youhan" }));
+    expect(sent.at(-1)!.text).toContain("Budi bilang deploy besok");
+    expect(String(p.reqs.at(-1)!.system)).toContain("HANYA berdasarkan catatan");
+    expect(String(p.reqs.at(-1)!.messages.at(-1)!.content)).toContain("PERTANYAAN: kapan deploy?");
+  });
+
+  test("otomatis on: mention ke dia → DM setelah obrolan reda; tidak dobel; jam tenang; alert pemilik; pantau kata kunci", async () => {
+    const { a, w, sent } = await setup(() => ({ text: "• Budi nanya Youhan soal deploy" }), { groupQuietHours: [0, 0] });
+    const outs: { chat: string; text: string }[] = [];
+    a.out = async (chat: string, text: string) => void outs.push({ chat, text });
+    const dm = (text: string) => w.handle(msg({ remoteJid: "200@lid", remoteJidAlt: "628222@s.whatsapp.net" }, text, { pushName: "Youhan" }));
+    const t0 = Date.now() - 2 * 3600_000;
+    await w.handle(gmsg(YOUHAN, "gua cabut dulu", { at: t0 }));
+    await dm("otomatis on");
+    expect(sent.at(-1)!.text).toContain("Oke! Gua bakal DM");
+    await w.handle(gmsg(BUDI, "@200 deploy aman?", { at: t0 + 60_000, mention: "200@lid" }));
+    expect((a.h.db.query("SELECT to_ids FROM group_log WHERE text LIKE '%deploy aman%'").get() as any).to_ids).toContain(" 628222 ");
+    const n = sent.length;
+    // belum reda
+    await w.autoTick(t0 + 10 * 60_000);
+    expect(sent.length).toBe(n);
+    await w.autoTick(t0 + 60 * 60_000);
+    const mine = sent.slice(n).filter((s) => s.jid === "628222@s.whatsapp.net");
+    expect(mine).toHaveLength(1);
+    expect(mine[0]!.text).toContain("🔔 Ada yang nyebut/bales kamu");
+    expect(mine[0]!.text).toContain("Budi nanya Youhan");
+    // sudah dikirim → tidak dobel
+    const n2 = sent.length;
+    await w.autoTick(t0 + 70 * 60_000);
+    expect(sent.length).toBe(n2);
+
+    // pemilik (Evan) disebut namanya → alert ke chat pemilik
+    await w.handle(gmsg(EVAN, "oke", { at: t0 + 75 * 60_000 }));
+    await w.handle(gmsg(BUDI, "evan cek PR dong", { at: t0 + 80 * 60_000 }));
+    await w.autoTick(t0 + 130 * 60_000);
+    expect(outs).toHaveLength(1);
+    expect(outs[0]).toMatchObject({ chat: a.defaultChat() });
+    expect(outs[0]!.text).toContain("🔔 Ada yang nyebut/bales kamu di grup **qzi-chiron**");
+
+    // pantau kata kunci
+    await dm("pantau invoice, server");
+    expect(sent.at(-1)!.text).toContain("invoice, server");
+    const n3 = sent.length;
+    await w.handle(gmsg(BUDI, "invoice bulan ini udah dikirim", { at: t0 + 140 * 60_000 }));
+    await w.autoTick(t0 + 190 * 60_000);
+    expect(sent.slice(n3).find((s) => s.jid === "628222@s.whatsapp.net")?.text).toContain('🔔 "invoice" lagi dibahas');
+
+    // jam tenang: tidak ada kiriman
+    a.cfg.whatsapp.groupQuietHours = [0, 24] as any;
+    await w.handle(gmsg(BUDI, "@200 satu lagi", { at: t0 + 200 * 60_000, mention: "200@lid" }));
+    const n4 = sent.length;
+    await w.autoTick(t0 + 260 * 60_000);
+    expect(sent.length).toBe(n4);
+    await dm("otomatis off");
+    expect(sent.at(-1)!.text).toContain("dimatikan");
+  });
+
+  test("privasi: data aku, jangan catat aku (hapus + berhenti dicatat), catat aku lagi, hapus data aku", async () => {
+    const { a, w, sent } = await setup();
+    const dm = (text: string) => w.handle(msg({ remoteJid: "200@lid", remoteJidAlt: "628222@s.whatsapp.net" }, text, { pushName: "Youhan" }));
+    await w.handle(gmsg(YOUHAN, "halo semua"));
+    await w.handle(gmsg(BUDI, "halo juga"));
+    await dm("data aku");
+    expect(sent.at(-1)!.text).toContain("qzi-chiron: 1 pesan");
+    await dm("jangan catat aku");
+    expect(sent.at(-1)!.text).toContain("1 pesan lama");
+    await w.handle(gmsg(YOUHAN, "rahasia"));
+    const users = (a.h.db.query("SELECT user FROM group_log WHERE gid=?").all(G) as any[]).map((r) => r.user);
+    expect(users).toEqual(["300"]);
+    await dm("catat aku lagi");
+    await w.handle(gmsg(YOUHAN, "udah boleh"));
+    expect((a.h.db.query("SELECT COUNT(*) n FROM group_log WHERE user='200'").get() as any).n).toBe(1);
+    await dm("hapus data aku");
+    expect(sent.at(-1)!.text).toContain("1 pesan kamu dihapus");
+    expect((a.h.db.query("SELECT COUNT(*) n FROM group_log WHERE user='200'").get() as any).n).toBe(0);
+  });
+
+  test("gambar di grup dideskripsikan model (penanda diganti), dibatasi per hari", async () => {
+    const { a, p, w } = await setup(() => ({ text: "screenshot error 500 di halaman login" }), { groupImagesPerDay: 1 });
+    w.download = async () => PNG;
+    const img = (id: string) => ({ ...msg({ remoteJid: G, participant: "300@lid" }, undefined, { pushName: "Budi", message: { imageMessage: { mimetype: "image/png", caption: "kenapa ya", fileLength: 100 } } }), key: { id, remoteJid: G, participant: "300@lid", fromMe: false } });
+    await w.handle(img("i1"));
+    await w.handle(img("i2"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect((a.h.db.query("SELECT text FROM group_log WHERE msg_id='i1'").get() as any).text).toBe("[gambar: screenshot error 500 di halaman login] kenapa ya");
+    expect((a.h.db.query("SELECT text FROM group_log WHERE msg_id='i2'").get() as any).text).toBe("[gambar] kenapa ya");
+    expect(p.reqs).toHaveLength(1);
+    expect((p.reqs[0]!.messages[0] as any).images).toHaveLength(1);
+  });
+
+  test("rangkuman harian dibuat untuk hari yang lewat & dipakai untuk rentang panjang; pemilik dikabari saat bot masuk grup baru", async () => {
+    const { a, p, w, sent } = await setup((req) => ({ text: String(req.system).includes("arsip") ? "• Budi & Evan sepakat rilis Jumat" : "• rangkuman" }));
+    const { lastBoundary } = await import("../src/time.ts");
+    const today = lastBoundary(Date.now(), a.tz, 0);
+    const { logGroupMessage } = await import("../src/assistant/group-log.ts");
+    // pesan > 6 jam diabaikan handler → masukkan langsung ke catatan
+    for (let i = 0; i < 4; i++) logGroupMessage(a.h.db, { gid: G, id: `old${i}`, at: today - 20 * 3600_000 + i * 60_000, user: "300", alt: null, name: "Budi", text: `rilis jumat? ${i}` }, 7);
+    await w.handle(gmsg(BUDI, "hari ini"));
+    await w.autoTick(Math.max(Date.now(), today + 2 * 3600_000));
+    const days = a.h.db.query("SELECT summary, n FROM group_day WHERE gid=?").all(G) as any[];
+    expect(days).toHaveLength(1);
+    expect(days[0]).toMatchObject({ n: 4, summary: "• Budi & Evan sepakat rilis Jumat" });
+    await w.handle(msg({ remoteJid: "200@lid", remoteJidAlt: "628222@s.whatsapp.net" }, "rangkum seminggu", { pushName: "Youhan" }));
+    const input = String(p.reqs.at(-1)!.messages.at(-1)!.content);
+    expect(input).toContain("[RINGKASAN HARI");
+    expect(input).not.toContain("rilis jumat? 0");
+
+    const outs: { chat: string; text: string }[] = [];
+    a.out = async (chat: string, text: string) => void outs.push({ chat, text });
+    await (w as any).announceGroup(G);
+    expect(outs[0]?.text).toContain("Bot dimasukkan ke grup **qzi-chiron**");
   });
 });
 
