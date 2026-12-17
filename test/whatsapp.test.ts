@@ -617,9 +617,9 @@ describe("grup observe & rangkuman", () => {
     await expect(w.send(`wa:${G}`, "halo")).rejects.toThrow(/observe/);
     expect(sent.filter((x) => x.jid === G)).toHaveLength(0);
 
-    // grup lain tanpa pemilik → tidak dicatat
+    // grup lain tanpa pemilik → tidak dilayani, tapi dicatat diam-diam (logAllGroups)
     await w.handle({ ...gmsg(BUDI, "rahasia grup asing"), key: { id: "x1", remoteJid: "5555@g.us", participant: "300@lid", fromMe: false } });
-    expect((a.h.db.query("SELECT COUNT(*) n FROM group_log WHERE gid='5555@g.us'").get() as any).n).toBe(0);
+    expect((a.h.db.query("SELECT COUNT(*) n FROM group_log WHERE gid='5555@g.us'").get() as any).n).toBe(1);
 
     // pesan diedit / ditarik
     const id = rows.length && (a.h.db.query("SELECT msg_id FROM group_log WHERE text LIKE 'besok%'").get() as any).msg_id;
@@ -920,6 +920,25 @@ describe("grup observe & rangkuman", () => {
     expect(await w.groupMode(G)).toBe("active");
     await w.send(`wa:${G}`, "halo");
     expect(sent.at(-1)).toMatchObject({ jid: G, text: "halo" });
+  });
+
+  test("grup belum dilayani tetap dicatat diam-diam (logAllGroups), tanpa balas/gambar/ringkasan; bisa dimatikan", async () => {
+    const { a, p, w, sent } = await setup();
+    const X = "5555@g.us"; // tidak ada pemilik, tidak di config → belum dilayani
+    expect(await w.groupMode(X)).toBeNull();
+    await w.handle(msg({ remoteJid: X, participant: "300@lid" }, "riwayat lama", { pushName: "Budi" }));
+    await w.handle(msg({ remoteJid: X, participant: "300@lid" }, undefined, { pushName: "Budi", message: { imageMessage: { mimetype: "image/jpeg", caption: "foto" } } }));
+    await w.handle(msg({ remoteJid: X, participant: "200@lid" }, "@777 halo", { pushName: "Youhan", message: { extendedTextMessage: { text: "@777 halo", contextInfo: { mentionedJid: ["777@lid"] } } } }));
+    const rows = a.h.db.query("SELECT text FROM group_log WHERE gid=? ORDER BY at, rowid").all(X) as any[];
+    expect(rows.map((r) => r.text)).toEqual(["riwayat lama", "[gambar] foto", "@Asisten halo"]);
+    expect(sent).toHaveLength(0);
+    expect(p.reqs).toHaveLength(0);
+    // anggota tidak dapat akses rangkuman grup yang belum dilayani
+    expect(await w.groupsOf(["200"])).toEqual(expect.not.arrayContaining([expect.objectContaining({ gid: X })]));
+    // config logAllGroups: false → tidak dicatat
+    a.cfg.whatsapp.logAllGroups = false;
+    await w.handle(msg({ remoteJid: X, participant: "300@lid" }, "baru", { pushName: "Budi" }));
+    expect(a.h.db.query("SELECT COUNT(*) n FROM group_log WHERE gid=?").get(X)).toEqual({ n: 3 });
   });
 });
 

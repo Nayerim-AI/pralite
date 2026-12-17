@@ -342,7 +342,13 @@ export function groupDays(db: DB, gid: string, since: number, until: number): { 
  * Buat rangkuman harian yang belum ada (hari-hari yang sudah lewat, maks `limit` per panggilan) + hapus yang kedaluwarsa.
  * dayStart = awal hari ini (zona waktu asisten). Mengembalikan jumlah hari yang dirangkum.
  */
-export async function summarizeDays(a: Assistant, dayStart: number, limit = 1, subjectOf: (gid: string) => string = (g) => groupSubject(a.h.db, g)): Promise<number> {
+export async function summarizeDays(
+  a: Assistant,
+  dayStart: number,
+  limit = 1,
+  subjectOf: (gid: string) => string = (g) => groupSubject(a.h.db, g),
+  include: (gid: string) => boolean = () => true,
+): Promise<number> {
   const db = a.h.db;
   const keep = a.cfg.whatsapp.groupSummaryDays ?? DEFAULT_SUMMARY_DAYS;
   if (keep <= 0) return 0;
@@ -350,6 +356,7 @@ export async function summarizeDays(a: Assistant, dayStart: number, limit = 1, s
   const logDays = a.cfg.whatsapp.groupLogDays ?? DEFAULT_LOG_DAYS;
   let done = 0;
   for (const g of loggedGroups(db)) {
+    if (!include(g.gid)) continue;
     for (let d = 1; d <= logDays && done < limit; d++) {
       const start = dayStart - d * DAY;
       const key = isoLocal(start + 12 * 3600_000, a.tz).slice(0, 10);

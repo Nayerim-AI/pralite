@@ -13,10 +13,12 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Dashboard: mode tiap grup WhatsApp (ikut config / aktif / observe / mati) bisa diatur dari kartu WhatsApp di halaman koneksi — berlaku tanpa restart (`~/.pralite/wa-groups.json`, endpoint `POST /api/whatsapp/group`).
 - Mention ke bot di grup observe kini dibalas lewat chat pribadi orang yang memanggil (bot tetap diam di grup).
 - Rangkuman & jawaban grup lebih luwes: paham slang/candaan/balasan, boleh menyimpulkan wajar (ditandai "kayaknya"), kutipan harus persis; pemakaian LLM tercatat terpisah (`group_ask`, `group_day`, `group_image`).
+- Grup yang belum dilayani tetap dicatat diam-diam (`whatsapp.logAllGroups`, default aktif; hemat: tanpa model) → saat grup dinyalakan, riwayatnya sudah ada untuk dianalisis. Mode "mati" di dashboard = tidak dicatat.
 - Grup aktif lebih "nyimak": saat di-mention, bot tahu nama grup, jumlah & nama anggota (metadata grup + nama yang pernah terlihat di obrolan, admin ditandai), dan bisa memakai tool `group_digest` untuk tanya/rangkum isi obrolan **grup itu sendiri** (default 24 jam; grup lain tetap tidak bisa diintip).
 - Anggota grup dikenali dari metadata grup (nomor & LID), diperbarui saat bot masuk grup / anggota berubah. Kartu WhatsApp di dashboard menampilkan mode tiap grup.
 
 ### Perlu diperhatikan saat upgrade
+- Bot kini mencatat obrolan **semua** grup tempat ia berada (disimpan `groupLogDays` hari), termasuk yang belum dilayani. Set `whatsapp.logAllGroups: false` atau mode "mati" per grup kalau tidak mau.
 - Dengan `allowNumbers` terisi, grup yang berisi nomor itu sekarang **otomatis dilayani (mode observe: diam, mencatat)**. Set `whatsapp.autoGroups: false` kalau tidak mau.
 - Grup aktif (`allowGroups`) kini juga dicatat untuk rangkuman.
 

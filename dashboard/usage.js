@@ -40,7 +40,7 @@ const ST_LABEL = { online: "online", offline: "offline", error: "error", not_con
 const ST_CLASS = { online: "ok", offline: "warn", error: "err", not_configured: "", idle: "" };
 const KIND_LABEL = { chat: "chat asisten", work: "kerja (bead)", plan: "rencana", review: "review", followup: "follow-up", heartbeat: "heartbeat", "-": "lainnya" };
 const PURPOSE_LABEL = { main: "", compact: "kompaksi", session_summary: "ringkasan sesi", legacy: "data lama", group_digest: "rangkuman grup", group_ask: "tanya isi grup", group_day: "ringkasan harian grup", group_image: "gambar grup" };
-const GMODE_LABEL = { active: "aktif — jawab kalau di-mention", observe: "observe — diam, mencatat", off: "mati — diabaikan" };
+const GMODE_LABEL = { active: "aktif — jawab kalau di-mention", observe: "observe — diam, mencatat", off: "mati — diabaikan, tidak dicatat" };
 const GMODE_SHORT = { active: "aktif", observe: "observe", off: "mati" };
 
 export function createUsageController({ get, api, esc, toast }) {
@@ -258,7 +258,7 @@ export function createUsageController({ get, api, esc, toast }) {
       .join("");
     const n = (m) => groups.filter((g) => (g.mode ?? "off") === m).length;
     return `<details class="small c-groups"><summary>${groups.length} grup · ${n("active")} aktif · ${n("observe")} observe</summary>${rows}
-      <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-groups.json</code>). "ikut config" = <code>whatsapp.allowGroups</code> / <code>observeGroups</code>, atau observe otomatis kalau ada nomor <code>allowNumbers</code> di grup.</div></details>`;
+      <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-groups.json</code>). "ikut config" = <code>whatsapp.allowGroups</code> / <code>observeGroups</code>, atau observe otomatis kalau ada nomor <code>allowNumbers</code> di grup. Grup yang belum dilayani tetap dicatat diam-diam (<code>whatsapp.logAllGroups</code>) supaya riwayatnya sudah ada saat dinyalakan — pilih "mati" kalau tidak mau.</div></details>`;
   }
 
   function connHtml(r) {

@@ -523,7 +523,8 @@ export class WhatsApp {
   }
 
   /** catat pesan grup (semua pesan di grup yang dilayani, termasuk yang tidak me-mention bot) */
-  private logIncoming(gid: string, m: any) {
+  /** served = grup dilayani; grup yang cuma dicatat diam-diam tidak memakai model (tanpa deskripsi gambar) */
+  private logIncoming(gid: string, m: any, served = true) {
     const key = m.key ?? {};
     const user = parseJid(key.participant)?.user;
     if (!user || !key.id) return;
@@ -555,7 +556,7 @@ export class WhatsApp {
     const to = this.expand([...mentionedJids(m).map((j) => parseJid(j)?.user), qu].filter((u): u is string => !!u && !me.includes(u)));
     const ts = Number(m.messageTimestamp ?? 0) * 1000 || Date.now();
     logGroupMessage(db, { gid, id: key.id, at: ts, user, alt, name: m.pushName ? String(m.pushName).slice(0, 40) : null, text, to }, this.a.cfg.whatsapp.groupLogDays ?? DEFAULT_LOG_DAYS);
-    if (msg.imageMessage) void this.captionImage(gid, key.id, m, text, body ?? undefined).catch(() => {});
+    if (served && msg.imageMessage) void this.captionImage(gid, key.id, m, text, body ?? undefined).catch(() => {});
   }
 
   /** gambar di grup → deskripsi singkat dari model, menggantikan penanda [gambar] di catatan (dibatasi per grup per hari) */
@@ -653,10 +654,12 @@ export class WhatsApp {
     const mode = await this.groupMode(gid);
     const allowed = !!mode;
     // nama anggota dari pesan mereka (termasuk yang tidak me-mention bot) → mention bisa dibaca sebagai nama
-    if (allowed && key.participant && m.pushName)
+    // grup belum dilayani tetap dicatat diam-diam (logAllGroups) → saat dinyalakan, riwayatnya sudah ada; "mati" di dashboard = tidak dicatat
+    const record = allowed || (this.a.cfg.whatsapp.logAllGroups !== false && this.groupSettings()[gid] !== "off");
+    if (record && key.participant && m.pushName)
       this.rememberMembers(gid, [[key.participant, String(m.pushName)], ...(key.participantAlt ? [[key.participantAlt, String(m.pushName)] as [string, string]] : [])]);
-    if (allowed) {
-      try { this.logIncoming(gid, m); } catch (e: any) { this.a.h.bus.emit("whatsapp.error", {}, { error: `catatan grup: ${e?.message ?? e}` }); }
+    if (record) {
+      try { this.logIncoming(gid, m, allowed); } catch (e: any) { this.a.h.bus.emit("whatsapp.error", {}, { error: `catatan grup: ${e?.message ?? e}` }); }
     }
     if (mode === "observe") {
       // bot tetap diam di grup; yang memanggil dibalas lewat chat pribadi
@@ -1057,8 +1060,12 @@ export class WhatsApp {
       const db = this.a.h.db;
       const tz = this.a.tz;
       const dayStart = lastBoundary(at, tz, 0);
-      if ((cfg.groupSummaryDays ?? DEFAULT_SUMMARY_DAYS) > 0 && at - dayStart >= 3600_000)
-        await summarizeDays(this.a, dayStart, 2, (g) => this.groupNames.get(g) || groupSubject(db, g)).catch(err);
+      if ((cfg.groupSummaryDays ?? DEFAULT_SUMMARY_DAYS) > 0 && at - dayStart >= 3600_000) {
+        // ringkasan harian hanya untuk grup yang dilayani (grup yang dicatat diam-diam menyusul saat dinyalakan)
+        const served = new Set<string>();
+        for (const g of loggedGroups(db)) if (await this.groupMode(g.gid)) served.add(g.gid);
+        await summarizeDays(this.a, dayStart, 2, (g) => this.groupNames.get(g) || groupSubject(db, g), (g) => served.has(g)).catch(err);
+      }
       const perDay = cfg.groupAutoPerDay ?? 2;
       if (perDay <= 0 || inQuietHours(at, tz, cfg.groupQuietHours ?? [22, 7])) return;
       const day = String(dayStart);
