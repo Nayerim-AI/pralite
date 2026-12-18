@@ -102,7 +102,7 @@ export function createMobilePairController({ toast }) {
     const groupChecks = S.waGroups.length
       ? `<div class="mp-groups">${S.waGroups
           .map(
-            (g) => `<label class="mp-chk"><input type="checkbox" name="group" value="${esc(g.id)}" /> ${esc(g.name || g.id)}</label>`,
+            (g) => `<label class="mp-chk"><input type="checkbox" name="group" value="${esc(g.id)}" /> ${esc(g.subject || g.name || g.id)}</label>`,
           )
           .join("")}</div>`
       : `<label>ID Grup WA (opsional, pisah koma)

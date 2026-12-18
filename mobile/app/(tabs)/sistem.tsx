@@ -258,13 +258,14 @@ export default function SistemScreen() {
                     label={ch.status}
                   />
                 </View>
+                {ch.bot ? <Text style={styles.muted}>{ch.bot}</Text> : null}
                 {ch.detail ? <Text style={styles.muted}>{ch.detail}</Text> : null}
                 {isOwner && ch.groups && ch.groups.length > 0 ? (
                   <View style={styles.groupList}>
                     {ch.groups.map((g) => (
                       <View key={g.id} style={styles.groupItem}>
                         <Text style={styles.groupName} numberOfLines={1}>
-                          {g.name || g.id}
+                          {g.subject || g.name || g.id}
                         </Text>
                         <View style={styles.presetRow}>
                           {WA_MODES.map((m) => {

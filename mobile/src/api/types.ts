@@ -170,11 +170,13 @@ export interface ChannelStatusItem {
   id: string;
   label: string;
   status: string;
+  bot?: string;
   detail?: string;
   groups?: {
     id: string;
+    subject?: string;
     name?: string;
-    mode?: string;
+    mode?: string | null;
     setting?: string | null;
   }[];
 }

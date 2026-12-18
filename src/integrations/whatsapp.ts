@@ -313,6 +313,7 @@ export class WhatsApp {
   onOnline?: () => void;
   private wasOnline = false;
   private connected = false;
+  private hbTimer?: ReturnType<typeof setInterval>;
   /** koneksi sedang terbuka (bisa kirim) */
   get online(): boolean {
     return this.connected && !!this.sock;
@@ -323,6 +324,10 @@ export class WhatsApp {
     this.stopped = false;
     this.autoTimer ??= setInterval(() => void this.autoTick().catch(() => {}), AUTO_TICK_MS);
     (this.autoTimer as any).unref?.();
+    this.hbTimer ??= setInterval(() => {
+      if (this.online) setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot }, 25_000);
+    }, 30_000);
+    (this.hbTimer as any).unref?.();
     await this.open();
   }
 
@@ -330,7 +335,9 @@ export class WhatsApp {
     this.stopped = true;
     clearTimeout(this.reconnectTimer);
     clearInterval(this.autoTimer);
+    clearInterval(this.hbTimer);
     this.autoTimer = undefined;
+    this.hbTimer = undefined;
     try { this.sock?.end?.(undefined); } catch {}
     this.sock = undefined;
     if (this.a.waNotifier === this) this.a.waNotifier = undefined;
