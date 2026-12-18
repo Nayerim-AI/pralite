@@ -8,7 +8,7 @@
  *   harus sama dengan host dashboard.
  * - Anti DNS rebinding: tanpa autentikasi, header Host harus loopback / host yang diizinkan.
  */
-import { setGroupSetting, type GroupSetting } from "./wa-groups.ts";
+import { setGroupSetting, setWaLimits, type GroupSetting } from "./wa-groups.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 import type { BeadStatus } from "./beads.ts";
@@ -257,6 +257,15 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         return json({ error: e?.message ?? String(e) }, 400);
       }
       h.bus.emit("whatsapp.group_mode", {}, { group: body.id, mode });
+      return json(channelsReport(h, { host: hostname, port: server.port }));
+    }
+    if (p === "/api/whatsapp/limits" && m === "POST") {
+      try {
+        setWaLimits(h.cfg.homeDir, body ?? {});
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
+      h.bus.emit("whatsapp.limits", {}, body ?? {});
       return json(channelsReport(h, { host: hostname, port: server.port }));
     }
     if ((r = p.match(/^\/api\/channels\/sessions\/([\w-]+)$/))) return json(sessionTranscript(h, r[1]));

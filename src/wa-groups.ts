@@ -41,3 +41,49 @@ export function setGroupSetting(homeDir: string, gid: string, mode: GroupSetting
   cache.delete(file(homeDir));
   return readGroupSettings(homeDir);
 }
+
+/**
+ * Jatah harian WhatsApp yang diatur dari dashboard: ~/.pralite/wa-limits.json ({ "groupDigestPerDay": 20, ... }).
+ * Mengalahkan nilai di config; kunci yang tidak ada = ikut config. Dibaca proses asisten per mtime (tanpa restart).
+ */
+export const WA_LIMIT_KEYS = ["groupDigestPerDay", "groupActivePerDay"] as const;
+export type WaLimitKey = (typeof WA_LIMIT_KEYS)[number];
+export type WaLimits = Partial<Record<WaLimitKey, number>>;
+const LIMIT_MAX = 100_000;
+
+const limitsFile = (homeDir: string) => join(homeDir, "wa-limits.json");
+const limitsCache = new Map<string, { mtime: number; data: WaLimits }>();
+
+const validLimit = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= LIMIT_MAX;
+
+export function readWaLimits(homeDir: string): WaLimits {
+  const f = limitsFile(homeDir);
+  let mtime = 0;
+  try { mtime = existsSync(f) ? statSync(f).mtimeMs : 0; } catch {}
+  const c = limitsCache.get(f);
+  if (c && c.mtime === mtime) return c.data;
+  const data: WaLimits = {};
+  if (mtime) {
+    try {
+      const raw = JSON.parse(readFileSync(f, "utf8")) ?? {};
+      for (const k of WA_LIMIT_KEYS) if (validLimit(raw[k])) data[k] = raw[k];
+    } catch {}
+  }
+  limitsCache.set(f, { mtime, data });
+  return data;
+}
+
+/** atur sebagian jatah; null/"" = kembali ikut config */
+export function setWaLimits(homeDir: string, patch: Record<string, unknown>): WaLimits {
+  const all: WaLimits = { ...readWaLimits(homeDir) };
+  for (const [k, v] of Object.entries(patch ?? {})) {
+    if (!WA_LIMIT_KEYS.includes(k as WaLimitKey)) throw new Error(`jatah tidak dikenal: ${k} (pilih ${WA_LIMIT_KEYS.join(", ")})`);
+    if (v === null || v === "") { delete all[k as WaLimitKey]; continue; }
+    const n = typeof v === "string" ? Number(v) : v;
+    if (!validLimit(n)) throw new Error(`${k} harus bilangan bulat 0–${LIMIT_MAX}`);
+    all[k as WaLimitKey] = n;
+  }
+  writeAtomic(limitsFile(homeDir), JSON.stringify(all, null, 2));
+  limitsCache.delete(limitsFile(homeDir));
+  return readWaLimits(homeDir);
+}

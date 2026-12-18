@@ -5,7 +5,8 @@
  * Telegram & heartbeat asisten di DB asisten, Discord di DB workspace yang menjalankan `serve`.
  * Dashboard membaca keduanya → bisa melihat proses `pralite assistant` yang terpisah.
  */
-import { readGroupSettings, type GroupSetting } from "./wa-groups.ts";
+import { readGroupSettings, readWaLimits, type GroupSetting } from "./wa-groups.ts";
+import { DEFAULT_DIGEST_PER_DAY } from "./assistant/group-log.ts";
 import { kvGet, kvSet, type DB } from "./db.ts";
 import type { Harness } from "./harness.ts";
 import { AuthStore } from "./providers/auth-store.ts";
@@ -34,6 +35,13 @@ function withGroupSettings(groups: any[], settings: Record<string, GroupSetting>
     const mode = setting ? (setting === "off" ? null : setting) : configMode;
     return { ...g, configMode, setting, mode, allowed: !!mode };
   });
+}
+
+/** jatah harian WhatsApp: nilai berlaku + nilai config (untuk "ikut config" di dashboard) */
+function waLimits(cfg: any) {
+  const set = readWaLimits(cfg.homeDir);
+  const conf = { groupDigestPerDay: cfg.whatsapp.groupDigestPerDay ?? DEFAULT_DIGEST_PER_DAY, groupActivePerDay: cfg.whatsapp.groupActivePerDay ?? 150 };
+  return Object.fromEntries(Object.entries(conf).map(([k, c]) => [k, { value: (set as any)[k] ?? c, config: c, set: (set as any)[k] ?? null }]));
 }
 
 export function setChannelState(db: DB, id: string, s: Omit<ChannelState, "at">, throttleMs = 0) {
@@ -103,6 +111,7 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
       lastSeen: wa?.at ?? null, allowUsers: h.cfg.whatsapp.allowNumbers.length || undefined,
       rejected: wa?.rejected ?? undefined, rejectedGroup: wa?.rejectedGroup ?? undefined,
       groups: Array.isArray(wa?.groups) ? withGroupSettings(wa!.groups, readGroupSettings(h.cfg.homeDir)) : undefined, allowGroups: h.cfg.whatsapp.allowGroups?.length || undefined,
+      limits: waLimits(h.cfg),
       hint: !waConfigured ? "pralite login whatsapp --phone <nomor-bot>"
         : h.cfg.whatsapp.enabled === false ? "whatsapp.enabled=false di config"
         : !assistantAlive ? "proses `pralite assistant` tidak jalan (systemctl status pralite-assistant)"

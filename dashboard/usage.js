@@ -237,12 +237,32 @@ export function createUsageController({ get, api, esc, toast }) {
       const r = await get("/api/channels");
       if (r.error) throw new Error(r.error);
       const open = body.querySelector("details.c-groups")?.open;
-      if (body.querySelector("select[data-wa-group]:focus")) return; // jangan ganggu yang sedang memilih
+      const openLim = body.querySelector("details.c-limits")?.open;
+      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus")) return; // jangan ganggu yang sedang mengisi
       body.innerHTML = connHtml(r);
       if (open) body.querySelector("details.c-groups")?.setAttribute("open", "");
+      if (openLim) body.querySelector("details.c-limits")?.setAttribute("open", "");
     } catch (e) {
       body.innerHTML = `<p class="err-msg">gagal memuat: ${esc(e.message)}</p>`;
     }
+  }
+
+  const LIMIT_LABEL = {
+    groupDigestPerDay: ["Jatah chat pribadi anggota grup /orang/hari", "tanya/rangkuman lewat DM; 0 = anggota tidak bisa pakai"],
+    groupActivePerDay: ["Jatah tanya di grup aktif /grup/hari", "mention/reply di grup; 0 = tanpa batas"],
+  };
+  function limitsHtml(limits) {
+    const rows = Object.entries(LIMIT_LABEL)
+      .filter(([k]) => limits[k])
+      .map(([k, [label, hint]]) => {
+        const l = limits[k];
+        return `<div class="c-group"><span>${esc(label)} <span class="muted">(${esc(hint)})</span></span>
+          <span><input type="number" min="0" step="1" data-wa-limit="${k}" value="${l.set ?? ""}" placeholder="${l.config}" aria-label="${esc(label)}" style="width:6em"> <span class="muted">${l.set == null ? "ikut config" : `config: ${l.config}`}</span></span></div>`;
+      })
+      .join("");
+    const sum = Object.keys(LIMIT_LABEL).filter((k) => limits[k]).map((k) => limits[k].value).join(" · ");
+    return `<details class="small c-groups c-limits"><summary>Jatah harian: ${esc(sum)}</summary>${rows}
+      <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-limits.json</code>). Kosongkan = ikut config. Pemilik (<code>allowNumbers</code>) tidak dihitung. Hitungan reset jam 00:00.</div></details>`;
   }
 
   function groupsHtml(groups) {
@@ -272,6 +292,7 @@ export function createUsageController({ get, api, esc, toast }) {
         ${c.rejected ? `<div class="small muted">ditolak terakhir: ${esc(c.rejected)}</div>` : ""}
         ${c.rejectedGroup ? `<div class="small muted">grup belum diizinkan: ${esc(c.rejectedGroup)}</div>` : ""}
         ${c.groups?.length ? groupsHtml(c.groups) : ""}
+        ${c.limits ? limitsHtml(c.limits) : ""}
       </div>`)
       .join("");
     const a = r.assistant;
@@ -340,6 +361,20 @@ export function createUsageController({ get, api, esc, toast }) {
     } catch (e) { toast?.(e); }
   });
   cdlg.addEventListener("change", async (ev) => {
+    const inp = ev.target.closest?.("input[data-wa-limit]");
+    if (inp) {
+      const v = inp.value.trim();
+      inp.disabled = true;
+      try {
+        await api("/api/whatsapp/limits", { [inp.dataset.waLimit]: v === "" ? null : Number(v) });
+        inp.blur();
+        await loadConn();
+      } catch (e) {
+        toast?.(e);
+        inp.disabled = false;
+      }
+      return;
+    }
     const sel = ev.target.closest?.("select[data-wa-group]");
     if (!sel) return;
     sel.disabled = true;

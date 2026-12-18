@@ -13,7 +13,7 @@
  *   Pilihan hanya berlaku untuk pesan bot terakhir di chat itu.
  * - Koneksi putus → sambung ulang otomatis (backoff); logout dari HP → berhenti, status channel error.
  */
-import { readGroupSettings, type GroupSetting } from "../wa-groups.ts";
+import { readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
 import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Assistant, Button } from "../assistant/assistant.ts";
@@ -496,6 +496,14 @@ export class WhatsApp {
     return readGroupSettings(this.a.cfg.homeDir);
   }
 
+  /** jatah harian: dashboard (wa-limits.json) → config → bawaan */
+  private digestPerDay(): number {
+    return readWaLimits(this.a.cfg.homeDir).groupDigestPerDay ?? this.a.cfg.whatsapp.groupDigestPerDay ?? DEFAULT_DIGEST_PER_DAY;
+  }
+  private activePerDay(): number {
+    return readWaLimits(this.a.cfg.homeDir).groupActivePerDay ?? this.a.cfg.whatsapp.groupActivePerDay ?? 150;
+  }
+
   /** mode grup ini (lihat waGroupMode); anggota diambil dari metadata kalau perlu (di-cache) */
   async groupMode(gid: string): Promise<GroupMode | null> {
     const wa = this.a.cfg.whatsapp;
@@ -747,7 +755,7 @@ export class WhatsApp {
     // kuota per grup per hari (pemilik tidak dihitung)
     const askerIds = this.expand([parseJid(key.participant)?.user, parseJid(key.participantAlt)?.user].filter((u): u is string => !!u));
     const owners = digitsSet(this.a.cfg.whatsapp.allowNumbers);
-    const limit = this.a.cfg.whatsapp.groupActivePerDay ?? 150;
+    const limit = this.activePerDay();
     if (limit > 0 && !askerIds.some((u) => owners.has(u))) {
       const db = this.a.h.db;
       const k = `gact:${gid}:${lastBoundary(Date.now(), this.a.tz, 0)}`;
@@ -930,7 +938,7 @@ export class WhatsApp {
    */
   private async memberDigest(m: any): Promise<boolean> {
     const cfg = this.a.cfg.whatsapp;
-    const perDay = cfg.groupDigestPerDay ?? DEFAULT_DIGEST_PER_DAY;
+    const perDay = this.digestPerDay();
     if (perDay <= 0) return false;
     const key = m.key ?? {};
     const ids = this.expand(await this.senderIds(key));
@@ -1096,7 +1104,7 @@ export class WhatsApp {
     const ids = this.expand([user, ...(alt ? [alt] : [])]);
     const cfg = this.a.cfg.whatsapp;
     const owner = ids.some((u) => digitsSet(cfg.allowNumbers).has(u));
-    const perDay = owner ? undefined : (cfg.groupDigestPerDay ?? DEFAULT_DIGEST_PER_DAY);
+    const perDay = owner ? undefined : this.digestPerDay();
     if (perDay !== undefined && perDay <= 0) return;
     if (!owner && noLogIds(this.a.h.db).has(user)) return;
     const subject = (await this.groupName(gid)) || "grup";

@@ -666,6 +666,14 @@ describe("grup observe & rangkuman", () => {
     expect(sent[2].text).toContain("Jatah tanya/rangkuman hari ini udah habis");
     await w.handle(dm("rangkum lagi"));
     expect(sent).toHaveLength(3);
+
+    // jatah dinaikkan dari dashboard (wa-limits.json) → berlaku tanpa restart
+    const { setWaLimits } = await import("../src/wa-groups.ts");
+    setWaLimits(a.cfg.homeDir, { groupDigestPerDay: 10 });
+    await w.handle(gmsg(BUDI, "rapat dipindah jam 10", { at: Date.now() - 1000 }));
+    await w.handle(dm("ada apa lagi?"));
+    expect(sent).toHaveLength(4);
+    expect(sent[3].text).not.toContain("habis");
   });
 
   test("anggota di beberapa grup → ditanya grup yang mana, jawab angka", async () => {

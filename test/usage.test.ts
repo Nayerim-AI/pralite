@@ -300,6 +300,16 @@ describe("gateway", () => {
     expect(JSON.parse(readFileSync(join(h.cfg.homeDir, "wa-groups.json"), "utf8"))).toEqual({ "9@g.us": "observe" });
     expect((await setG({ id: "9@g.us", mode: null })).status).toBe(200);
     expect(JSON.parse(readFileSync(join(h.cfg.homeDir, "wa-groups.json"), "utf8"))).toEqual({});
+    const setL = (body: any) => fetch(`${base}/api/whatsapp/limits`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect((await setL({ groupDigestPerDay: -1 })).status).toBe(400);
+    expect((await setL({ groupDigestPerDay: 2.5 })).status).toBe(400);
+    expect((await setL({ nope: 3 })).status).toBe(400);
+    const lim = await (await setL({ groupDigestPerDay: 50, groupActivePerDay: 0 })).json();
+    const waCh = lim.channels.find((c: any) => c.id === "whatsapp");
+    expect(waCh.limits.groupDigestPerDay).toEqual({ value: 50, config: 20, set: 50 });
+    expect(waCh.limits.groupActivePerDay.value).toBe(0);
+    await setL({ groupDigestPerDay: null });
+    expect(JSON.parse(readFileSync(join(h.cfg.homeDir, "wa-limits.json"), "utf8"))).toEqual({ groupActivePerDay: 0 });
     // pantauan
     const ov = await (await fetch(`${base}/api/overview`)).json();
     expect(ov.goals.total).toBe(0);
