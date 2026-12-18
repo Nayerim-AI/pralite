@@ -1057,7 +1057,7 @@ export class WhatsApp {
         // cukup sekali diberi tahu per hari; selebihnya diam (hemat & anti-spam)
         if (used === perDay) {
           countDigest(db, who, day);
-          await this.send(chatId, `${o.head ?? ""}Batas permintaan hari ini sudah habis (${perDay}x/hari). Coba lagi besok ya.`);
+          await this.send(chatId, `${o.head ?? ""}Jatah tanya/rangkuman hari ini udah habis (${perDay}x/hari). Besok mulai jam 00:00 bisa lagi ya.`);
         }
         return true;
       }
@@ -1070,7 +1070,11 @@ export class WhatsApp {
         out = ask
           ? await groupAsk(this.a, { gid: target.gid, subject: target.subject, question: text, ids, name })
           : await groupDigest(this.a, { gid: target.gid, subject: target.subject, ids, who, name, since, spokeBefore: o.spokeBefore });
-        if (perDay !== undefined) countDigest(db, who, day);
+        if (perDay !== undefined) {
+          countDigest(db, who, day);
+          const left = perDay - digestUsed(db, who, day);
+          if (left > 0 && left <= 2) out += `\n\n_(sisa ${left}x lagi hari ini)_`;
+        }
       } catch (e: any) {
         this.a.h.bus.emit("whatsapp.error", {}, { error: `${ask ? "tanya" : "rangkuman"} grup: ${e?.message ?? e}` });
         out = `⚠ Maaf, gagal ${ask ? "jawab" : "bikin rangkuman"} sekarang. Coba lagi sebentar lagi.`;

@@ -14,6 +14,7 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Mention ke bot di grup observe kini dibalas lewat chat pribadi orang yang memanggil (bot tetap diam di grup).
 - Rangkuman & jawaban grup lebih luwes: paham slang/candaan/balasan, boleh menyimpulkan wajar (ditandai "kayaknya"), kutipan harus persis; pemakaian LLM tercatat terpisah (`group_ask`, `group_day`, `group_image`).
 - Grup aktif lebih rapi: jawaban kosong jadi reaksi 👍 (bukan pesan "👍"), penanya tidak di-tag ulang, satu anggota menyuruh diam tidak membungkam pertanyaan anggota lain, permintaan ambigu ditafsirkan wajar; kuota `whatsapp.groupActivePerDay` (default 150/grup/hari); OTP/PIN/password/token disensor sebelum dicatat & dikirim ke model.
+- Jatah tanya/rangkuman anggota lewat chat pribadi naik jadi 20/hari (`groupDigestPerDay`, sebelumnya 5); bot memberi tahu saat sisa ≤ 2.
 - Kabar nyala/mati ke grup (`notifyLifecycleGroups`) hanya setelah bot mati ≥ 2 menit; tidak ada lagi "🔴 berhenti sebentar" tiap restart.
 - Tag anggota di balasan grup lebih andal: nama sebagian yang unik ("@Nana") ikut jadi mention sungguhan; model diberi tahu siapa saja yang bisa di-tag (anggota yang belum pernah chat belum diketahui ID-nya).
 - Grup yang belum dilayani tetap dicatat diam-diam (`whatsapp.logAllGroups`, default aktif; hemat: tanpa model) → saat grup dinyalakan, riwayatnya sudah ada untuk dianalisis. Mode "mati" di dashboard = tidak dicatat.

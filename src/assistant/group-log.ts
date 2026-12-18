@@ -16,7 +16,7 @@ import { fmtLocal, isoLocal, lastBoundary } from "../time.ts";
 import type { Assistant } from "./assistant.ts";
 
 export const DEFAULT_LOG_DAYS = 7;
-export const DEFAULT_DIGEST_PER_DAY = 5;
+export const DEFAULT_DIGEST_PER_DAY = 20;
 const DAY = 864e5;
 const CHUNK_TOKENS = 9000;
 const MAX_CHUNKS = 6;

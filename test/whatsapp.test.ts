@@ -648,6 +648,7 @@ describe("grup observe & rangkuman", () => {
     expect(sent[0].text).toContain("Selama kamu ga bales");
     expect(sent[0].text).toContain("qzi-chiron");
     expect(sent[0].text).toContain("deploy besok");
+    expect(sent[0].text).toContain("_(sisa 1x lagi hari ini)_");
     const req = p.reqs[0] as any;
     expect(req.tools).toEqual([]);
     const input = JSON.stringify(req.messages);
@@ -662,7 +663,7 @@ describe("grup observe & rangkuman", () => {
 
     // batas harian (2): pesan ke-3 diberi tahu sekali, ke-4 diam
     await w.handle(dm("rangkum hari ini"));
-    expect(sent[2].text).toContain("Batas permintaan");
+    expect(sent[2].text).toContain("Jatah tanya/rangkuman hari ini udah habis");
     await w.handle(dm("rangkum lagi"));
     expect(sent).toHaveLength(3);
   });
