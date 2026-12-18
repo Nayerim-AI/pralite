@@ -2,9 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { fmtAgo, fmtUsd, fmtWhen, GOAL_STATUS_LABEL } from "@/components/format";
-import { Badge, Card, EmptyState, ErrorBanner, SectionLabel, StatusDot } from "@/components/ui";
+import { ActionButton, Badge, Card, EmptyState, ErrorBanner, SectionLabel, StatusDot } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
 import { useMe } from "@/hooks/useMe";
+import { useMobileUpdate } from "@/hooks/useMobileUpdate";
 import { useActiveServer } from "@/store/servers";
 import { colors, spacing } from "@/theme/tokens";
 
@@ -12,6 +13,7 @@ export default function BerandaScreen() {
   const api = useApi();
   const server = useActiveServer();
   const { data: me } = useMe();
+  const update = useMobileUpdate();
   const router = useRouter();
   const isOwner = !me || me.role === "owner";
 
@@ -37,6 +39,20 @@ export default function BerandaScreen() {
       refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={colors.accent} />}
     >
       {error ? <ErrorBanner message={error.message} onRetry={() => void refetch()} /> : null}
+
+      {update.hasUpdate && update.latest ? (
+        <Card style={styles.updateCard}>
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={styles.itemTitle}>Update Aplikasi Tersedia</Text>
+              <Text style={styles.muted}>
+                v{update.currentVersion} → v{update.latest.version}
+              </Text>
+            </View>
+            <ActionButton label="Unduh APK" compact tone="primary" onPress={() => void update.openDownload()} />
+          </View>
+        </Card>
+      ) : null}
 
       <Card>
         <View style={styles.rowBetween}>
@@ -174,4 +190,5 @@ const styles = StyleSheet.create({
   kpiValue: { color: colors.text, fontSize: 20, fontWeight: "800" },
   list: { gap: spacing.sm },
   warnCard: { borderColor: colors.warn },
+  updateCard: { borderColor: colors.accent, backgroundColor: colors.accentDim },
 });

@@ -12,10 +12,12 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fmtTokens, fmtUsd } from "@/components/format";
 import { ActionButton, Badge, Card, ErrorBanner, SectionLabel, StatusDot } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
 import { useMe } from "@/hooks/useMe";
+import { useMobileUpdate } from "@/hooks/useMobileUpdate";
 import { useActiveServer } from "@/store/servers";
 import { useSseStore } from "@/store/sse";
 import { colors, radii, spacing } from "@/theme/tokens";
@@ -40,6 +42,8 @@ export default function SistemScreen() {
   const api = useApi();
   const server = useActiveServer();
   const { data: me } = useMe();
+  const update = useMobileUpdate();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const queryClient = useQueryClient();
   const sseStatus = useSseStore((s) => s.status);
@@ -351,9 +355,43 @@ export default function SistemScreen() {
         </View>
       </Card>
 
+      <SectionLabel>Aplikasi &amp; Update</SectionLabel>
+      <Card>
+        <View style={styles.rowBetween}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={styles.title}>Pralite Mobile v{update.currentVersion}</Text>
+            <Text style={styles.muted}>
+              {update.hasUpdate && update.latest
+                ? `Versi baru tersedia: v${update.latest.version}`
+                : update.latest
+                  ? `Sudah versi terbaru (v${update.latest.version})`
+                  : "Cek rilis terbaru lewat server terhubung"}
+            </Text>
+          </View>
+          {update.hasUpdate ? <Badge label="Update" tone="accent" /> : null}
+        </View>
+        {update.error ? <Text style={styles.dim}>Info cek update: {update.error}</Text> : null}
+        <View style={styles.presetRow}>
+          <ActionButton
+            label="Cek Update"
+            compact
+            loading={update.isChecking}
+            onPress={() => void update.checkNow()}
+          />
+          {update.hasUpdate ? (
+            <ActionButton
+              label={`Unduh v${update.latest?.version}`}
+              compact
+              tone="primary"
+              onPress={() => void update.openDownload()}
+            />
+          ) : null}
+        </View>
+      </Card>
+
       <Modal visible={userModal} transparent animationType="slide" onRequestClose={() => setUserModal(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, { paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.md) }]}>
             <Text style={styles.modalTitle}>Tambah User Mobile</Text>
             {createdResult ? (
               <>

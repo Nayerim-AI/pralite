@@ -12,6 +12,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fmtTokens, fmtUsd, GOAL_STATUS_LABEL } from "@/components/format";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner, type Tone } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
@@ -31,6 +32,7 @@ export default function GoalsScreen() {
   const api = useApi();
   const server = useActiveServer();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
 
   const [filter, setFilter] = useState<FilterKey>("all");
@@ -200,7 +202,7 @@ export default function GoalsScreen() {
 
       <Modal visible={modalOpen} transparent animationType="slide" onRequestClose={() => setModalOpen(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, { paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.md) }]}>
             <Text style={styles.modalTitle}>Goal Baru</Text>
             <TextInput
               style={styles.input}

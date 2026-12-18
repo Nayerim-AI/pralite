@@ -10,6 +10,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PraliteApiClient } from "@/api/client";
 import { ActionButton, Badge, Card, ErrorBanner, SectionLabel } from "@/components/ui";
 import { parsePairingPayload, useServersStore } from "@/store/servers";
@@ -17,6 +18,7 @@ import { colors, radii, spacing } from "@/theme/tokens";
 
 export default function ConnectScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const servers = useServersStore((s) => s.servers);
   const activeId = useServersStore((s) => s.activeId);
   const addServer = useServersStore((s) => s.addServer);
@@ -122,7 +124,11 @@ export default function ConnectScreen() {
   }
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={[styles.content, { paddingBottom: Math.max(48, insets.bottom + 24) }]}
+      keyboardShouldPersistTaps="handled"
+    >
       <View style={styles.hero}>
         <Text style={styles.brand}>pralite</Text>
         <Text style={styles.subtitle}>
@@ -271,7 +277,7 @@ export default function ConnectScreen() {
               if (ev.data) handleBarcodeScanned(ev.data);
             }}
           />
-          <View style={styles.qrOverlay}>
+          <View style={[styles.qrOverlay, { paddingBottom: Math.max(40, insets.bottom + 20) }]}>
             <Text style={styles.qrHint}>Arahkan kamera ke QR pairing Pralite</Text>
             <ActionButton label="Tutup" onPress={() => setQrOpen(false)} />
           </View>

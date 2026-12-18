@@ -12,6 +12,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ChatItem } from "@/api/types";
 import { fmtAgo } from "@/components/format";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner } from "@/components/ui";
@@ -32,6 +33,7 @@ export default function ChatDetailScreen() {
   const api = useApi();
   const server = useActiveServer();
   const { data: me } = useMe();
+  const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
 
   const isNew = params.sessionId === "new";
@@ -233,7 +235,7 @@ export default function ChatDetailScreen() {
         </View>
       ) : null}
 
-      <View style={styles.composer}>
+      <View style={[styles.composer, { paddingBottom: Math.max(spacing.md, insets.bottom + spacing.xs) }]}>
         <TextInput
           style={styles.input}
           value={draft}

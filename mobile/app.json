@@ -2,7 +2,7 @@
   "expo": {
     "name": "Pralite",
     "slug": "pralite-mobile",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "pralite",
@@ -14,6 +14,7 @@
     },
     "android": {
       "package": "com.pralite.mobile",
+      "versionCode": 2,
       "adaptiveIcon": {
         "backgroundColor": "#0e0f0f",
         "foregroundImage": "./assets/images/android-icon-foreground.png",

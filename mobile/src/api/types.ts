@@ -435,6 +435,22 @@ export interface GitDiffResponse {
   binary?: boolean;
 }
 
+export interface MobileReleaseInfo {
+  version: string;
+  tag: string;
+  apkUrl: string | null;
+  apkName: string | null;
+  apkSize: number | null;
+  releaseUrl: string;
+  notes: string;
+  publishedAt: string | null;
+}
+
+export interface MobileLatestResponse {
+  latest: MobileReleaseInfo | null;
+  error?: string;
+}
+
 export interface GatewayUserView {
   id: string;
   name: string;

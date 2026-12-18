@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fmtUsd, fmtWhen, GOAL_STATUS_LABEL } from "@/components/format";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
@@ -47,6 +48,7 @@ export default function AsistenScreen() {
   const server = useActiveServer();
   const { data: me } = useMe();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
 
   const isOwner = !me || me.role === "owner";
@@ -444,7 +446,7 @@ export default function AsistenScreen() {
 
       <Modal visible={modalOpen} transparent animationType="slide" onRequestClose={() => setModalOpen(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, { paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.md) }]}>
             <Text style={styles.modalTitle}>
               {tab === "reminder"
                 ? "Tambah Reminder"

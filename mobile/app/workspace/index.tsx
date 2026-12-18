@@ -10,6 +10,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
 import { useActiveServer } from "@/store/servers";
@@ -20,6 +21,7 @@ type TabKey = "files" | "git";
 export default function WorkspaceScreen() {
   const api = useApi();
   const server = useActiveServer();
+  const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<TabKey>("files");
   const [dirPath, setDirPath] = useState("");
   const [preview, setPreview] = useState<{ title: string; content: string } | null>(null);
@@ -145,7 +147,7 @@ export default function WorkspaceScreen() {
       </ScrollView>
 
       <Modal visible={!!preview} animationType="slide" onRequestClose={() => setPreview(null)}>
-        <View style={styles.previewScreen}>
+        <View style={[styles.previewScreen, { paddingTop: Math.max(44, insets.top + 8), paddingBottom: insets.bottom }]}>
           <View style={styles.previewHeader}>
             <Text style={styles.previewTitle} numberOfLines={1}>
               {preview?.title}

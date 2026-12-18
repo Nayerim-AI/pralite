@@ -12,6 +12,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fmtAgo, fmtTokens, fmtUsd, GOAL_STATUS_LABEL } from "@/components/format";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner, SectionLabel, type Tone } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
@@ -40,6 +41,7 @@ export default function GoalDetailScreen() {
   const api = useApi();
   const server = useActiveServer();
   const queryClient = useQueryClient();
+  const insets = useSafeAreaInsets();
   const recentEvents = useSseStore((s) => s.recentEvents);
 
   const [tab, setTab] = useState<DetailTab>("hasil");
@@ -273,7 +275,7 @@ export default function GoalDetailScreen() {
         </View>
       ) : null}
 
-      <View style={styles.composer}>
+      <View style={[styles.composer, { paddingBottom: Math.max(spacing.md, insets.bottom + spacing.xs) }]}>
         <TextInput
           style={styles.input}
           value={instruction}

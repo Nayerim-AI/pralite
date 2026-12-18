@@ -116,6 +116,57 @@ function gatewaySecret(h: Harness, token?: string): string {
 }
 
 const STARTED_AT = Date.now();
+
+interface MobileLatestCache {
+  at: number;
+  data: {
+    version: string;
+    tag: string;
+    apkUrl: string | null;
+    apkName: string | null;
+    apkSize: number | null;
+    releaseUrl: string;
+    notes: string;
+    publishedAt: string | null;
+  } | null;
+}
+let mobileLatestCache: MobileLatestCache | null = null;
+
+async function fetchMobileLatest(forceRefresh = false): Promise<MobileLatestCache["data"]> {
+  if (!forceRefresh && mobileLatestCache && Date.now() - mobileLatestCache.at < 5 * 60_000) {
+    return mobileLatestCache.data;
+  }
+  const repo = process.env.PRALITE_MOBILE_REPO?.trim() || "Nayerim-AI/pralite";
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": `pralite/${VERSION}`,
+  };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=15`, {
+    headers,
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
+  const releases = (await res.json()) as any[];
+  const rel = releases.find((x) => !x.draft && typeof x.tag_name === "string" && x.tag_name.startsWith("mobile-v"));
+  if (!rel) {
+    mobileLatestCache = { at: Date.now(), data: null };
+    return null;
+  }
+  const apk = Array.isArray(rel.assets) ? rel.assets.find((a: any) => typeof a.name === "string" && a.name.endsWith(".apk")) : null;
+  const data: NonNullable<MobileLatestCache["data"]> = {
+    version: String(rel.tag_name).replace(/^mobile-v/, ""),
+    tag: String(rel.tag_name),
+    apkUrl: apk?.browser_download_url ?? null,
+    apkName: apk?.name ?? null,
+    apkSize: typeof apk?.size === "number" ? apk.size : null,
+    releaseUrl: String(rel.html_url ?? ""),
+    notes: String(rel.body ?? ""),
+    publishedAt: rel.published_at ?? null,
+  };
+  mobileLatestCache = { at: Date.now(), data };
+  return data;
+}
 /**
  * /healthz tanpa login, untuk monitor (uptime-kuma, cron, systemd timer). Tidak berisi rahasia/isi kerja:
  * cuma "proses ini hidup" + umur heartbeat proses asisten.
@@ -224,6 +275,15 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         profile: actor.profile,
         scopes: { ...actor.scopes, groups },
       });
+    }
+
+    if (p === "/api/mobile/latest" && m === "GET") {
+      try {
+        const latest = await fetchMobileLatest(url.searchParams.has("refresh"));
+        return json({ latest });
+      } catch (e: any) {
+        return json({ latest: mobileLatestCache?.data ?? null, error: e?.message ?? String(e) });
+      }
     }
 
     if (p === "/api/pair" && m === "POST") {

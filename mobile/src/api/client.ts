@@ -16,6 +16,7 @@ import type {
   HealthzResponse,
   MemoryResponse,
   MeResponse,
+  MobileLatestResponse,
   ModelsResponse,
   OverviewResponse,
   RunMessageRecord,
@@ -112,6 +113,10 @@ export class PraliteApiClient {
 
   me(): Promise<MeResponse> {
     return this.request<MeResponse>("/api/me");
+  }
+
+  mobileLatest(refresh = false): Promise<MobileLatestResponse> {
+    return this.request<MobileLatestResponse>(`/api/mobile/latest${refresh ? "?refresh=1" : ""}`);
   }
 
   overview(): Promise<OverviewResponse> {
