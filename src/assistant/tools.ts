@@ -12,7 +12,7 @@ import { parseWhen } from "../followups.ts";
 import { hasOffset, lastBoundary } from "../time.ts";
 import type { Assistant } from "./assistant.ts";
 import { describeOffset, describeRepeat, parseAlerts, repeatWarnings } from "../recur.ts";
-import { inScope, isSharedChat, noteImages, planReminder, previewEvents, type Item, type ItemScope } from "./items.ts";
+import { inScope, isSharedChat, isUserSpaceChat, noteImages, planReminder, previewEvents, type Item, type ItemScope } from "./items.ts";
 import { imageById } from "./media.ts";
 import { groupMemoryAdd, groupMemoryRemove, groupMemoryReplace } from "./group-memory.ts";
 import { groupAsk, groupDigest, groupSubject, loggedGroups, parseRange } from "./group-log.ts";
@@ -169,7 +169,7 @@ const reminderTools: Tool[] = [
 /** lingkup item untuk chat ini: chat bersama (grup) hanya melihat itemnya sendiri; chat pemilik tanpa item grup */
 function itemScope(ctx: Ctx): ItemScope {
   if (!ctx.chatId) return undefined;
-  return ctx.assistant.profile(ctx.chatId).shared || isSharedChat(ctx.chatId) ? { chat: ctx.chatId } : "private";
+  return ctx.assistant.profile(ctx.chatId).shared || isSharedChat(ctx.chatId) || isUserSpaceChat(ctx.chatId) ? { chat: ctx.chatId } : "private";
 }
 /** item dengan id, ditolak kalau di luar lingkup chat ini (grup tidak bisa menyentuh item pemilik, dan sebaliknya) */
 function owned(ctx: Ctx, id: string, kind?: Item["kind"]): Item {

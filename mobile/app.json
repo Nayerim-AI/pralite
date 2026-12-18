@@ -1,0 +1,52 @@
+{
+  "expo": {
+    "name": "Pralite",
+    "slug": "pralite-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "pralite",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0e0f0f",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.pralite.mobile"
+    },
+    "android": {
+      "package": "com.pralite.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#0e0f0f",
+        "foregroundImage": "./assets/images/android-icon-foreground.png",
+        "backgroundImage": "./assets/images/android-icon-background.png",
+        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/images/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Pralite menggunakan kamera untuk memindai QR code koneksi server."
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/images/splash-icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#0e0f0f"
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}

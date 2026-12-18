@@ -25,6 +25,8 @@ export interface Config {
     pin?: string;
     /** nama host tambahan yang diizinkan tanpa token (anti DNS rebinding) */
     allowedHosts: string[];
+    /** percaya header CF-Connecting-IP / X-Real-IP jika koneksi berasal dari loopback (Cloudflare Tunnel / Nginx lokal) */
+    trustProxy?: boolean;
   };
   /** bot Discord: token dari env DISCORD_BOT_TOKEN atau `pralite login discord` */
   discord: {

@@ -20,6 +20,15 @@ import { loadProfile, updateProfileModels } from "./profiles.ts";
 import { parsePick, pickToString } from "./providers/index.ts";
 import { fmtLocal, lastBoundary } from "./time.ts";
 import { assistantDir, usageReport, usageSources } from "./usage.ts";
+import { allowedChatIds, canAccessChat, getUser, parseUserChatId, userChatId, type AuthActor } from "./users.ts";
+
+export class ForbiddenError extends Error {
+  readonly status = 403;
+  constructor(message = "akses ditolak") {
+    super(message);
+    this.name = "ForbiddenError";
+  }
+}
 
 export function assistantDb(h: Harness): DB | undefined {
   return usageSources(h).find((s) => s.kind === "assistant")?.db;
@@ -34,15 +43,20 @@ const hasTable = (db: DB, name: string) => !!db.query("SELECT 1 FROM sqlite_mast
 const hasCol = (db: DB, table: string, col: string) => !!db.query(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(col);
 
 const channelOf = (s: { channel?: string | null; chat_id: string }) =>
-  s.channel ?? (s.chat_id === "cli" ? "cli" : s.chat_id === "web" ? "dashboard" : s.chat_id.startsWith("dc:") ? "discord" : s.chat_id.startsWith("wa:") ? (s.chat_id.endsWith("@g.us") ? "whatsapp_group" : "whatsapp") : "telegram");
+  s.channel ?? (s.chat_id === "cli" ? "cli" : s.chat_id === "web" ? "dashboard" : s.chat_id.startsWith("usr:") ? "mobile" : s.chat_id.startsWith("dc:") ? "discord" : s.chat_id.startsWith("wa:") ? (s.chat_id.endsWith("@g.us") ? "whatsapp_group" : "whatsapp") : "telegram");
 
-/** chat_id yang boleh menerima pesan dari dashboard: Telegram (angka), terminal, dashboard, thread/DM Discord, WhatsApp */
-export const CHAT_ID_RE = /^(-?\d+|cli|web|dc:\d+|wa:\d+@(s\.whatsapp\.net|lid)|wa:[\d-]+@g\.us)$/;
+/** chat_id yang boleh menerima pesan dari dashboard/mobile: Telegram (angka), terminal, dashboard, user mobile, thread/DM Discord, WhatsApp */
+export const CHAT_ID_RE = /^(-?\d+|cli|web|usr:[a-z0-9][a-z0-9_-]{1,31}|dc:\d+|wa:\d+@(s\.whatsapp\.net|lid)|wa:[\d-]+@g\.us)$/;
 
-/** label chat: nama Telegram (disimpan bot), terminal, atau dashboard */
-export function chatLabel(db: DB, chatId: string): { name: string; username: string | null } {
+/** label chat: nama Telegram (disimpan bot), terminal, dashboard, atau user mobile */
+export function chatLabel(db: DB, chatId: string, homeDir?: string): { name: string; username: string | null } {
   if (chatId === "cli") return { name: "terminal", username: null };
   if (chatId === "web") return { name: "dashboard", username: null };
+  const uid = parseUserChatId(chatId);
+  if (uid) {
+    const u = homeDir ? getUser(homeDir, uid) : undefined;
+    return { name: u?.name ?? uid, username: uid };
+  }
   if (chatId.startsWith("dc:") || chatId.startsWith("wa:")) {
     try {
       const v = JSON.parse(kvGet(db, `chat:${chatId}`) ?? "null");
@@ -71,11 +85,24 @@ const text = (c: unknown) => (typeof c === "string" ? c : Array.isArray(c) ? c.m
 export interface ChatQuery { channel?: string | null; chat?: string | null; limit?: number; days?: number }
 
 /** daftar sesi chat (terbaru dulu) + pratinjau pesan terakhir */
-export function chatSessions(h: Harness, q: ChatQuery = {}) {
+export function chatSessions(h: Harness, q: ChatQuery = {}, actor?: AuthActor) {
   const db = assistantDb(h);
   if (!db || !hasTable(db, "chat_sessions")) return { found: !!db, sessions: [], chats: [] };
+  const allowed = actor ? allowedChatIds(actor) : null;
+  if (allowed !== null && !allowed.length) return { found: true, sessions: [], chats: [] };
+  if (q.chat && allowed !== null && !allowed.includes(q.chat)) throw new ForbiddenError("akses ke chat ini ditolak");
   const ch = hasCol(db, "chat_sessions", "channel");
   const since = q.days ? Date.now() - q.days * 864e5 : 0;
+  const whereParts = ["s.last_at >= ?"];
+  const args: any[] = [since];
+  if (q.chat) {
+    whereParts.push("s.chat_id = ?");
+    args.push(q.chat);
+  } else if (allowed !== null) {
+    whereParts.push(`s.chat_id IN (${allowed.map(() => "?").join(",")})`);
+    args.push(...allowed);
+  }
+  args.push(Math.min(q.limit ?? 200, 1000));
   const rows = db
     .query(
       `SELECT s.id, s.chat_id, ${ch ? "s.channel" : "NULL channel"}, s.run_id, s.started_at, s.last_at, s.closed_at, s.close_reason, s.summary,
@@ -84,11 +111,11 @@ export function chatSessions(h: Harness, q: ChatQuery = {}) {
         (SELECT COALESCE(SUM(cost_usd),0) FROM llm_calls c WHERE c.run_id=s.run_id) cost,
         (SELECT COALESCE(SUM(tokens_in+tokens_out+tokens_cache_read+tokens_cache_write),0) FROM llm_calls c WHERE c.run_id=s.run_id) tokens,
         (SELECT provider||'/'||model FROM llm_calls c WHERE c.run_id=s.run_id ORDER BY c.id DESC LIMIT 1) model
-       FROM chat_sessions s WHERE s.last_at >= ? ${q.chat ? "AND s.chat_id = ?" : ""} ORDER BY s.last_at DESC LIMIT ?`,
+       FROM chat_sessions s WHERE ${whereParts.join(" AND ")} ORDER BY s.last_at DESC LIMIT ?`,
     )
-    .all(...([since, ...(q.chat ? [q.chat] : []), Math.min(q.limit ?? 200, 1000)] as any[])) as any[];
+    .all(...args) as any[];
   const labels = new Map<string, ReturnType<typeof chatLabel>>();
-  const label = (id: string) => labels.get(id) ?? (labels.set(id, chatLabel(db, id)), labels.get(id)!);
+  const label = (id: string) => labels.get(id) ?? (labels.set(id, chatLabel(db, id, h.cfg.homeDir)), labels.get(id)!);
   let sessions = rows.map((r) => {
     let last: { role: string; text: string } | null = null;
     try {
@@ -142,10 +169,11 @@ export function chatItems(rows: { id: number; body: string | any; compacted: num
 }
 
 /** transkrip satu sesi + pesan outbox dashboard di rentang waktunya */
-export function chatTranscript(h: Harness, sessionId: string) {
+export function chatTranscript(h: Harness, sessionId: string, actor?: AuthActor) {
   const db = mustAsst(h);
   const s = db.query("SELECT * FROM chat_sessions WHERE id=?").get(sessionId) as any;
   if (!s) throw new Error("sesi tidak ada");
+  if (actor && !canAccessChat(actor, s.chat_id)) throw new ForbiddenError("akses ke sesi chat ini ditolak");
   const rows = db.query("SELECT id, body, compacted, summary_of, created_at FROM messages WHERE run_id=? ORDER BY id").all(s.run_id) as any[];
   const items = chatItems(rows);
   if (hasTable(db, "outbox")) {
@@ -241,32 +269,38 @@ export function chatPulse(h: Harness) {
 }
 
 /** pencarian riwayat chat (FTS5, fallback LIKE) */
-export function chatSearch(h: Harness, q: string, limit = 40) {
+export function chatSearch(h: Harness, q: string, limit = 40, actor?: AuthActor) {
   const db = mustAsst(h);
+  const allowed = actor ? allowedChatIds(actor) : null;
+  if (allowed !== null && !allowed.length) return [];
   const words = q.split(/\s+/).map((w) => w.replace(/["*]/g, "")).filter(Boolean);
   if (!words.length) return [];
   let rows: any[];
   if (hasFts(db)) {
     const match = words.map((w) => `"${w}"*`).join(" ");
     try {
-      rows = db.query("SELECT snippet(chat_fts, 0, char(1), char(2), '…', 16) snip, role, session_id, at FROM chat_fts WHERE chat_fts MATCH ? ORDER BY at DESC LIMIT ?").all(match, limit) as any[];
+      rows = db.query("SELECT snippet(chat_fts, 0, char(1), char(2), '…', 16) snip, role, session_id, at FROM chat_fts WHERE chat_fts MATCH ? ORDER BY at DESC LIMIT ?").all(match, limit * 2) as any[];
     } catch {
       rows = [];
     }
   } else {
     rows = (db
       .query("SELECT m.body, s.id session_id, m.created_at FROM messages m JOIN chat_sessions s ON s.run_id=m.run_id WHERE m.role IN ('user','assistant') AND m.body LIKE ? ORDER BY m.id DESC LIMIT ?")
-      .all(`%${words.join(" ")}%`, limit) as any[]).map((r) => {
+      .all(`%${words.join(" ")}%`, limit * 2) as any[]).map((r) => {
       const b = JSON.parse(r.body);
       return { snip: text(b.content).slice(0, 200), role: b.role, session_id: r.session_id, at: Date.parse(r.created_at) };
     });
   }
   const ses = new Map<string, any>();
-  return rows.map((r) => {
+  const out: any[] = [];
+  for (const r of rows) {
     if (!ses.has(r.session_id)) ses.set(r.session_id, db.query("SELECT chat_id, channel, started_at FROM chat_sessions WHERE id=?").get(r.session_id));
     const s = ses.get(r.session_id);
-    return { ...r, snip: r.role === "user" ? stripStamp(r.snip) : r.snip, at: Number(r.at), chat: s ? chatLabel(db, s.chat_id) : null, channel: s ? channelOf(s) : null };
-  });
+    if (allowed !== null && (!s || !allowed.includes(s.chat_id))) continue;
+    out.push({ ...r, snip: r.role === "user" ? stripStamp(r.snip) : r.snip, at: Number(r.at), chat: s ? chatLabel(db, s.chat_id, h.cfg.homeDir) : null, channel: s ? channelOf(s) : null });
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 /**
@@ -274,15 +308,20 @@ export function chatSearch(h: Harness, q: string, limit = 40) {
  * fresh=true: tutup sesi lama dulu (tombol "chat baru"), lalu pesan ini membuka sesi baru.
  * mode "action" = tombol konfirmasi delegasi (teks dlg:ok:<id> | dlg:no:<id>).
  */
-export function chatSend(h: Harness, body: { chat_id?: string; mode?: string; text?: string; fresh?: boolean }, source?: "discord") {
+export function chatSend(h: Harness, body: { chat_id?: string; mode?: string; text?: string; fresh?: boolean }, source?: "discord", actor?: AuthActor) {
   const db = mustAsst(h);
   const t = String(body.text ?? "").trim();
-  const chat = String(body.chat_id ?? "").trim();
+  let chat = String(body.chat_id ?? "").trim();
+  if (!chat && actor && actor.role !== "owner") {
+    chat = actor.scopes.personalSpace ? userChatId(actor.id) : (actor.scopes.groups[0] ?? "");
+  }
   const mode = body.mode === "send" ? "send" : body.mode === "new" ? "new" : body.mode === "action" ? "action" : "ask";
   if (!t) throw new Error("teks wajib");
   if (mode === "action" && !/^dlg:(ok|no):dlg_[\w-]+$/.test(t)) throw new Error("aksi tidak dikenal");
   if (t.length > 8000) throw new Error("teks terlalu panjang (maks 8000)");
   if (!CHAT_ID_RE.test(chat)) throw new Error("chat_id tidak valid");
+  if (actor && !canAccessChat(actor, chat)) throw new ForbiddenError("akses kirim ke chat ini ditolak");
+  if (actor && actor.role !== "owner" && mode === "send") throw new ForbiddenError("kirim langsung hanya untuk pemilik");
   if (mode === "send" && !/^(-?\d+|wa:.+)$/.test(chat)) throw new Error("kirim langsung hanya untuk chat Telegram/WhatsApp");
   ensureOutbox(db);
   const ins = db.query("INSERT INTO outbox (chat_id, mode, text, status, created_at, source) VALUES (?,?,?,'pending',?,?)");
@@ -299,10 +338,26 @@ export function outboxList(h: Harness, limit = 30) {
 
 // ---------------------------------------------------------------- item asisten
 
-export function assistantItems(h: Harness) {
+export function assistantItems(h: Harness, actor?: AuthActor, chatFilter?: string | null) {
   const db = assistantDb(h);
   if (!db || !hasTable(db, "items")) return { found: !!db, reminders: [], sent: [], todos: [], todosDone: [], notes: [] };
-  const q = (sql: string, ...a: any[]) => db.query(sql).all(...a) as any[];
+  const allowed = actor ? allowedChatIds(actor) : null;
+  if (allowed !== null && !allowed.length) return { found: true, reminders: [], sent: [], todos: [], todosDone: [], notes: [] };
+  let scopeClause = "";
+  let scopeArgs: string[] = [];
+  if (chatFilter) {
+    if (allowed !== null && !allowed.includes(chatFilter)) throw new ForbiddenError("akses ke ruang item ini ditolak");
+    if (chatFilter === "private" && allowed === null) {
+      scopeClause = " AND (chat_id IS NULL OR (chat_id NOT LIKE 'wa:%@g.us' AND chat_id NOT LIKE 'usr:%'))";
+    } else {
+      scopeClause = " AND chat_id = ?";
+      scopeArgs = [chatFilter];
+    }
+  } else if (allowed !== null) {
+    scopeClause = ` AND chat_id IN (${allowed.map(() => "?").join(",")})`;
+    scopeArgs = [...allowed];
+  }
+  const q = (sql: string) => db.query(sql).all(...scopeArgs) as any[];
   // label manusia + alert berikutnya dihitung di server supaya dashboard tidak perlu parser RRULE
   const label = (r: any) => {
     const out: any = { ...r, repeat_label: r.repeat ? describeRepeat(r.repeat) : "", alerts_label: "" };
@@ -318,19 +373,26 @@ export function assistantItems(h: Harness) {
   };
   return {
     found: true,
-    reminders: q("SELECT * FROM items WHERE kind='reminder' AND status IN ('pending','sending') ORDER BY due_at").map(label),
-    sent: q("SELECT * FROM items WHERE kind='reminder' AND status IN ('sent','done','cancelled') ORDER BY updated_at DESC LIMIT 40").map(label),
-    todos: q("SELECT * FROM items WHERE kind='todo' AND status='pending' ORDER BY created_at DESC"),
-    todosDone: q("SELECT * FROM items WHERE kind='todo' AND status IN ('done','cancelled') ORDER BY updated_at DESC LIMIT 40"),
-    notes: q("SELECT * FROM items WHERE kind='note' AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 300"),
+    reminders: q(`SELECT * FROM items WHERE kind='reminder' AND status IN ('pending','sending')${scopeClause} ORDER BY due_at`).map(label),
+    sent: q(`SELECT * FROM items WHERE kind='reminder' AND status IN ('sent','done','cancelled')${scopeClause} ORDER BY updated_at DESC LIMIT 40`).map(label),
+    todos: q(`SELECT * FROM items WHERE kind='todo' AND status='pending'${scopeClause} ORDER BY created_at DESC`),
+    todosDone: q(`SELECT * FROM items WHERE kind='todo' AND status IN ('done','cancelled')${scopeClause} ORDER BY updated_at DESC LIMIT 40`),
+    notes: q(`SELECT * FROM items WHERE kind='note' AND status <> 'cancelled'${scopeClause} ORDER BY created_at DESC LIMIT 300`),
   };
 }
 
 /** aksi item dari dashboard: create | update | done | cancel | snooze | reopen */
-export function itemAction(h: Harness, body: any) {
+export function itemAction(h: Harness, body: any, actor?: AuthActor) {
   const items = new Items(mustAsst(h));
   const tz = h.cfg.timezone;
   const str = (v: unknown) => (v == null || v === "" ? undefined : String(v));
+  const assertItemAccess = (id: string) => {
+    const it = items.must(id);
+    if (actor && actor.role !== "owner" && (!it.chat_id || !canAccessChat(actor, it.chat_id))) {
+      throw new ForbiddenError("akses ke item ini ditolak");
+    }
+    return it;
+  };
   // asisten perlu tahu ubahan dari dashboard (lihat Items.note)
   const noted = (it: Item, verb: string) => {
     if (it.kind !== "note") items.note(it.chat_id ?? h.cfg.telegram?.allowUsers?.[0], `🖥 user ${verb} ${it.kind} "${it.title}" dari dashboard${it.kind === "reminder" && it.status === "pending" && it.due_at ? ` (jadwal ${fmtLocal(it.due_at, tz)})` : ""} (${it.id})`);
@@ -340,17 +402,27 @@ export function itemAction(h: Harness, body: any) {
     case "create": {
       const title = str(body.title)?.trim();
       if (!title) throw new Error("judul wajib");
+      let chatId = str(body.chat_id);
+      if (actor && actor.role !== "owner") {
+        if (chatId) {
+          if (!canAccessChat(actor, chatId)) throw new ForbiddenError("akses buat item di ruang ini ditolak");
+        } else {
+          chatId = actor.scopes.personalSpace ? userChatId(actor.id) : actor.scopes.groups[0];
+          if (!chatId) throw new ForbiddenError("tidak ada ruang yang diizinkan untuk membuat item");
+        }
+      }
       if (body.kind === "reminder") {
         const due = Number(body.due_at);
         if (!Number.isFinite(due) || due <= 0) throw new Error("waktu reminder wajib");
-        return items.addReminder({ title, dueAt: due, tz, repeat: str(body.repeat) ?? null, alerts: str(body.alerts) ?? null, body: str(body.body) });
+        return items.addReminder({ title, dueAt: due, tz, repeat: str(body.repeat) ?? null, alerts: str(body.alerts) ?? null, body: str(body.body), chatId: chatId ?? null });
       }
-      if (body.kind === "todo") return items.addTodo({ title, body: str(body.body), tags: str(body.tags) });
-      if (body.kind === "note") return items.addNote({ title, body: str(body.body), tags: str(body.tags) });
+      if (body.kind === "todo") return items.addTodo({ title, body: str(body.body), tags: str(body.tags), chatId: chatId ?? null });
+      if (body.kind === "note") return items.addNote({ title, body: str(body.body), tags: str(body.tags), chatId: chatId ?? null });
       throw new Error("kind harus reminder | todo | note");
     }
     case "update": {
-      if (items.must(body.id).kind === "note") {
+      const existing = assertItemAccess(body.id);
+      if (existing.kind === "note") {
         return items.updateNote(body.id, {
           title: body.title === undefined ? undefined : String(body.title ?? ""),
           body: body.body === undefined ? undefined : String(body.body ?? ""),
@@ -359,19 +431,20 @@ export function itemAction(h: Harness, body: any) {
       }
       const f: Parameters<Items["update"]>[1] = { title: str(body.title), body: body.body === undefined ? undefined : String(body.body ?? ""), progress: str(body.progress), tags: str(body.tags) };
       if (body.due_at !== undefined) {
-        const it = items.must(body.id);
         f.due_at = Number(body.due_at);
-        if (it.kind === "reminder" && (it.status === "sent" || it.status === "done") && f.due_at > Date.now()) f.status = "pending";
+        if (existing.kind === "reminder" && (existing.status === "sent" || existing.status === "done") && f.due_at > Date.now()) f.status = "pending";
       }
       if (body.repeat !== undefined) f.repeat = str(body.repeat) ?? null;
       if (body.alerts !== undefined) f.alerts = str(body.alerts) ?? null;
       return noted(items.update(body.id, f), "mengubah");
     }
-    case "done": return noted(items.update(body.id, { status: "done" }), "menandai selesai");
-    case "cancel":
-      return items.must(body.id).kind === "note" ? items.deleteNote(body.id) : noted(items.update(body.id, { status: "cancelled" }), "membatalkan");
-    case "reopen": return noted(items.update(body.id, { status: "pending" }), "membuka lagi");
-    case "snooze": return noted(items.snooze(body.id, Number(body.minutes) || 10), "menunda");
+    case "done": assertItemAccess(body.id); return noted(items.update(body.id, { status: "done" }), "menandai selesai");
+    case "cancel": {
+      const existing = assertItemAccess(body.id);
+      return existing.kind === "note" ? items.deleteNote(body.id) : noted(items.update(body.id, { status: "cancelled" }), "membatalkan");
+    }
+    case "reopen": assertItemAccess(body.id); return noted(items.update(body.id, { status: "pending" }), "membuka lagi");
+    case "snooze": assertItemAccess(body.id); return noted(items.snooze(body.id, Number(body.minutes) || 10), "menunda");
   }
   throw new Error("op tidak dikenal");
 }

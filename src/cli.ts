@@ -42,6 +42,8 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite login whatsapp --phone <nomor-bot>   tautkan nomor WhatsApp (sekunder!) untuk asisten via kode pairing
   pralite logout chatgpt | claude | discord | telegram | whatsapp
   pralite pin [set [PIN] | clear | status]  atur PIN login dashboard (6–12 digit)
+  pralite user [list | add <id> [--name N] [--role member|collaborator|owner] [--groups g1,g2] [--no-personal] [--goals] [--url URL] | update <id> ... | rotate <id> | revoke <id> | delete <id>]
+  pralite pair [--url https://...] [--cf-id ID --cf-secret SEC]  cetak URI pairing mobile untuk owner
   pralite model [provider/model | auto]     lihat / ganti model default (mis. opencode-go/kimi-k3)
   pralite model goal <id> <provider/model|default>
   pralite effort [low|medium|high|xhigh|max|default] [--profile <nama>]   lihat / ganti effort default (atau per profile)
@@ -79,6 +81,16 @@ const { values: o, positionals: a } = parseArgs({
     phone: { type: "string" },
     "from-opencode": { type: "boolean" },
     pin: { type: "string" },
+    role: { type: "string" },
+    groups: { type: "string" },
+    url: { type: "string" },
+    "cf-id": { type: "string" },
+    "cf-secret": { type: "string" },
+    personal: { type: "boolean" },
+    "no-personal": { type: "boolean" },
+    goals: { type: "boolean" },
+    usage: { type: "boolean" },
+    system: { type: "boolean" },
     criteria: { type: "string" },
     check: { type: "string" },
     budget: { type: "string" },
@@ -360,6 +372,90 @@ async function main() {
     }
     const st = resolvePin(cfg, store);
     return console.log(st.enabled ? `✓ PIN aktif (sumber: ${st.source})` : "✗ PIN belum diatur — jalankan: pralite pin set");
+  }
+  if (cmd === "user") {
+    const { buildPairingUri, createUser, deleteUser, listUsers, revokeUser, rotateUserToken, updateUser } = await import("./users.ts");
+    const parseGroups = (v?: string) => (v ? v.split(",").map((x) => x.trim()).filter(Boolean) : undefined);
+    if (sub === "add") {
+      const id = rest[0] ?? "";
+      const role = (o.role as any) || "member";
+      const { user, token } = createUser(cfg.homeDir, {
+        id,
+        name: o.name,
+        role,
+        profile: o.profile,
+        scopes: {
+          ...(o["no-personal"] ? { personalSpace: false } : {}),
+          ...(parseGroups(o.groups) ? { groups: parseGroups(o.groups) } : {}),
+          ...(o.goals ? { goals: true } : {}),
+          ...(o.usage ? { usage: true } : {}),
+          ...(o.system ? { system: true } : {}),
+        },
+      });
+      console.log(`✓ user "${user.id}" (${user.role}) dibuat · profile=${user.profile}`);
+      console.log(`  token (simpan sekarang, tidak ditampilkan lagi): ${token}`);
+      if (o.url) {
+        const uri = buildPairingUri({ url: o.url, token, name: user.name, cfClientId: o["cf-id"], cfClientSecret: o["cf-secret"] });
+        console.log(`  pairing URI: ${uri}`);
+      }
+      return;
+    }
+    if (sub === "update") {
+      const id = rest[0] ?? "";
+      const u = updateUser(cfg.homeDir, id, {
+        name: o.name,
+        role: o.role as any,
+        profile: o.profile,
+        scopes: {
+          ...(o.personal ? { personalSpace: true } : o["no-personal"] ? { personalSpace: false } : {}),
+          ...(o.groups !== undefined ? { groups: parseGroups(o.groups) ?? [] } : {}),
+          ...(o.goals ? { goals: true } : {}),
+          ...(o.usage ? { usage: true } : {}),
+          ...(o.system ? { system: true } : {}),
+        },
+      });
+      return console.log(`✓ user "${u.id}" diperbarui:`, JSON.stringify(u.scopes));
+    }
+    if (sub === "rotate") {
+      const { user, token } = rotateUserToken(cfg.homeDir, rest[0] ?? "");
+      console.log(`✓ token baru untuk "${user.id}": ${token}`);
+      if (o.url) console.log(`  pairing URI: ${buildPairingUri({ url: o.url, token, name: user.name, cfClientId: o["cf-id"], cfClientSecret: o["cf-secret"] })}`);
+      return;
+    }
+    if (sub === "revoke") {
+      const u = revokeUser(cfg.homeDir, rest[0] ?? "");
+      return console.log(`✓ akses user "${u.id}" dicabut`);
+    }
+    if (sub === "delete" || sub === "rm") {
+      const ok = deleteUser(cfg.homeDir, rest[0] ?? "");
+      return console.log(ok ? `✓ user "${rest[0]}" dihapus` : `✗ user "${rest[0]}" tidak ditemukan`);
+    }
+    const users = listUsers(cfg.homeDir);
+    if (!users.length) return console.log("Belum ada user tambahan. Buat dengan: pralite user add <id> --groups <wa-group-id> --url https://...");
+    return console.table(
+      users.map((u) => ({
+        id: u.id,
+        name: u.name,
+        role: u.role,
+        profile: u.profile,
+        personal: u.scopes.personalSpace,
+        groups: u.scopes.groups.join(","),
+        goals: u.scopes.goals,
+        status: u.revokedAt ? "revoked" : "aktif",
+      })),
+    );
+  }
+  if (cmd === "pair") {
+    const { buildPairingUri, renderQrTerminal } = await import("./users.ts");
+    const { gatewayToken } = await import("./gateway.ts");
+    const h0 = new Harness(cfg);
+    const tok = gatewayToken(h0, "0.0.0.0") ?? "";
+    const url = o.url ?? rest[0] ?? `http://127.0.0.1:${cfg.port}`;
+    const uri = buildPairingUri({ url, token: tok, name: o.name ?? "Pralite Owner", cfClientId: o["cf-id"], cfClientSecret: o["cf-secret"] });
+    console.log("Pairing URI (scan QR / paste ke Pralite Mobile):\n");
+    console.log(await renderQrTerminal(uri));
+    console.log(uri);
+    return;
   }
 
   const h = new Harness(cfg);

@@ -7,6 +7,7 @@ import { createEvaController } from "./eva/eva.js";
 import { createPokedexController } from "./pokedex/pokedex.js";
 import { createUsageController } from "./usage.js";
 import { createPages } from "./pages.js";
+import { createMobilePairController } from "./mobile-pair.js";
 import { $, esc, fmt, md, modelOptions, short } from "./util.js";
 const tm = (d) => new Date(d).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const when = (ms) => {
@@ -407,6 +408,7 @@ const inspector = createInspectorController({
 
 const usage = createUsageController({ get, api, esc, toast: (e) => toast(e) });
 const pages = createPages({ toast: (e) => toast(e), usage, openGoal: (id) => go(`goal/${id}`), modelCtl, onToggleInspector: () => togglePanel() });
+const mobilePair = createMobilePairController({ toast: (m) => showLookToast(String(m)) });
 $("#slModel").onclick = () => go("sistem");
 $("#slModel").style.cursor = "pointer";
 $("#slTok").onclick = () => go("pemakaian");
@@ -1029,6 +1031,7 @@ document.addEventListener("click", async (ev) => {
       if (d.cmdAct === "panel") { if (page !== "goal" && page !== "chat") go("goal"); return togglePanel(); }
       if (d.cmdAct === "gallery") return gallery.toggle();
     }
+    if (t.id === "mobileBtn") return mobilePair.open();
     if (t.id === "pinBtn") return openPinDlg();
     if (t.id === "logoutBtn") { await api("/api/logout", {}); location.replace("/login"); return; }
     if (d.run) return openRun(d.run);

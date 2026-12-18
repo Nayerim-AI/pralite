@@ -320,7 +320,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
   h.db.query("UPDATE runs SET profile=? WHERE id=?").run(profile.name, runId);
   const ctx: ToolCtx & Record<string, unknown> = {
     ...(spec.extra ?? {}),
-    cfg, beads: h.beads, memory: h.memory.forProfile(profile.name, profile.mode !== "chat"), followups: h.followups, db: h.db, runId,
+    cfg, beads: h.beads, memory: (spec.extra?.memory as typeof h.memory | undefined) ?? h.memory.forProfile(profile.name, profile.mode !== "chat"), followups: h.followups, db: h.db, runId,
     goalId: spec.goalId, epicId: spec.epicId, beadId: spec.beadId, signal: controller.signal,
     emit: (type, r, data) => h.bus.emit(type, { run_id: runId, ...r }, data),
   };
