@@ -355,22 +355,39 @@ export default function SistemScreen() {
         </View>
       </Card>
 
-      <SectionLabel>Aplikasi &amp; Update</SectionLabel>
+      <SectionLabel>Aplikasi &amp; Update (OTA)</SectionLabel>
       <Card>
         <View style={styles.rowBetween}>
           <View style={{ flex: 1, gap: 2 }}>
-            <Text style={styles.title}>Pralite Mobile v{update.currentVersion}</Text>
-            <Text style={styles.muted}>
-              {update.hasUpdate && update.latest
-                ? `Versi baru tersedia: v${update.latest.version}`
-                : update.latest
-                  ? `Sudah versi terbaru (v${update.latest.version})`
-                  : "Cek rilis terbaru lewat server terhubung"}
+            <Text style={styles.title}>
+              Pralite Mobile v{update.currentVersion} <Text style={styles.dim}>(rv {update.runtimeVersion})</Text>
             </Text>
+            <Text style={styles.muted}>
+              {update.otaReady
+                ? "Update OTA terbaru siap diterapkan!"
+                : update.otaPhase === "downloading"
+                  ? "Mengunduh update OTA dari server…"
+                  : update.otaPhase === "up_to_date"
+                    ? "Bundle OTA sudah paling baru"
+                    : update.hasUpdate && update.latest
+                      ? `Update APK tersedia: v${update.latest.version}`
+                      : "Terhubung ke OTA server Pralite"}
+            </Text>
+            {update.updateId ? (
+              <Text style={styles.dim}>
+                Build: {update.isEmbedded ? "embedded" : "OTA"} · {update.updateId.slice(0, 8)}
+              </Text>
+            ) : null}
           </View>
-          {update.hasUpdate ? <Badge label="Update" tone="accent" /> : null}
+          {update.otaReady ? (
+            <Badge label="OTA Siap" tone="accent" />
+          ) : update.hasUpdate ? (
+            <Badge label="APK Baru" tone="info" />
+          ) : null}
         </View>
-        {update.error ? <Text style={styles.dim}>Info cek update: {update.error}</Text> : null}
+        {update.otaPhase === "error" && update.otaMessage ? (
+          <Text style={styles.dim}>OTA: {update.otaMessage}</Text>
+        ) : null}
         <View style={styles.presetRow}>
           <ActionButton
             label="Cek Update"
@@ -378,11 +395,19 @@ export default function SistemScreen() {
             loading={update.isChecking}
             onPress={() => void update.checkNow()}
           />
-          {update.hasUpdate ? (
+          {update.otaReady ? (
             <ActionButton
-              label={`Unduh v${update.latest?.version}`}
+              label="Terapkan & Muat Ulang"
               compact
               tone="primary"
+              onPress={() => void update.applyOtaUpdate()}
+            />
+          ) : null}
+          {update.hasUpdate ? (
+            <ActionButton
+              label={`Unduh APK v${update.latest?.version}`}
+              compact
+              tone={update.otaReady ? "neutral" : "primary"}
               onPress={() => void update.openDownload()}
             />
           ) : null}

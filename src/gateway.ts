@@ -23,6 +23,7 @@ import {
 import {
   allowedChatIds, buildPairingUri, createUser, deleteUser, listUsers, MASTER_OWNER_ACTOR, renderQrSvg, revokeUser, rotateUserToken, updateUser, verifyUserToken, type AuthActor,
 } from "./users.ts";
+import { handleOtaAsset, handleOtaManifest, readLocalOtaStatus, syncOtaFromGithub } from "./mobile-ota.ts";
 import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
 import { checkPin, hashPin, LoginRateLimiter, resolvePin, sameText, signSessionCookie, verifySessionCookie } from "./pin.ts";
 import { updateProfileDelegate, updateProfileModels } from "./profiles.ts";
@@ -284,6 +285,19 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       } catch (e: any) {
         return json({ latest: mobileLatestCache?.data ?? null, error: e?.message ?? String(e) });
       }
+    }
+    if (p === "/api/mobile/ota/manifest" && m === "GET") {
+      return handleOtaManifest(req, h.cfg.homeDir, secret());
+    }
+    if (p === "/api/mobile/ota/status" && m === "GET") {
+      const rv = url.searchParams.get("rv") ?? "1.0.0";
+      return json({ runtimeVersion: rv, ota: readLocalOtaStatus(h.cfg.homeDir, rv) });
+    }
+    if (p === "/api/mobile/ota/sync" && m === "POST") {
+      requireOwner();
+      const rv = String(body.runtimeVersion ?? "1.0.0");
+      const res = await syncOtaFromGithub(h.cfg.homeDir, rv, true);
+      return json({ ...res, ota: readLocalOtaStatus(h.cfg.homeDir, rv) });
     }
 
     if (p === "/api/pair" && m === "POST") {
@@ -840,6 +854,10 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       }
 
       const actor = resolveActor(req);
+      // Asset OTA memakai URL bertanda tangan HMAC (FileDownloader expo-updates tidak mengirim header Authorization)
+      if (url.pathname.startsWith("/api/mobile/ota/assets/") && req.method === "GET") {
+        return handleOtaAsset(url, h.cfg.homeDir, secret(), actor !== null);
+      }
       if (!actor) {
         if (url.pathname.startsWith("/api/")) return json({ error: "butuh autentikasi" }, 401);
         if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) {

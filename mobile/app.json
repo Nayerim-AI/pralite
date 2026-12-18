@@ -2,7 +2,15 @@
   "expo": {
     "name": "Pralite",
     "slug": "pralite-mobile",
-    "version": "0.1.1",
+    "version": "0.2.0",
+    "runtimeVersion": "1.0.0",
+    "updates": {
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0,
+      "url": "https://pralite.evannave.site/api/mobile/ota/manifest",
+      "disableAntiBrickingMeasures": true
+    },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "pralite",
@@ -14,7 +22,7 @@
     },
     "android": {
       "package": "com.pralite.mobile",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#0e0f0f",
         "foregroundImage": "./assets/images/android-icon-foreground.png",

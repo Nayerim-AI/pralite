@@ -40,11 +40,21 @@ export default function BerandaScreen() {
     >
       {error ? <ErrorBanner message={error.message} onRetry={() => void refetch()} /> : null}
 
-      {update.hasUpdate && update.latest ? (
+      {update.otaReady ? (
         <Card style={styles.updateCard}>
           <View style={styles.rowBetween}>
             <View style={{ flex: 1, gap: 2 }}>
-              <Text style={styles.itemTitle}>Update Aplikasi Tersedia</Text>
+              <Text style={styles.itemTitle}>Update OTA Siap Diterapkan</Text>
+              <Text style={styles.muted}>Bundle terbaru sudah diunduh dari server</Text>
+            </View>
+            <ActionButton label="Muat Ulang" compact tone="primary" onPress={() => void update.applyOtaUpdate()} />
+          </View>
+        </Card>
+      ) : update.hasUpdate && update.latest ? (
+        <Card style={styles.updateCard}>
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={styles.itemTitle}>Update APK Tersedia</Text>
               <Text style={styles.muted}>
                 v{update.currentVersion} → v{update.latest.version}
               </Text>

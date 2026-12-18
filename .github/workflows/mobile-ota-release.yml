@@ -1,0 +1,91 @@
+name: Mobile OTA Bundle Publish
+
+on:
+  push:
+    branches:
+      - main
+      - wa-group-observer
+    paths:
+      - "mobile/app/**"
+      - "mobile/src/**"
+      - "mobile/assets/**"
+      - "mobile/app.json"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-ota:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "latest"
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: bun install
+
+      - name: Typecheck mobile app
+        working-directory: mobile
+        run: bun run typecheck
+
+      - name: Export Android OTA bundle (Expo)
+        working-directory: mobile
+        run: |
+          rm -rf dist-ota
+          npx expo export --platform android --output-dir dist-ota
+
+      - name: Pack OTA archive with metadata
+        id: pack
+        working-directory: mobile
+        run: |
+          RV=$(bun -e 'const a = JSON.parse(require("fs").readFileSync("app.json","utf8")); console.log(a.expo.runtimeVersion || "1.0.0");')
+          VER=$(bun -e 'const a = JSON.parse(require("fs").readFileSync("app.json","utf8")); console.log(a.expo.version || "0.2.0");')
+          UUID=$(bun -e 'console.log(crypto.randomUUID())')
+          CREATED=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          cat <<EOF > dist-ota/ota-meta.json
+          {
+            "id": "${UUID}",
+            "createdAt": "${CREATED}",
+            "runtimeVersion": "${RV}",
+            "version": "${VER}",
+            "tag": "mobile-ota-latest",
+            "sha": "${GITHUB_SHA}"
+          }
+          EOF
+          ARCHIVE="pralite-ota-android-rv${RV}.tar.gz"
+          tar -czf "../${ARCHIVE}" -C dist-ota .
+          ls -lh "../${ARCHIVE}"
+          echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+          echo "rv=${RV}" >> "$GITHUB_OUTPUT"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "uuid=${UUID}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish OTA bundle to mobile-ota-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="mobile-ota-latest"
+          FILE="${{ steps.pack.outputs.archive }}"
+          NOTES="Pralite Mobile OTA bundle (v${{ steps.pack.outputs.ver }}, runtimeVersion ${{ steps.pack.outputs.rv }}, updateId ${{ steps.pack.outputs.uuid }}, commit ${GITHUB_SHA::7}). Disinkronkan otomatis oleh server Pralite."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$FILE" --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$FILE" \
+              --title "Pralite Mobile OTA (Latest)" \
+              --notes "$NOTES" \
+              --prerelease
+          fi

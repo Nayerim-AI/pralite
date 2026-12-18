@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { useOtaAutoSync } from "@/hooks/useMobileUpdate";
 import { usePraliteSse } from "@/hooks/usePraliteSse";
 import { useActiveServer, useServersStore } from "@/store/servers";
 import { colors } from "@/theme/tokens";
@@ -30,6 +31,7 @@ function RootNavigator() {
   }, [hydrate]);
 
   usePraliteSse();
+  useOtaAutoSync();
 
   useEffect(() => {
     if (!hydrated) return;
