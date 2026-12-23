@@ -6,9 +6,16 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.16.0] — 2026-12-23
+
+Bot WhatsApp bisa **menyimak dan merangkum grup**, Pralite punya **aplikasi Android** (0.3.0, APK ada di rilis ini) dan **multi-user**,
+login provider serta key pencarian web bisa diatur dari dashboard maupun HP, dan pencarian web tidak lagi mentok saat diminta mengulang.
+
 ### Ditambahkan
+- **Aplikasi Android** (`mobile/`): beranda, chat, asisten, goals, dan sistem, tersambung ke server lewat scan QR dari dashboard (tombol *mobile*). Update berikutnya diambil otomatis dari server Pralite (OTA), tanpa pasang ulang APK.
+- **Multi-user**: pemilik bisa memberi token terpisah untuk anggota/kolaborator dengan akses terbatas (chat pribadi, grup tertentu, goals, sistem).
 - **Mode observe grup WhatsApp + rangkuman lewat chat pribadi**: bot bisa diam total di grup (`whatsapp.observeGroups`, atau otomatis untuk grup yang berisi nomor `allowNumbers` — `whatsapp.autoGroups`, default aktif) dan hanya mencatat obrolan. Pemilik minta rangkuman lewat chat pribadi (tool `group_digest`); anggota grup yang tidak terdaftar boleh minta rangkuman grup yang dia ikuti dalam mode terbatas (`whatsapp.groupDigestPerDay`, default 5/hari). Patokan default: sejak peminta terakhir bicara di grup atau rangkuman terakhirnya.
-- Catatan obrolan grup (`group_log`, `whatsapp.groupLogDays`, default 7 hari) untuk semua grup yang dilayani; pesan ditarik/diedit ikut diperbarui. Di grup aktif, obrolan sebelum mention ikut sebagai konteks.
+- Catatan obrolan grup (`group_log`, `whatsapp.groupLogDays`, default 30 hari) untuk semua grup yang dilayani; pesan ditarik/diedit ikut diperbarui. Di grup aktif, obrolan sebelum mention ikut sebagai konteks.
 - Observe grup lanjutan: tanya-jawab isi grup lewat chat pribadi; voice note/dokumen/gambar tercatat (gambar dideskripsikan model, `whatsapp.groupImagesPerDay`); ringkasan harian tersimpan untuk rentang panjang (`group_day`, `whatsapp.groupSummaryDays`); kiriman otomatis opt-in (**otomatis on**, **pantau …**) saat disebut/ketinggalan/kata kunci dibahas (`whatsapp.groupAutoMin`, `groupQuietMin`, `groupAutoPerDay`, `groupQuietHours`); alert "ada yang nyebut kamu" untuk pemilik; perintah privasi anggota (**data aku**, **jangan catat aku**, **catat aku lagi**, **hapus data aku**); pemilik dikabari saat bot masuk grup baru.
 - Dashboard: mode tiap grup WhatsApp (ikut config / aktif / observe / mati) bisa diatur dari kartu WhatsApp di halaman koneksi — berlaku tanpa restart (`~/.pralite/wa-groups.json`, endpoint `POST /api/whatsapp/group`).
 - Dashboard: jatah harian WhatsApp (`groupDigestPerDay` chat pribadi anggota, `groupActivePerDay` tanya di grup aktif) bisa diubah dari kartu WhatsApp — berlaku tanpa restart (`~/.pralite/wa-limits.json`, endpoint `POST /api/whatsapp/limits`; kosong = ikut config).
@@ -31,6 +38,7 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
   - OpenCode Go dan Claude Console: API key diuji ke provider sebelum disimpan; key yang ditolak tidak menimpa key lama.
   - Login baru langsung berlaku di `pralite serve` **dan** `pralite assistant` tanpa restart (jeda 15 menit karena "login ditolak" ikut gugur).
 - **Aplikasi Android 0.3.0 menyusul dashboard**: login provider, key Brave/Jina, dan jatah tanya (umum & per grup) bisa diatur dari layar Sistem, dan ikut berubah kalau diatur dari dashboard. Khusus pemilik; di server versi lama bagiannya disembunyikan. Masuk lewat update otomatis (OTA), tanpa pasang ulang APK.
+- Satu tag rilis untuk Pralite dan aplikasi Android: APK ditempel ke rilis `vX.Y.Z`, dan pengecekan versi di aplikasi membacanya dari sana (tag `mobile-v*` tetap dikenali).
 
 ### Perlu diperhatikan saat upgrade
 - Bot kini mencatat obrolan **semua** grup tempat ia berada (disimpan `groupLogDays` hari), termasuk yang belum dilayani. Set `whatsapp.logAllGroups: false` atau mode "mati" per grup kalau tidak mau.
@@ -461,7 +469,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.15.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/Nayerim-AI/pralite/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/Nayerim-AI/pralite/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/Nayerim-AI/pralite/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/Nayerim-AI/pralite/compare/v0.13.0...v0.14.0

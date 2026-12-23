@@ -23,7 +23,7 @@ import {
 import {
   allowedChatIds, buildPairingUri, createUser, deleteUser, listUsers, MASTER_OWNER_ACTOR, renderQrSvg, revokeUser, rotateUserToken, updateUser, verifyUserToken, type AuthActor,
 } from "./users.ts";
-import { handleOtaAsset, handleOtaManifest, readLocalOtaStatus, syncOtaFromGithub } from "./mobile-ota.ts";
+import { handleOtaAsset, handleOtaManifest, readLocalOtaStatus, syncOtaFromGithub, pickMobileRelease } from "./mobile-ota.ts";
 import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
 import { checkPin, hashPin, LoginRateLimiter, resolvePin, sameText, signSessionCookie, verifySessionCookie } from "./pin.ts";
 import { updateProfileDelegate, updateProfileModels } from "./profiles.ts";
@@ -151,14 +151,14 @@ async function fetchMobileLatest(forceRefresh = false): Promise<MobileLatestCach
   });
   if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
   const releases = (await res.json()) as any[];
-  const rel = releases.find((x) => !x.draft && typeof x.tag_name === "string" && x.tag_name.startsWith("mobile-v"));
-  if (!rel) {
+  const hit = pickMobileRelease(releases);
+  if (!hit) {
     mobileLatestCache = { at: Date.now(), data: null };
     return null;
   }
-  const apk = Array.isArray(rel.assets) ? rel.assets.find((a: any) => typeof a.name === "string" && a.name.endsWith(".apk")) : null;
+  const { rel, apk, version } = hit;
   const data: NonNullable<MobileLatestCache["data"]> = {
-    version: String(rel.tag_name).replace(/^mobile-v/, ""),
+    version,
     tag: String(rel.tag_name),
     apkUrl: apk?.browser_download_url ?? null,
     apkName: apk?.name ?? null,
