@@ -49,6 +49,15 @@ export async function sendTelegramMessage(token: string, chatId: string, text: s
     if (!res.ok) throw new Error(`Telegram sendMessage: HTTP ${res.status} ${res.description}`.trim());
   }
 }
+/** menu "/" di Telegram; didaftarkan saat asisten start (menimpa menu lama bot ini) */
+export const BOT_COMMANDS = [
+  { command: "today", description: "Agenda & reminder hari ini" },
+  { command: "todo", description: "Daftar todo someday" },
+  { command: "new", description: "Mulai obrolan baru (reminder & todo tetap)" },
+  { command: "usage", description: "Pemakaian token & biaya model, mis. /usage 7" },
+  { command: "whatsnew", description: "Yang baru di versi Pralite ini" },
+  { command: "help", description: "Cara pakai asisten" },
+];
 
 export class Telegram implements Notifier {
   private offset = 0;
@@ -91,7 +100,19 @@ export class Telegram implements Notifier {
         try { this.onOnline?.(); } catch {}
       })
       .catch(() => {});
+    void this.registerCommands().catch((e) => this.a.h.bus.emit("telegram.error", {}, { error: `setMyCommands: ${e?.message ?? e}` }));
     void this.loop();
+  }
+
+  /**
+   * Pasang menu "/" milik Pralite, dan hapus menu per-scope (chat pribadi / grup) yang mungkin
+   * ditinggalkan bot lain dengan token yang sama — menu per-scope menang atas menu default.
+   */
+  async registerCommands() {
+    await this.api("setMyCommands", { commands: BOT_COMMANDS });
+    for (const type of ["all_private_chats", "all_group_chats", "all_chat_administrators"]) {
+      await this.api("deleteMyCommands", { scope: { type } }).catch(() => {});
+    }
   }
 
   stop() {

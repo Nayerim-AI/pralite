@@ -555,6 +555,7 @@ export function validateLayoutSpec(
       options,
       preview: typeof r.preview === "string" ? r.preview : undefined,
       recipe: typeof r.recipe === "string" ? r.recipe : undefined,
+      mods: Array.isArray(r.mods) ? r.mods.filter((m): m is string => typeof m === "string" && isValidSlug(m)) : undefined,
     },
   };
 }
@@ -876,7 +877,8 @@ export function resolveLook(catalog: GalleryCatalog, settings: LookSettings = {}
   // Enabled mods
   const modsById = new Map(catalog.mods.map((m) => [m.id, m]));
   const enabledMods: ModSpec[] = [];
-  for (const modId of settings.enabledMods ?? []) {
+  // A layout can bring its own mods (e.g. code-garden); the user's enabled mods come after them.
+  for (const modId of new Set([...(layout.mods ?? []), ...(settings.enabledMods ?? [])])) {
     const m = modsById.get(modId);
     if (m) enabledMods.push(m);
     else warnings.push(`Mod "${modId}" tidak ditemukan.`);

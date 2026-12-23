@@ -1,0 +1,119 @@
+/* Pralite × Code Garden — styles for the garden-sky, garden-plants and garden-bed mods. */
+/* Pralite maps the Herdr theme keys working → --amber, blocked → --red, done → --green. */
+:root {
+  --garden-working: var(--amber);
+  --garden-blocked: var(--red);
+  --garden-done: var(--green);
+}
+
+/* a little wider sidebar, like Code Garden's 268px */
+html[data-garden] .shell { grid-template-columns: 268px minmax(0, 1fr); }
+html[data-garden][data-sidebar="right"] .shell { grid-template-columns: minmax(0, 1fr) 268px; }
+html[data-garden][data-sidebar="hidden"] .shell { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 1150px) { html[data-garden] .shell { grid-template-columns: 232px minmax(0, 1fr); } }
+@media (max-width: 720px) { html[data-garden] .shell { grid-template-columns: 1fr; } }
+
+/* ---------- sky header ---------- */
+.garden-sky {
+  position: relative;
+  flex: none;
+  height: 58px;
+  margin: -12px -12px 10px;
+  overflow: hidden;
+  image-rendering: pixelated;
+}
+.garden-sky-bg { position: absolute; inset: 0; }
+.garden-sky-bg > div { position: absolute; inset: 0; }
+.garden-sky-row {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+}
+.garden-sky-plant { position: relative; flex: none; height: 36px; }
+.garden-sky-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.garden-sky-title {
+  font: 600 14px var(--ui-font);
+  color: #fff;
+  text-shadow: 0 1px 0 #0003;
+  letter-spacing: .01em;
+}
+.garden-scene { position: relative; width: 100%; min-width: 0; overflow: hidden; cursor: pointer; }
+
+/* ---------- grass along the bottom of the sidebar ---------- */
+.garden-grass { flex: none; margin: 10px -12px -12px; border-bottom: 2px solid #3d2a1e; }
+.garden-grass > div { width: 100% !important; }
+
+/* ---------- session list as a garden ---------- */
+html[data-garden-plants] .sessions .garden-group {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 8px 4px;
+  font-size: 11px;
+  color: var(--dim);
+}
+html[data-garden-plants] .sessions .garden-group span:last-child { font-variant-numeric: tabular-nums; }
+html[data-garden-plants] .sessions .garden-row button {
+  min-height: 44px;
+  padding: 5px 8px 5px 4px;
+  gap: 8px;
+  border-radius: max(6px, min(var(--radius), 8px));
+}
+html[data-garden-plants] .sessions .garden-row button[aria-current="true"] { background: var(--selected, var(--s2)); }
+.garden-pot {
+  position: relative;
+  flex: none;
+  height: 30px;
+  cursor: pointer;
+  border-radius: 4px;
+  image-rendering: pixelated;
+}
+.garden-pot:hover { background: var(--hover); }
+.garden-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.garden-txt .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.garden-txt .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--dim); }
+.garden-ago { flex: none; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.garden-water {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--garden-blocked) 16%, transparent);
+}
+
+/* ---------- plant picker ---------- */
+.garden-picker {
+  position: fixed;
+  z-index: 60;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 12px 40px #0008;
+  font-family: var(--ui-font);
+}
+
+/* ---------- garden bed in the status bar ---------- */
+#modGardenSlot { display: inline-flex; align-items: center; gap: 12px; }
+#modGardenSlot:empty { display: none; }
+.garden-bed { display: inline-flex; align-items: flex-end; gap: 3px; height: 12px; }
+.garden-sprout { position: relative; display: inline-block; width: 9px; height: 10px; cursor: pointer; --c: var(--dim); }
+.garden-sprout.s-working { --c: var(--garden-working); }
+.garden-sprout.s-blocked { --c: var(--garden-blocked); }
+.garden-sprout.s-done { --c: var(--garden-done); }
+.garden-sprout b { position: absolute; width: 4px; height: 3px; background: var(--c); }
+.garden-sprout b:first-child { left: 0; top: 1px; }
+.garden-sprout b:nth-child(2) { left: 5px; top: 0; }
+.garden-sprout::before { content: ""; position: absolute; left: 4px; top: 2px; width: 1px; height: 7px; background: #5e9e45; }
+.garden-sprout u { position: absolute; left: 0; top: 9px; width: 9px; height: 1px; background: #5a3e2b; }
+.garden-sprout.s-working b { animation: garden-sway .8s ease-in-out infinite alternate; }
+.garden-sprout.s-blocked b { animation: garden-blink .6s linear infinite alternate; }
+@keyframes garden-sway { from { transform: translateX(-.6px); } to { transform: translateX(.6px); } }
+@keyframes garden-blink { from { opacity: .35; } to { opacity: 1; } }
+.garden-tally em { font-style: normal; color: var(--garden-blocked); }
+
+@media (prefers-reduced-motion: reduce) {
+  .garden-sprout b { animation: none !important; }
+}

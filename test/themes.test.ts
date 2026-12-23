@@ -94,6 +94,11 @@ describe("theme & layout engine", () => {
     expect(r.enabledMods.map((m) => m.id)).toEqual(["token-meter", "crt-scanlines"]);
     expect(r.modCss).toContain("mod:crt-scanlines");
 
+    // layout bisa membawa mod sendiri: dipasang lebih dulu, tanpa dobel dengan pilihan user
+    const garden = resolveLook(cat, { layout: "code-garden", enabledMods: ["garden-bed", "token-meter"] });
+    expect(garden.enabledMods.map((m) => m.id)).toEqual(["garden-sky", "garden-plants", "garden-bed", "token-meter"]);
+    expect(garden.warnings).toEqual([]);
+
     const office = resolveLook(cat, {
       layout: "office",
       appearance: "light",

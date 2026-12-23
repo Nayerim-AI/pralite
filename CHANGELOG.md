@@ -6,6 +6,15 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Tema & layout Code Garden**: tiap goal jadi tanaman pot yang tumbuh saat dikerjakan, layu saat butuh kamu, dan mekar saat selesai, di bawah langit pixel siang/malam. Pilih di galeri; langit, tanaman, dan petak kebunnya juga bisa dipasang terpisah sebagai mod di layout lain. Diadaptasi dari Code Garden karya jparkerweb (Apache-2.0, lihat `dashboard/garden/`).
+- Layout bisa membawa mod sendiri (`mods` di berkas layout).
+- Telegram: menu "/" bot dipasang otomatis saat asisten start (`/today`, `/todo`, `/new`, `/usage`, `/whatsnew`, `/help`). Menu lama di bot yang sama, termasuk yang khusus chat pribadi atau grup, ditimpa.
+- `AGENTS.md`: panduan singkat untuk agen & kontributor, termasuk cara rilis.
+
+### Diperbaiki
+- Contoh tag di catatan rilis tidak lagi dianggap GitHub sebagai mention akun orang lain; ada test yang menjaganya.
+
 ## [0.16.0] — 2026-12-23
 
 Bot WhatsApp bisa **menyimak dan merangkum grup**, Pralite punya **aplikasi Android** (0.3.0, APK ada di rilis ini) dan **multi-user**,
@@ -25,7 +34,7 @@ login provider serta key pencarian web bisa diatur dari dashboard maupun HP, dan
 - Grup aktif lebih rapi: jawaban kosong jadi reaksi 👍 (bukan pesan "👍"), penanya tidak di-tag ulang, satu anggota menyuruh diam tidak membungkam pertanyaan anggota lain, permintaan ambigu ditafsirkan wajar; kuota `whatsapp.groupActivePerDay` (default 150/grup/hari); OTP/PIN/password/token disensor sebelum dicatat & dikirim ke model.
 - Jatah tanya/rangkuman anggota lewat chat pribadi naik jadi 20/hari (`groupDigestPerDay`, sebelumnya 5); bot memberi tahu saat sisa ≤ 2.
 - Kabar nyala/mati ke grup (`notifyLifecycleGroups`) hanya setelah bot mati ≥ 2 menit; tidak ada lagi "🔴 berhenti sebentar" tiap restart.
-- Tag anggota di balasan grup lebih andal: nama sebagian yang unik ("@Nana") ikut jadi mention sungguhan; model diberi tahu siapa saja yang bisa di-tag (anggota yang belum pernah chat belum diketahui ID-nya).
+- Tag anggota di balasan grup lebih andal: nama sebagian yang unik (`@Nana`) ikut jadi mention sungguhan; model diberi tahu siapa saja yang bisa di-tag (anggota yang belum pernah chat belum diketahui ID-nya).
 - Grup yang belum dilayani tetap dicatat diam-diam (`whatsapp.logAllGroups`, default aktif; hemat: tanpa model) → saat grup dinyalakan, riwayatnya sudah ada untuk dianalisis. Mode "mati" di dashboard = tidak dicatat.
 - Grup aktif lebih "nyimak": saat di-mention, bot tahu nama grup, jumlah & nama anggota (metadata grup + nama yang pernah terlihat di obrolan, admin ditandai), dan bisa memakai tool `group_digest` untuk tanya/rangkum isi obrolan **grup itu sendiri** (default 24 jam; grup lain tetap tidak bisa diintip).
 - Anggota grup dikenali dari metadata grup (nomor & LID), diperbarui saat bot masuk grup / anggota berubah. Kartu WhatsApp di dashboard menampilkan mode tiap grup.
@@ -48,7 +57,7 @@ login provider serta key pencarian web bisa diatur dari dashboard maupun HP, dan
 ### Diperbaiki
 - Update aplikasi Android dari server Pralite yang berjalan di Windows tidak lagi gagal (unduhan selalu ditolak 401).
 - Rangkuman untuk orang yang belum pernah ngomong di grup tidak lagi dibuka "Selama kamu ga bales", dan waktu mulainya tidak lebih awal dari awal catatan.
-- Rangkuman bot yang diteruskan/ditempel ke grup dan notif nyala/mati bot tidak lagi ikut dirangkum; mention ke bot tercatat sebagai "@Asisten".
+- Rangkuman bot yang diteruskan/ditempel ke grup dan notif nyala/mati bot tidak lagi ikut dirangkum; mention ke bot tercatat sebagai `@Asisten`.
 - **Bot tidak lagi mentok saat diminta mencari ulang.** Larangan "pencarian yang sama sudah 2x" dan batas 40 panggilan web dulu dihitung selama sesi chat (bisa seharian), jadi "coba cari lagi" ditolak; sekarang dihitung per pesan user. Prompt juga meminta pencarian benar-benar dijalankan ulang.
 - Saat pencarian/halaman web memang kosong atau diblokir, jawaban jujur seperti "pencariannya gagal, coba …" tidak lagi diganti dengan "Tool yang tercatat berhasil: web_search."
 - `web_fetch` pada situs yang isinya dimuat lewat JavaScript kini memakai meta description/Open Graph, JSON-LD, dan data Inertia/Next.js di HTML (tanpa browser); kalau tetap kosong, model diarahkan ke halaman/sumber lain.
@@ -119,7 +128,7 @@ Asisten hadir di WhatsApp — chat pribadi dan grup (dengan reminder, todo, cata
 ### Ditambahkan
 - **Asisten di WhatsApp** (Baileys, tanpa biaya, tanpa browser): `pralite login whatsapp --phone <nomor-bot>` menautkan nomor lewat kode pairing, lalu `pralite assistant` ikut melayani WhatsApp. Hanya chat pribadi dari `whatsapp.allowNumbers`; tombol jadi pilihan bernomor; sambung ulang otomatis; status & nomor yang ditolak tampil di halaman sistem dashboard. Tidak resmi — pakai nomor sekunder.
 - **Akses per channel**: tiap channel bisa memakai profile asisten berbeda, dan tiap profile chat punya batas delegasi (boleh/tidak, workspace mana, worker mana) — diatur di tab baru **asisten → akses** di dashboard, berlaku tanpa restart, ditegakkan di server.
-- **Asisten di grup WhatsApp**: grup di `whatsapp.allowGroups`, menjawab hanya kalau di-@mention atau pesannya di-reply, membalas dengan kutipan pesan penanya. Profile bawaan baru `grup` (`shared: true`): tanya-jawab + web + reminder/todo/catatan milik grup (terisolasi per `chat_id`: grup tak bisa melihat/mengubah item pemilik atau grup lain; daftar pribadi pemilik tak memuat item grup; reminder grup default tanpa follow-up), prompt tanpa memori/KB/agenda/info server pemilik; kalau profile channel grup rusak, jatuhnya ke `grup`, bukan ke asisten penuh.
+- **Asisten di grup WhatsApp**: grup di `whatsapp.allowGroups`, menjawab hanya kalau di-mention atau pesannya di-reply, membalas dengan kutipan pesan penanya. Profile bawaan baru `grup` (`shared: true`): tanya-jawab + web + reminder/todo/catatan milik grup (terisolasi per `chat_id`: grup tak bisa melihat/mengubah item pemilik atau grup lain; daftar pribadi pemilik tak memuat item grup; reminder grup default tanpa follow-up), prompt tanpa memori/KB/agenda/info server pemilik; kalau profile channel grup rusak, jatuhnya ke `grup`, bukan ke asisten penuh.
 - **Gambar di WhatsApp**: foto yang dikirim dilihat model (vision di provider Claude, ChatGPT, dan Claude Code CLI via `--input-format stream-json`), bisa disimpan ke catatan (kolom baru `items.attachments`) dan dikirim ulang lewat tool `image_send`. Di grup, album tanpa tag ikut terlampir saat pengirimnya men-tag bot (±3 menit), reply ke foto + tag juga. Hemat token: hanya gambar dari 3 pesan user terakhir (maks 4) yang dikirim ke model, sisanya jadi penanda teks.
 - Pilihan bernomor (mis. tombol reminder) bisa dipakai dengan **me-reply pesan bertombol itu** — di grup ini satu-satunya cara ("Reply pesan ini dengan angka"), langsung dijalankan tanpa model, hanya untuk reminder/todo milik grup itu dan mencatat siapa yang menekan. Di chat pribadi, reply ke pesan bertombol lama juga berlaku.
 - **Notif nyala/mati di WhatsApp**: notif lifecycle asisten (nyala, mau berhenti, mati mendadak) juga dikirim ke `whatsapp.allowNumbers`, dan — opt-in `whatsapp.notifyLifecycleGroups: true` — kabar singkat ke grup di `allowGroups`. Notif nyala dikirim setelah WhatsApp benar-benar tersambung.

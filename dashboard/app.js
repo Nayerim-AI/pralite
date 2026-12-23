@@ -10,6 +10,9 @@ import { createPages } from "./pages.js";
 import { createMobilePairController } from "./mobile-pair.js";
 import { createProviderLogin } from "./login.js";
 import { $, esc, fmt, LOGIN_OPT, md, modelOptions, short } from "./util.js";
+import { createGarden } from "./garden/garden.js";
+// Code Garden mods (garden-sky / garden-plants / garden-bed); a no-op unless one is enabled.
+const garden = createGarden({ onChange: () => S && renderSessions() });
 const tm = (d) => new Date(d).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const when = (ms) => {
   const d = new Date(ms), now = new Date();
@@ -178,7 +181,8 @@ function applyResolvedLook(payload) {
   } catch {}
   syncOfficeState(r);
   inspector?.syncLayout();
-  if (S) renderModWidgets();
+  if (S) { renderSessions(); renderModWidgets(); }
+  else garden.update({ S: null, sel: null, mods: new Set(r.enabledMods.map((m) => m.widget ?? m.id)), label: LABEL });
 }
 
 let officeCollapsed = localStorage.getItem("pralite.office.collapsed") === "1";
@@ -570,7 +574,9 @@ function renderSessions() {
   if (hasTimers) {
     for (const r of S.runs) if (r.status === "running" && r.goal_id && !runningByGoal.has(r.goal_id)) runningByGoal.set(r.goal_id, Date.parse(r.started_at));
   }
-  $("#sessions").innerHTML =
+  const modIds = new Set((lookPayload?.resolved?.enabledMods ?? []).map((m) => m.widget ?? m.id));
+  const gardenDrew = garden.update({ S, sel, mods: modIds, label: LABEL, filter: q });
+  if (!gardenDrew) $("#sessions").innerHTML =
     S.goals
       .filter((x) => !q || x.title.toLowerCase().includes(q))
       .map((x) => {
