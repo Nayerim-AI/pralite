@@ -15,7 +15,7 @@ import { account, type CallPurpose } from "../agent/loop.ts";
 import { fmtLocal, isoLocal, lastBoundary } from "../time.ts";
 import type { Assistant } from "./assistant.ts";
 
-export const DEFAULT_LOG_DAYS = 7;
+export const DEFAULT_LOG_DAYS = 30;
 export const DEFAULT_DIGEST_PER_DAY = 20;
 const DAY = 864e5;
 const CHUNK_TOKENS = 9000;
@@ -339,7 +339,7 @@ export async function groupAsk(a: Assistant, r: { gid: string; subject: string; 
 
 // ---------- rangkuman harian ----------
 
-export const DEFAULT_SUMMARY_DAYS = 90;
+export const DEFAULT_SUMMARY_DAYS = 180;
 const DAY_SYSTEM = [
   "Kamu membuat arsip ringkas obrolan grup WhatsApp selama satu hari, untuk dibaca ulang nanti (maksimal 350 kata).",
   "Tulis poin (•) dalam bahasa Indonesia: topik yang dibahas (siapa membahas apa), keputusan, tugas (siapa → apa, tenggat), jadwal, link/file penting, pertanyaan yang belum terjawab.",

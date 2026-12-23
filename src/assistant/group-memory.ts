@@ -6,7 +6,7 @@
 import { kvGet, kvSet, type DB } from "../db.ts";
 import { validateMemoryContent } from "../memory.ts";
 
-export const GROUP_MEMORY_CHARS = 2500;
+export const GROUP_MEMORY_CHARS = 8000;
 const key = (chatId: string) => `groupmem:${chatId}`;
 
 export function groupMemory(db: DB, chatId: string): string[] {

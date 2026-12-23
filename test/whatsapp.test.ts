@@ -599,7 +599,7 @@ test("memori grup: per grup, masuk ke prompt grup itu saja, ditolak di chat prib
   expect(pB).not.toContain("Deadline");
   expect(a.system("wa:628111@s.whatsapp.net")).not.toContain("Deadline");
   await expect((async () => run("wa:628111@s.whatsapp.net", { action: "add", text: "x" }))()).rejects.toThrow(/hanya tersedia di chat grup/);
-  await expect((async () => run(G, { action: "add", text: "y".repeat(3000) }))()).rejects.toThrow(/penuh/);
+  await expect((async () => run(G, { action: "add", text: "y".repeat(9000) }))()).rejects.toThrow(/penuh/);
   await expect((async () => run(G, { action: "add", text: "token = abcdefghijkl" }))()).rejects.toThrow(/kredensial/);
   // list + dedupe case-insensitive + langsung perbarui system prompt sesi aktif
   await a.chat(G, "halo");

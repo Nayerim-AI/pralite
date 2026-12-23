@@ -606,7 +606,7 @@ export class Assistant {
           ]
         : []),
       ...(mem.length ? ["", renderGroupMemory(mem)] : []),
-      ...(last ? ["", `# OBROLAN SEBELUMNYA DI GRUP INI (${this.fmt(last.closed_at)})`, fitTokens(last.summary, 500)] : []),
+      ...(last ? ["", `# OBROLAN SEBELUMNYA DI GRUP INI (${this.fmt(last.closed_at)})`, fitTokens(last.summary, 900)] : []),
     ].join("\n");
   }
 
