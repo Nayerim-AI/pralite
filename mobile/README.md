@@ -20,8 +20,8 @@ mobile/
 │       └── sistem.tsx     # Login provider, key pencarian web, channel & jatah grup, pemakaian (/api/providers/*, /api/web/keys, /api/whatsapp/*, /api/usage/*)
 └── src/
     ├── api/               # Typed REST client, kontrak tipe API, SSE manager (auto-reconnect)
-    ├── components/        # Komponen UI & helper format Indonesia
-    ├── hooks/             # useApi, usePraliteSse
+    ├── components/        # Komponen UI & helper format Indonesia; layout.tsx = susunan HP/tablet (SplitView, Columns, Sheet)
+    ├── hooks/             # useApi, usePraliteSse, useLayout (lebar jendela: ≥600 menu di kiri, ≥840 dua panel)
     ├── store/             # Multi-server SecureStore + SSE state (Zustand)
     └── theme/             # Design tokens dark theme Pralite
 ```

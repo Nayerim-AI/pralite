@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
-  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -11,14 +10,14 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fmtUsd, fmtWhen, GOAL_STATUS_LABEL } from "@/components/format";
+import { CardGrid, Sheet } from "@/components/layout";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner } from "@/components/ui";
 import type { ItemSource } from "@/api/types";
 import { useApi } from "@/hooks/useApi";
 import { useMe } from "@/hooks/useMe";
 import { useActiveServer } from "@/store/servers";
-import { colors, radii, spacing } from "@/theme/tokens";
+import { colors, contentWidth, radii, spacing } from "@/theme/tokens";
 
 type TabKey = "reminder" | "todo" | "catatan" | "memori" | "delegasi";
 
@@ -57,7 +56,6 @@ export default function AsistenScreen() {
   const server = useActiveServer();
   const { data: me } = useMe();
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
 
   const isOwner = !me || me.role === "owner";
@@ -253,50 +251,52 @@ export default function AsistenScreen() {
               description="Tekan tombol + di kanan bawah untuk membuat reminder baru."
             />
           ) : (
-            reminders.map((r) => {
-              const late = (r.due_at ?? 0) < Date.now();
-              return (
-                <Card key={r.id} style={late ? styles.lateCard : undefined}>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.title}>{r.title}</Text>
-                    <Badge label={fmtWhen(r.due_at)} tone={late ? "danger" : "accent"} />
-                  </View>
-                  <View style={styles.metaRow}>
-                    {formatItemSource(r.source) ? (
-                      <Badge label={formatItemSource(r.source)!} tone={r.source?.scope_type === "group" ? "accent" : "info"} />
-                    ) : null}
-                    {r.repeat_label ? <Badge label={`Ulang: ${r.repeat_label}`} tone="info" /> : null}
-                  </View>
-                  {r.body ? <Text style={styles.body}>{r.body}</Text> : null}
-                  <View style={styles.actions}>
-                    <ActionButton
-                      label="+10m"
-                      compact
-                      onPress={() => itemMut.mutate({ op: "snooze", id: r.id, minutes: 10 })}
-                    />
-                    <ActionButton
-                      label="+1j"
-                      compact
-                      onPress={() => itemMut.mutate({ op: "snooze", id: r.id, minutes: 60 })}
-                    />
-                    {!r.repeat ? (
+            <CardGrid>
+              {reminders.map((r) => {
+                const late = (r.due_at ?? 0) < Date.now();
+                return (
+                  <Card key={r.id} style={late ? styles.lateCard : undefined}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.title}>{r.title}</Text>
+                      <Badge label={fmtWhen(r.due_at)} tone={late ? "danger" : "accent"} />
+                    </View>
+                    <View style={styles.metaRow}>
+                      {formatItemSource(r.source) ? (
+                        <Badge label={formatItemSource(r.source)!} tone={r.source?.scope_type === "group" ? "accent" : "info"} />
+                      ) : null}
+                      {r.repeat_label ? <Badge label={`Ulang: ${r.repeat_label}`} tone="info" /> : null}
+                    </View>
+                    {r.body ? <Text style={styles.body}>{r.body}</Text> : null}
+                    <View style={styles.actions}>
                       <ActionButton
-                        label="Selesai"
+                        label="+10m"
                         compact
-                        tone="primary"
-                        onPress={() => itemMut.mutate({ op: "done", id: r.id })}
+                        onPress={() => itemMut.mutate({ op: "snooze", id: r.id, minutes: 10 })}
                       />
-                    ) : null}
-                    <ActionButton
-                      label="Batal"
-                      compact
-                      tone="danger"
-                      onPress={() => itemMut.mutate({ op: "cancel", id: r.id })}
-                    />
-                  </View>
-                </Card>
-              );
-            })
+                      <ActionButton
+                        label="+1j"
+                        compact
+                        onPress={() => itemMut.mutate({ op: "snooze", id: r.id, minutes: 60 })}
+                      />
+                      {!r.repeat ? (
+                        <ActionButton
+                          label="Selesai"
+                          compact
+                          tone="primary"
+                          onPress={() => itemMut.mutate({ op: "done", id: r.id })}
+                        />
+                      ) : null}
+                      <ActionButton
+                        label="Batal"
+                        compact
+                        tone="danger"
+                        onPress={() => itemMut.mutate({ op: "cancel", id: r.id })}
+                      />
+                    </View>
+                  </Card>
+                );
+              })}
+            </CardGrid>
           )
         ) : null}
 
@@ -305,34 +305,36 @@ export default function AsistenScreen() {
             {todos.length === 0 ? (
               <EmptyState title="Todo kosong" description="Semua daftar tugas sudah beres." />
             ) : (
-              todos.map((t) => (
-                <Card key={t.id}>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.title}>{t.title}</Text>
-                    <ActionButton
-                      label="Selesai"
-                      compact
-                      tone="primary"
-                      onPress={() => itemMut.mutate({ op: "done", id: t.id })}
-                    />
-                  </View>
-                  <View style={styles.metaRow}>
-                    {formatItemSource(t.source) ? (
-                      <Badge label={formatItemSource(t.source)!} tone={t.source?.scope_type === "group" ? "accent" : "info"} />
-                    ) : null}
-                    {t.progress ? <Badge label={t.progress} tone="info" /> : null}
-                  </View>
-                  {t.body ? <Text style={styles.body}>{t.body}</Text> : null}
-                  <View style={styles.actions}>
-                    <ActionButton
-                      label="Hapus"
-                      compact
-                      tone="danger"
-                      onPress={() => itemMut.mutate({ op: "cancel", id: t.id })}
-                    />
-                  </View>
-                </Card>
-              ))
+              <CardGrid>
+                {todos.map((t) => (
+                  <Card key={t.id}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.title}>{t.title}</Text>
+                      <ActionButton
+                        label="Selesai"
+                        compact
+                        tone="primary"
+                        onPress={() => itemMut.mutate({ op: "done", id: t.id })}
+                      />
+                    </View>
+                    <View style={styles.metaRow}>
+                      {formatItemSource(t.source) ? (
+                        <Badge label={formatItemSource(t.source)!} tone={t.source?.scope_type === "group" ? "accent" : "info"} />
+                      ) : null}
+                      {t.progress ? <Badge label={t.progress} tone="info" /> : null}
+                    </View>
+                    {t.body ? <Text style={styles.body}>{t.body}</Text> : null}
+                    <View style={styles.actions}>
+                      <ActionButton
+                        label="Hapus"
+                        compact
+                        tone="danger"
+                        onPress={() => itemMut.mutate({ op: "cancel", id: t.id })}
+                      />
+                    </View>
+                  </Card>
+                ))}
+              </CardGrid>
             )}
             {todosDone.length > 0 ? (
               <Pressable onPress={() => setShowDoneTodos((v) => !v)} style={{ paddingVertical: spacing.sm }}>
@@ -341,8 +343,9 @@ export default function AsistenScreen() {
                 </Text>
               </Pressable>
             ) : null}
-            {showDoneTodos
-              ? todosDone.map((t) => (
+            {showDoneTodos ? (
+              <CardGrid>
+                {todosDone.map((t) => (
                   <Card key={t.id} style={{ opacity: 0.72 }}>
                     <View style={styles.rowBetween}>
                       <Text style={styles.muted}>{t.title}</Text>
@@ -353,8 +356,9 @@ export default function AsistenScreen() {
                       />
                     </View>
                   </Card>
-                ))
-              : null}
+                ))}
+              </CardGrid>
+            ) : null}
           </>
         ) : null}
 
@@ -370,26 +374,28 @@ export default function AsistenScreen() {
             {notes.length === 0 ? (
               <EmptyState title="Belum ada catatan" description="Tekan + untuk menyimpan catatan baru." />
             ) : (
-              notes.map((n) => (
-                <Card key={n.id}>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.title}>{n.title}</Text>
-                    <ActionButton
-                      label="Hapus"
-                      compact
-                      tone="danger"
-                      onPress={() => itemMut.mutate({ op: "cancel", id: n.id })}
-                    />
-                  </View>
-                  {formatItemSource(n.source) ? (
-                    <View style={styles.metaRow}>
-                      <Badge label={formatItemSource(n.source)!} tone={n.source?.scope_type === "group" ? "accent" : "info"} />
+              <CardGrid>
+                {notes.map((n) => (
+                  <Card key={n.id}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.title}>{n.title}</Text>
+                      <ActionButton
+                        label="Hapus"
+                        compact
+                        tone="danger"
+                        onPress={() => itemMut.mutate({ op: "cancel", id: n.id })}
+                      />
                     </View>
-                  ) : null}
-                  {n.body ? <Text style={styles.body}>{n.body}</Text> : null}
-                  {n.tags ? <Text style={styles.dim}>#{n.tags}</Text> : null}
-                </Card>
-              ))
+                    {formatItemSource(n.source) ? (
+                      <View style={styles.metaRow}>
+                        <Badge label={formatItemSource(n.source)!} tone={n.source?.scope_type === "group" ? "accent" : "info"} />
+                      </View>
+                    ) : null}
+                    {n.body ? <Text style={styles.body}>{n.body}</Text> : null}
+                    {n.tags ? <Text style={styles.dim}>#{n.tags}</Text> : null}
+                  </Card>
+                ))}
+              </CardGrid>
             )}
           </>
         ) : null}
@@ -407,19 +413,21 @@ export default function AsistenScreen() {
             {(memoryQuery.data?.entries.user ?? []).length === 0 ? (
               <EmptyState title="Memori masih kosong" description="Tambahkan preferensi agar asisten selalu mengingatnya." />
             ) : (
-              (memoryQuery.data?.entries.user ?? []).map((entry, idx) => (
-                <Card key={`${idx}-${entry.slice(0, 16)}`}>
-                  <Text style={styles.body}>{entry}</Text>
-                  <View style={styles.actions}>
-                    <ActionButton
-                      label="Hapus"
-                      compact
-                      tone="danger"
-                      onPress={() => memMut.mutate({ op: "remove", text: entry })}
-                    />
-                  </View>
-                </Card>
-              ))
+              <CardGrid>
+                {(memoryQuery.data?.entries.user ?? []).map((entry, idx) => (
+                  <Card key={`${idx}-${entry.slice(0, 16)}`}>
+                    <Text style={styles.body}>{entry}</Text>
+                    <View style={styles.actions}>
+                      <ActionButton
+                        label="Hapus"
+                        compact
+                        tone="danger"
+                        onPress={() => memMut.mutate({ op: "remove", text: entry })}
+                      />
+                    </View>
+                  </Card>
+                ))}
+              </CardGrid>
             )}
           </>
         ) : null}
@@ -431,33 +439,35 @@ export default function AsistenScreen() {
               description="Delegasi pekerjaan dari chat asisten ke worker proyek akan muncul di sini."
             />
           ) : (
-            (delegationsQuery.data ?? []).map((d) => (
-              <Pressable
-                key={d.id}
-                disabled={!d.goal || !d.local}
-                onPress={() => {
-                  if (d.goal && d.local) {
-                    router.push({ pathname: "/goal/[goalId]", params: { goalId: d.goal.id } });
-                  }
-                }}
-              >
-                <Card>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.title}>{d.title}</Text>
-                    <Badge
-                      label={d.goal ? (GOAL_STATUS_LABEL[d.goal.status] ?? d.goal.status) : d.status}
-                      tone={d.goal?.status === "done" ? "accent" : d.goal?.status === "failed" ? "danger" : "warn"}
-                    />
-                  </View>
-                  <View style={styles.metaRow}>
-                    <Badge label={d.workspace} tone="info" />
-                    <Badge label={d.profile} />
-                    {d.goal?.used_cost_usd ? <Text style={styles.dim}>{fmtUsd(d.goal.used_cost_usd)}</Text> : null}
-                  </View>
-                  {d.goal?.last_error ? <Text style={styles.errText}>{d.goal.last_error}</Text> : null}
-                </Card>
-              </Pressable>
-            ))
+            <CardGrid>
+              {(delegationsQuery.data ?? []).map((d) => (
+                <Pressable
+                  key={d.id}
+                  disabled={!d.goal || !d.local}
+                  onPress={() => {
+                    if (d.goal && d.local) {
+                      router.push({ pathname: "/goal/[goalId]", params: { goalId: d.goal.id } });
+                    }
+                  }}
+                >
+                  <Card>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.title}>{d.title}</Text>
+                      <Badge
+                        label={d.goal ? (GOAL_STATUS_LABEL[d.goal.status] ?? d.goal.status) : d.status}
+                        tone={d.goal?.status === "done" ? "accent" : d.goal?.status === "failed" ? "danger" : "warn"}
+                      />
+                    </View>
+                    <View style={styles.metaRow}>
+                      <Badge label={d.workspace} tone="info" />
+                      <Badge label={d.profile} />
+                      {d.goal?.used_cost_usd ? <Text style={styles.dim}>{fmtUsd(d.goal.used_cost_usd)}</Text> : null}
+                    </View>
+                    {d.goal?.last_error ? <Text style={styles.errText}>{d.goal.last_error}</Text> : null}
+                  </Card>
+                </Pressable>
+              ))}
+            </CardGrid>
           )
         ) : null}
       </ScrollView>
@@ -468,108 +478,106 @@ export default function AsistenScreen() {
         </Pressable>
       ) : null}
 
-      <Modal visible={modalOpen} transparent animationType="slide" onRequestClose={() => setModalOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.md) }]}>
-            <Text style={styles.modalTitle}>
-              {tab === "reminder"
-                ? "Tambah Reminder"
-                : tab === "todo"
-                  ? "Tambah Todo"
-                  : tab === "catatan"
-                    ? "Tambah Catatan"
-                    : "Tambah Memori User"}
-            </Text>
+      <Sheet
+        visible={modalOpen}
+        title={
+          tab === "reminder"
+            ? "Tambah Reminder"
+            : tab === "todo"
+              ? "Tambah Todo"
+              : tab === "catatan"
+                ? "Tambah Catatan"
+                : "Tambah Memori User"
+        }
+        onClose={() => setModalOpen(false)}
+      >
+        <TextInput
+          style={styles.input}
+          value={formTitle}
+          onChangeText={setFormTitle}
+          placeholder={
+            tab === "reminder"
+              ? "Ingetin apa? mis. Bayar listrik"
+              : tab === "todo"
+                ? "Hal yang mau dikerjakan…"
+                : tab === "catatan"
+                  ? "Judul catatan"
+                  : "mis. Panggil saya Bos, gunakan bahasa Indonesia"
+          }
+          placeholderTextColor={colors.textDim}
+        />
 
-            <TextInput
-              style={styles.input}
-              value={formTitle}
-              onChangeText={setFormTitle}
-              placeholder={
-                tab === "reminder"
-                  ? "Ingetin apa? mis. Bayar listrik"
-                  : tab === "todo"
-                    ? "Hal yang mau dikerjakan…"
-                    : tab === "catatan"
-                      ? "Judul catatan"
-                      : "mis. Panggil saya Bos, gunakan bahasa Indonesia"
-              }
-              placeholderTextColor={colors.textDim}
-            />
-
-            {tab === "reminder" ? (
-              <>
-                <Text style={styles.dim}>Jadwal: {fmtWhen(formDueMs)}</Text>
-                <View style={styles.presetRow}>
-                  {DUE_PRESETS.map((p) => (
-                    <Pressable
-                      key={p.label}
-                      onPress={() => setFormDueMs(p.getMs())}
-                      style={styles.chip}
-                    >
-                      <Text style={styles.chipText}>{p.label}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-                <Text style={styles.dim}>Pengulangan</Text>
-                <View style={styles.presetRow}>
-                  {REPEAT_PRESETS.map((rp) => (
-                    <Pressable
-                      key={rp.label}
-                      onPress={() => setFormRepeat(rp.value)}
-                      style={[styles.chip, formRepeat === rp.value && styles.chipActive]}
-                    >
-                      <Text style={[styles.chipText, formRepeat === rp.value && styles.chipTextActive]}>
-                        {rp.label}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              </>
-            ) : null}
-
-            {tab !== "memori" ? (
-              <TextInput
-                style={[styles.input, { minHeight: 72, textAlignVertical: "top" }]}
-                value={formBody}
-                onChangeText={setFormBody}
-                placeholder="Detail / isi (opsional)"
-                placeholderTextColor={colors.textDim}
-                multiline
-              />
-            ) : null}
-
-            {tab === "catatan" || tab === "todo" ? (
-              <TextInput
-                style={styles.input}
-                value={formTags}
-                onChangeText={setFormTags}
-                placeholder="Tag opsional (mis. kantor, pribadi)"
-                placeholderTextColor={colors.textDim}
-              />
-            ) : null}
-
-            {formErr ? <ErrorBanner message={formErr} /> : null}
-
-            <View style={styles.modalActions}>
-              <ActionButton label="Batal" onPress={() => setModalOpen(false)} />
-              <ActionButton
-                label="Simpan"
-                tone="primary"
-                onPress={() => void submitModal()}
-                loading={itemMut.isPending || memMut.isPending}
-              />
+        {tab === "reminder" ? (
+          <>
+            <Text style={styles.dim}>Jadwal: {fmtWhen(formDueMs)}</Text>
+            <View style={styles.presetRow}>
+              {DUE_PRESETS.map((p) => (
+                <Pressable
+                  key={p.label}
+                  onPress={() => setFormDueMs(p.getMs())}
+                  style={styles.chip}
+                >
+                  <Text style={styles.chipText}>{p.label}</Text>
+                </Pressable>
+              ))}
             </View>
-          </View>
+            <Text style={styles.dim}>Pengulangan</Text>
+            <View style={styles.presetRow}>
+              {REPEAT_PRESETS.map((rp) => (
+                <Pressable
+                  key={rp.label}
+                  onPress={() => setFormRepeat(rp.value)}
+                  style={[styles.chip, formRepeat === rp.value && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, formRepeat === rp.value && styles.chipTextActive]}>
+                    {rp.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </>
+        ) : null}
+
+        {tab !== "memori" ? (
+          <TextInput
+            style={[styles.input, { minHeight: 72, textAlignVertical: "top" }]}
+            value={formBody}
+            onChangeText={setFormBody}
+            placeholder="Detail / isi (opsional)"
+            placeholderTextColor={colors.textDim}
+            multiline
+          />
+        ) : null}
+
+        {tab === "catatan" || tab === "todo" ? (
+          <TextInput
+            style={styles.input}
+            value={formTags}
+            onChangeText={setFormTags}
+            placeholder="Tag opsional (mis. kantor, pribadi)"
+            placeholderTextColor={colors.textDim}
+          />
+        ) : null}
+
+        {formErr ? <ErrorBanner message={formErr} /> : null}
+
+        <View style={styles.modalActions}>
+          <ActionButton label="Batal" onPress={() => setModalOpen(false)} />
+          <ActionButton
+            label="Simpan"
+            tone="primary"
+            onPress={() => void submitModal()}
+            loading={itemMut.isPending || memMut.isPending}
+          />
         </View>
-      </Modal>
+      </Sheet>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  chipsWrap: { maxHeight: 46, flexGrow: 0 },
+  chipsWrap: { maxHeight: 46, flexGrow: 0, flexShrink: 0 },
   chips: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, gap: spacing.xs, alignItems: "center" },
   chip: {
     paddingHorizontal: spacing.md,
@@ -582,7 +590,7 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: colors.accentDim, borderColor: colors.accent },
   chipText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
   chipTextActive: { color: colors.accent },
-  tabBarWrap: { maxHeight: 48, flexGrow: 0 },
+  tabBarWrap: { maxHeight: 48, flexGrow: 0, flexShrink: 0 },
   tabRow: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, gap: spacing.xs, alignItems: "center" },
   tabBtn: {
     paddingHorizontal: spacing.md,
@@ -595,7 +603,7 @@ const styles = StyleSheet.create({
   tabBtnActive: { backgroundColor: colors.surfaceElevated, borderColor: colors.accent },
   tabText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
   tabTextActive: { color: colors.accent },
-  content: { padding: spacing.lg, paddingTop: spacing.xs, gap: spacing.sm, paddingBottom: 92 },
+  content: { ...contentWidth.page, padding: spacing.lg, paddingTop: spacing.xs, gap: spacing.sm, paddingBottom: 92 },
   rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
   metaRow: { flexDirection: "row", alignItems: "center", gap: spacing.xs, flexWrap: "wrap" },
   title: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },
@@ -629,21 +637,6 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   fabText: { color: colors.accentText, fontSize: 28, fontWeight: "700", lineHeight: 30 },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.65)",
-    justifyContent: "flex-end",
-  },
-  modalCard: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
-    borderTopWidth: 1,
-    borderColor: colors.borderStrong,
-    padding: spacing.xl,
-    gap: spacing.md,
-  },
-  modalTitle: { color: colors.text, fontSize: 17, fontWeight: "700" },
   input: {
     backgroundColor: colors.bg,
     borderWidth: 1,

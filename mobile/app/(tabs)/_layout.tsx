@@ -3,6 +3,7 @@ import { Tabs, useRouter } from "expo-router";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusDot, type Tone } from "@/components/ui";
+import { useLayout } from "@/hooks/useLayout";
 import { useMe } from "@/hooks/useMe";
 import { useActiveServer } from "@/store/servers";
 import { useSseStore } from "@/store/sse";
@@ -58,6 +59,7 @@ export default function TabsLayout() {
   const { data: me } = useMe();
   const insets = useSafeAreaInsets();
   const bottomPad = Math.max(10, insets.bottom);
+  const { rail } = useLayout();
   const isOwner = !me || me.role === "owner";
   const canGoals = isOwner || !!me?.scopes.goals;
   const canChat = isOwner || !!me?.scopes.personalSpace || (me?.scopes.groups.length ?? 0) > 0;
@@ -72,13 +74,23 @@ export default function TabsLayout() {
         headerTitle: "",
         headerLeft: () => <ServerHeaderLeft />,
         headerRight: () => <LiveHeaderRight />,
-        tabBarStyle: {
-          backgroundColor: colors.surface,
-          borderTopColor: colors.border,
-          height: 58 + bottomPad,
-          paddingBottom: bottomPad,
-          paddingTop: 6,
-        },
+        ...(rail
+          ? {
+              tabBarPosition: "left",
+              tabBarVariant: "material",
+              tabBarLabelPosition: "below-icon",
+              tabBarActiveBackgroundColor: colors.accentDim,
+              tabBarStyle: { backgroundColor: colors.surface, borderColor: colors.border, minWidth: 92 + insets.left },
+            }
+          : {
+              tabBarStyle: {
+                backgroundColor: colors.surface,
+                borderTopColor: colors.border,
+                height: 58 + bottomPad,
+                paddingBottom: bottomPad,
+                paddingTop: 6,
+              },
+            }),
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.textDim,
         tabBarLabelStyle: {

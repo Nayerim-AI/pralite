@@ -32,6 +32,14 @@ export const spacing = {
   xxl: 24,
 } as const;
 
+/** Batas lebar isi di layar besar; tidak berpengaruh di HP. */
+export const contentWidth = {
+  /** satu kolom teks: percakapan, detail goal */
+  reading: { width: "100%", maxWidth: 760, alignSelf: "center" },
+  /** halaman berisi dua kolom kartu */
+  page: { width: "100%", maxWidth: 1200, alignSelf: "center" },
+} as const;
+
 export const radii = {
   sm: 6,
   md: 10,

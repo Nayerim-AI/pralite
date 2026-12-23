@@ -6,7 +6,13 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.17.0] — 2026-12-23
+
+Aplikasi Android (0.4.0, APK ada di rilis ini) punya **tampilan tablet**, dashboard dapat tema opsional **Code Garden**, dan menu "/" di Telegram terpasang sendiri.
+
 ### Ditambahkan
+- **Aplikasi Android: tampilan tablet.** Menu pindah ke kiri; di layar lebar (tablet mendatar) daftar dan isi chat, goal, dan file tampil berdampingan, kartu jadi dua kolom, dan form jadi dialog di tengah. Mengikuti lebar jendela, jadi split-screen juga pas; tampilan HP tidak berubah. Tampilannya terpasang otomatis lewat OTA, tapi supaya layar bisa diputar di tablet Android 15 ke bawah perlu pasang APK 0.4.0 sekali (HP tetap tegak).
+- Aplikasi Android: teks yang belum dikirim tidak hilang saat pindah percakapan atau goal.
 - **Tema & layout Code Garden** (opsional, tampilan default tidak berubah): tiap goal jadi tanaman pot yang tumbuh saat dikerjakan, layu saat butuh kamu, dan mekar saat selesai, di bawah langit pixel siang/malam. Hanya menyala kalau dipilih di galeri; langit, tanaman, dan petak kebunnya juga bisa dipasang terpisah sebagai mod di layout lain. Diadaptasi dari Code Garden karya jparkerweb (Apache-2.0, lihat `dashboard/garden/`).
 - Layout bisa membawa mod sendiri (`mods` di berkas layout).
 - Telegram: menu "/" bot dipasang otomatis saat asisten start (`/today`, `/todo`, `/new`, `/usage`, `/whatsnew`, `/help`). Menu lama di bot yang sama, termasuk yang khusus chat pribadi atau grup, ditimpa.
@@ -14,6 +20,7 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ### Diperbaiki
 - Dashboard: tombol di bar atas halaman goal tidak lagi saling menimpa di layar laptop (lebar ≤ 1536 px, sejak 0.16.0); kalau tidak muat, turun ke baris kedua.
+- Aplikasi Android: tombol saringan di Chat, Asisten, dan Goals tidak lagi gepeng menempel ke kotak cari saat daftarnya panjang.
 - Contoh tag di catatan rilis tidak lagi dianggap GitHub sebagai mention akun orang lain; ada test yang menjaganya.
 
 ## [0.16.0] — 2026-12-23
@@ -479,7 +486,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.16.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/Nayerim-AI/pralite/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/Nayerim-AI/pralite/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/Nayerim-AI/pralite/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/Nayerim-AI/pralite/compare/v0.14.0...v0.14.1

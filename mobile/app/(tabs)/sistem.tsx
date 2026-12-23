@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
-  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -12,10 +11,10 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fmtTokens, fmtUsd } from "@/components/format";
 import type { WaLimitKey, WaLimitsPatch } from "@/api/types";
 import { LimitInput } from "@/components/fields";
+import { Column, Columns, Sheet } from "@/components/layout";
 import { ProviderLoginSection } from "@/components/ProviderLoginSection";
 import { WebKeysSection } from "@/components/WebKeysSection";
 import { ActionButton, Badge, Card, ErrorBanner, SectionLabel, StatusDot } from "@/components/ui";
@@ -24,7 +23,7 @@ import { useMe } from "@/hooks/useMe";
 import { useMobileUpdate } from "@/hooks/useMobileUpdate";
 import { useActiveServer } from "@/store/servers";
 import { useSseStore } from "@/store/sse";
-import { colors, radii, spacing } from "@/theme/tokens";
+import { colors, contentWidth, radii, spacing } from "@/theme/tokens";
 
 const EFFORTS = [
   { label: "default", value: null },
@@ -52,7 +51,6 @@ export default function SistemScreen() {
   const server = useActiveServer();
   const { data: me } = useMe();
   const update = useMobileUpdate();
-  const insets = useSafeAreaInsets();
   const router = useRouter();
   const queryClient = useQueryClient();
   const sseStatus = useSseStore((s) => s.status);
@@ -183,378 +181,379 @@ export default function SistemScreen() {
     >
       {err ? <ErrorBanner message={err.message} onRetry={() => void usageQuery.refetch()} /> : null}
 
-      <SectionLabel>Akun Aktif</SectionLabel>
-      <Card>
-        <View style={styles.rowBetween}>
-          <Text style={styles.title}>{me?.name ?? "Owner"}</Text>
-          <Badge label={me?.role ?? "owner"} tone="accent" />
-        </View>
-        <Text style={styles.muted}>
-          Profile: {me?.profile ?? "asisten"}
-          {me?.scopes.personalSpace ? " · Ruang pribadi aktif" : ""}
-        </Text>
-        {me && me.scopes.groups.length > 0 ? (
-          <View style={styles.metaRow}>
-            {me.scopes.groups.map((g) => (
-              <Badge key={g.id} label={g.name || g.id} tone="info" />
-            ))}
-          </View>
-        ) : null}
-      </Card>
-
-      {canUsage ? (
-        <>
-          <SectionLabel
-            right={
-              <Pressable onPress={() => router.push("/usage")}>
-                <Text style={styles.link}>Detail →</Text>
-              </Pressable>
-            }
-          >
-            Pemakaian (7 Hari)
-          </SectionLabel>
-          <Pressable onPress={() => router.push("/usage")}>
-            <Card>
-              <View style={styles.rowBetween}>
-                <View>
-                  <Text style={styles.dim}>Total Biaya</Text>
-                  <Text style={styles.bigVal}>{fmtUsd(totals?.cost_usd)}</Text>
-                </View>
-                <View style={{ alignItems: "flex-end" }}>
-                  <Text style={styles.dim}>Total Token</Text>
-                  <Text style={styles.medVal}>{fmtTokens(totalTokens)}</Text>
-                </View>
-              </View>
-              <View style={styles.metaRow}>
-                <Badge label={`${totals?.calls ?? 0} panggilan`} />
-                {totals?.saved_usd ? <Badge label={`Hemat cache ${fmtUsd(totals.saved_usd)}`} tone="accent" /> : null}
-              </View>
-            </Card>
-          </Pressable>
-        </>
-      ) : null}
-
-      {isOwner ? (
-        <>
-          <SectionLabel>Model & Effort Default</SectionLabel>
+      <Columns>
+        <Column>
+          <SectionLabel>Akun Aktif</SectionLabel>
           <Card>
-            <Text style={styles.muted}>Model: {modelsQuery.data?.current ?? "otomatis (failover)"}</Text>
-            <View style={styles.presetRow}>
-              {EFFORTS.map((ef) => {
-                const active = (modelsQuery.data?.effort ?? null) === ef.value;
-                return (
-                  <Pressable
-                    key={ef.label}
-                    onPress={() => effortMut.mutate(ef.value)}
-                    style={[styles.chip, active && styles.chipActive]}
-                  >
-                    <Text style={[styles.chipText, active && styles.chipTextActive]}>{ef.label}</Text>
-                  </Pressable>
-                );
-              })}
+            <View style={styles.rowBetween}>
+              <Text style={styles.title}>{me?.name ?? "Owner"}</Text>
+              <Badge label={me?.role ?? "owner"} tone="accent" />
             </View>
-            <View style={{ marginTop: spacing.xs }}>
-              <ActionButton label="Buka Workspace & Git Explorer" onPress={() => router.push("/workspace")} />
-            </View>
+            <Text style={styles.muted}>
+              Profile: {me?.profile ?? "asisten"}
+              {me?.scopes.personalSpace ? " · Ruang pribadi aktif" : ""}
+            </Text>
+            {me && me.scopes.groups.length > 0 ? (
+              <View style={styles.metaRow}>
+                {me.scopes.groups.map((g) => (
+                  <Badge key={g.id} label={g.name || g.id} tone="info" />
+                ))}
+              </View>
+            ) : null}
           </Card>
-        </>
-      ) : null}
 
-      {isOwner ? <ProviderLoginSection /> : null}
-
-      {canSystem ? (
-        <>
-          <SectionLabel>Koneksi & Channel</SectionLabel>
-          <View style={styles.list}>
-            {(channelsQuery.data?.channels ?? []).map((ch) => (
-              <Card key={ch.id}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.title}>{ch.label || ch.id}</Text>
-                  <StatusDot
-                    tone={
-                      ch.status === "online" || ch.status === "connected"
-                        ? "accent"
-                        : ch.status === "disabled"
-                          ? "neutral"
-                          : "warn"
-                    }
-                    label={ch.status}
-                  />
-                </View>
-                {ch.bot ? <Text style={styles.muted}>{ch.bot}</Text> : null}
-                {ch.detail ? <Text style={styles.muted}>{ch.detail}</Text> : null}
-                {isOwner && ch.groups && ch.groups.length > 0 ? (
-                  <View style={styles.groupList}>
-                    {ch.groups.map((g) => (
-                      <View key={g.id} style={styles.groupItem}>
-                        <Text style={styles.groupName} numberOfLines={1}>
-                          {g.subject || g.name || g.id}
-                        </Text>
-                        <View style={styles.presetRow}>
-                          {WA_MODES.map((m) => {
-                            const active = (g.setting ?? null) === m.value;
-                            return (
-                              <Pressable
-                                key={m.label}
-                                onPress={() => waGroupMut.mutate({ id: g.id, mode: m.value })}
-                                style={[styles.miniChip, active && styles.chipActive]}
-                              >
-                                <Text style={[styles.miniChipText, active && styles.chipTextActive]}>{m.label}</Text>
-                              </Pressable>
-                            );
-                          })}
-                        </View>
-                        {g.mode === "active" && g.limit !== undefined ? (
-                          <LimitInput
-                            label="Tanya/hari di grup ini"
-                            hint="kosong = ikut jatah umum, 0 = tanpa batas"
-                            value={g.limit}
-                            fallback={ch.limits?.groupActivePerDay.value ?? 0}
-                            disabled={waLimitMut.isPending}
-                            onSave={(n) => waLimitMut.mutateAsync({ groups: { [g.id]: n } })}
-                          />
-                        ) : null}
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
-                {isOwner && ch.limits ? (
-                  <View style={styles.groupList}>
-                    <Text style={styles.groupName}>Jatah harian</Text>
-                    {WA_LIMITS.map((l) => (
-                      <LimitInput
-                        key={l.key}
-                        label={l.label}
-                        hint={l.hint}
-                        value={ch.limits![l.key].set}
-                        fallback={ch.limits![l.key].config}
-                        disabled={waLimitMut.isPending}
-                        onSave={(n) => waLimitMut.mutateAsync({ [l.key]: n })}
-                      />
-                    ))}
-                    {waLimitMut.error ? <ErrorBanner message={waLimitMut.error.message} /> : null}
-                  </View>
-                ) : null}
-              </Card>
-            ))}
-          </View>
-        </>
-      ) : null}
-
-      {isOwner ? <WebKeysSection /> : null}
-
-      {isOwner ? (
-        <>
-          <SectionLabel
-            right={
-              <Pressable
-                onPress={() => {
-                  setCreatedResult(null);
-                  setUserFormErr(null);
-                  setUserModal(true);
-                }}
+          {canUsage ? (
+            <>
+              <SectionLabel
+                right={
+                  <Pressable onPress={() => router.push("/usage")}>
+                    <Text style={styles.link}>Detail →</Text>
+                  </Pressable>
+                }
               >
-                <Text style={styles.link}>+ Tambah User</Text>
-              </Pressable>
-            }
-          >
-            {`Akses Multi-User (${usersQuery.data?.users.length ?? 0})`}
-          </SectionLabel>
-          {(usersQuery.data?.users ?? []).length === 0 ? (
-            <Card>
-              <Text style={styles.muted}>
-                Belum ada user tambahan. Tambahkan member untuk memberi akses ruang pribadi atau grup tertentu.
-              </Text>
-            </Card>
-          ) : (
-            <View style={styles.list}>
-              {(usersQuery.data?.users ?? []).map((u) => (
-                <Card key={u.id}>
+                Pemakaian (7 Hari)
+              </SectionLabel>
+              <Pressable onPress={() => router.push("/usage")}>
+                <Card>
                   <View style={styles.rowBetween}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.title}>
-                        {u.name} <Text style={styles.dim}>({u.id})</Text>
-                      </Text>
-                      <Text style={styles.dim}>
-                        role: {u.role} · {u.scopes.personalSpace ? "pribadi" : "tanpa pribadi"} ·{" "}
-                        {u.scopes.groups.length} grup
-                      </Text>
+                    <View>
+                      <Text style={styles.dim}>Total Biaya</Text>
+                      <Text style={styles.bigVal}>{fmtUsd(totals?.cost_usd)}</Text>
                     </View>
-                    {u.revokedAt ? (
-                      <Badge label="dicabut" tone="danger" />
-                    ) : (
-                      <ActionButton label="Cabut" compact tone="danger" onPress={() => revokeMut.mutate(u.id)} />
-                    )}
+                    <View style={{ alignItems: "flex-end" }}>
+                      <Text style={styles.dim}>Total Token</Text>
+                      <Text style={styles.medVal}>{fmtTokens(totalTokens)}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.metaRow}>
+                    <Badge label={`${totals?.calls ?? 0} panggilan`} />
+                    {totals?.saved_usd ? <Badge label={`Hemat cache ${fmtUsd(totals.saved_usd)}`} tone="accent" /> : null}
                   </View>
                 </Card>
-              ))}
-            </View>
-          )}
-        </>
-      ) : null}
-
-      <SectionLabel>Server Tunnel Aktif</SectionLabel>
-      <Card>
-        <Text style={styles.title}>{server?.name ?? "Belum dipilih"}</Text>
-        <Text style={styles.muted}>{server?.url ?? "—"}</Text>
-        {overviewQuery.data?.version ? <Text style={styles.muted}>Pralite server v{overviewQuery.data.version}</Text> : null}
-        {isOwner || me?.scopes.goals ? (
-          <Text style={styles.dim}>
-            Stream SSE: {sseStatus}
-            {sseError ? ` (${sseError})` : ""}
-          </Text>
-        ) : null}
-        <View style={{ marginTop: spacing.xs }}>
-          <ActionButton label="Kelola / Ganti Server" onPress={() => router.push("/connect")} />
-        </View>
-      </Card>
-
-      <SectionLabel>Aplikasi &amp; Update (OTA)</SectionLabel>
-      <Card>
-        <View style={styles.rowBetween}>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={styles.title}>
-              Pralite Mobile v{update.currentVersion} <Text style={styles.dim}>(rv {update.runtimeVersion})</Text>
-            </Text>
-            <Text style={styles.muted}>
-              {update.otaReady
-                ? "Update OTA terbaru siap diterapkan!"
-                : update.otaPhase === "downloading"
-                  ? "Mengunduh update OTA dari server…"
-                  : update.otaPhase === "up_to_date"
-                    ? "Bundle OTA sudah paling baru"
-                    : update.hasUpdate && update.latest
-                      ? `Update APK tersedia: v${update.latest.version}`
-                      : "Terhubung ke OTA server Pralite"}
-            </Text>
-            {update.updateId ? (
-              <Text style={styles.dim}>
-                Build: {update.isEmbedded ? "embedded" : "OTA"} · {update.updateId.slice(0, 8)}
-              </Text>
-            ) : null}
-          </View>
-          {update.otaReady ? (
-            <Badge label="OTA Siap" tone="accent" />
-          ) : update.hasUpdate ? (
-            <Badge label="APK Baru" tone="info" />
+              </Pressable>
+            </>
           ) : null}
-        </View>
-        {update.otaPhase === "error" && update.otaMessage ? (
-          <Text style={styles.dim}>OTA: {update.otaMessage}</Text>
-        ) : null}
-        <View style={styles.presetRow}>
-          <ActionButton
-            label="Cek Update"
-            compact
-            loading={update.isChecking}
-            onPress={() => void update.checkNow()}
-          />
-          {update.otaReady ? (
-            <ActionButton
-              label="Terapkan & Muat Ulang"
-              compact
-              tone="primary"
-              onPress={() => void update.applyOtaUpdate()}
-            />
-          ) : null}
-          {update.hasUpdate ? (
-            <ActionButton
-              label={`Unduh APK v${update.latest?.version}`}
-              compact
-              tone={update.otaReady ? "neutral" : "primary"}
-              onPress={() => void update.openDownload()}
-            />
-          ) : null}
-        </View>
-      </Card>
 
-      <Modal visible={userModal} transparent animationType="slide" onRequestClose={() => setUserModal(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.md) }]}>
-            <Text style={styles.modalTitle}>Tambah User Mobile</Text>
-            {createdResult ? (
-              <>
-                <Text style={styles.muted}>
-                  Bagikan URI pairing atau token di bawah ini ke perangkat user (hanya tampil sekali):
-                </Text>
+          {isOwner ? (
+            <>
+              <SectionLabel>Model & Effort Default</SectionLabel>
+              <Card>
+                <Text style={styles.muted}>Model: {modelsQuery.data?.current ?? "otomatis (failover)"}</Text>
+                <View style={styles.presetRow}>
+                  {EFFORTS.map((ef) => {
+                    const active = (modelsQuery.data?.effort ?? null) === ef.value;
+                    return (
+                      <Pressable
+                        key={ef.label}
+                        onPress={() => effortMut.mutate(ef.value)}
+                        style={[styles.chip, active && styles.chipActive]}
+                      >
+                        <Text style={[styles.chipText, active && styles.chipTextActive]}>{ef.label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <View style={{ marginTop: spacing.xs }}>
+                  <ActionButton label="Buka Workspace & Git Explorer" onPress={() => router.push("/workspace")} />
+                </View>
+              </Card>
+            </>
+          ) : null}
+
+          {isOwner ? <ProviderLoginSection /> : null}
+        </Column>
+
+        <Column>
+          {canSystem ? (
+            <>
+              <SectionLabel>Koneksi & Channel</SectionLabel>
+              <View style={styles.list}>
+                {(channelsQuery.data?.channels ?? []).map((ch) => (
+                  <Card key={ch.id}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.title}>{ch.label || ch.id}</Text>
+                      <StatusDot
+                        tone={
+                          ch.status === "online" || ch.status === "connected"
+                            ? "accent"
+                            : ch.status === "disabled"
+                              ? "neutral"
+                              : "warn"
+                        }
+                        label={ch.status}
+                      />
+                    </View>
+                    {ch.bot ? <Text style={styles.muted}>{ch.bot}</Text> : null}
+                    {ch.detail ? <Text style={styles.muted}>{ch.detail}</Text> : null}
+                    {isOwner && ch.groups && ch.groups.length > 0 ? (
+                      <View style={styles.groupList}>
+                        {ch.groups.map((g) => (
+                          <View key={g.id} style={styles.groupItem}>
+                            <Text style={styles.groupName} numberOfLines={1}>
+                              {g.subject || g.name || g.id}
+                            </Text>
+                            <View style={styles.presetRow}>
+                              {WA_MODES.map((m) => {
+                                const active = (g.setting ?? null) === m.value;
+                                return (
+                                  <Pressable
+                                    key={m.label}
+                                    onPress={() => waGroupMut.mutate({ id: g.id, mode: m.value })}
+                                    style={[styles.miniChip, active && styles.chipActive]}
+                                  >
+                                    <Text style={[styles.miniChipText, active && styles.chipTextActive]}>{m.label}</Text>
+                                  </Pressable>
+                                );
+                              })}
+                            </View>
+                            {g.mode === "active" && g.limit !== undefined ? (
+                              <LimitInput
+                                label="Tanya/hari di grup ini"
+                                hint="kosong = ikut jatah umum, 0 = tanpa batas"
+                                value={g.limit}
+                                fallback={ch.limits?.groupActivePerDay.value ?? 0}
+                                disabled={waLimitMut.isPending}
+                                onSave={(n) => waLimitMut.mutateAsync({ groups: { [g.id]: n } })}
+                              />
+                            ) : null}
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+                    {isOwner && ch.limits ? (
+                      <View style={styles.groupList}>
+                        <Text style={styles.groupName}>Jatah harian</Text>
+                        {WA_LIMITS.map((l) => (
+                          <LimitInput
+                            key={l.key}
+                            label={l.label}
+                            hint={l.hint}
+                            value={ch.limits![l.key].set}
+                            fallback={ch.limits![l.key].config}
+                            disabled={waLimitMut.isPending}
+                            onSave={(n) => waLimitMut.mutateAsync({ [l.key]: n })}
+                          />
+                        ))}
+                        {waLimitMut.error ? <ErrorBanner message={waLimitMut.error.message} /> : null}
+                      </View>
+                    ) : null}
+                  </Card>
+                ))}
+              </View>
+            </>
+          ) : null}
+
+          {isOwner ? <WebKeysSection /> : null}
+
+          {isOwner ? (
+            <>
+              <SectionLabel
+                right={
+                  <Pressable
+                    onPress={() => {
+                      setCreatedResult(null);
+                      setUserFormErr(null);
+                      setUserModal(true);
+                    }}
+                  >
+                    <Text style={styles.link}>+ Tambah User</Text>
+                  </Pressable>
+                }
+              >
+                {`Akses Multi-User (${usersQuery.data?.users.length ?? 0})`}
+              </SectionLabel>
+              {(usersQuery.data?.users ?? []).length === 0 ? (
                 <Card>
-                  <Text selectable style={styles.mono}>
-                    {createdResult.pairingUri ?? createdResult.token}
+                  <Text style={styles.muted}>
+                    Belum ada user tambahan. Tambahkan member untuk memberi akses ruang pribadi atau grup tertentu.
                   </Text>
                 </Card>
-                <ActionButton label="Selesai" tone="primary" onPress={() => setUserModal(false)} />
-              </>
-            ) : (
-              <>
-                <TextInput
-                  style={styles.input}
-                  value={newUserId}
-                  onChangeText={setNewUserId}
-                  placeholder="ID user (huruf kecil, mis. budi)"
-                  placeholderTextColor={colors.textDim}
-                  autoCapitalize="none"
-                />
-                <TextInput
-                  style={styles.input}
-                  value={newUserName}
-                  onChangeText={setNewUserName}
-                  placeholder="Nama tampilan (mis. Budi)"
-                  placeholderTextColor={colors.textDim}
-                />
-                <TextInput
-                  style={styles.input}
-                  value={newUserGroups}
-                  onChangeText={setNewUserGroups}
-                  placeholder="ID Grup WA dipisah koma (opsional)"
-                  placeholderTextColor={colors.textDim}
-                  autoCapitalize="none"
-                />
-                <View style={styles.presetRow}>
-                  <Pressable
-                    onPress={() => setNewUserPersonal((v) => !v)}
-                    style={[styles.chip, newUserPersonal && styles.chipActive]}
-                  >
-                    <Text style={[styles.chipText, newUserPersonal && styles.chipTextActive]}>
-                      {newUserPersonal ? "✓ " : ""}Ruang Pribadi
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => setNewUserGoals((v) => !v)}
-                    style={[styles.chip, newUserGoals && styles.chipActive]}
-                  >
-                    <Text style={[styles.chipText, newUserGoals && styles.chipTextActive]}>
-                      {newUserGoals ? "✓ " : ""}Akses Goals
-                    </Text>
-                  </Pressable>
+              ) : (
+                <View style={styles.list}>
+                  {(usersQuery.data?.users ?? []).map((u) => (
+                    <Card key={u.id}>
+                      <View style={styles.rowBetween}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.title}>
+                            {u.name} <Text style={styles.dim}>({u.id})</Text>
+                          </Text>
+                          <Text style={styles.dim}>
+                            role: {u.role} · {u.scopes.personalSpace ? "pribadi" : "tanpa pribadi"} ·{" "}
+                            {u.scopes.groups.length} grup
+                          </Text>
+                        </View>
+                        {u.revokedAt ? (
+                          <Badge label="dicabut" tone="danger" />
+                        ) : (
+                          <ActionButton label="Cabut" compact tone="danger" onPress={() => revokeMut.mutate(u.id)} />
+                        )}
+                      </View>
+                    </Card>
+                  ))}
                 </View>
-                {userFormErr ? <ErrorBanner message={userFormErr} /> : null}
-                <View style={styles.modalActions}>
-                  <ActionButton label="Batal" onPress={() => setUserModal(false)} />
-                  <ActionButton
-                    label="Buat Token"
-                    tone="primary"
-                    loading={createUserMut.isPending}
-                    onPress={() => {
-                      if (!newUserId.trim()) {
-                        setUserFormErr("ID user wajib diisi.");
-                        return;
-                      }
-                      createUserMut.mutate();
-                    }}
-                  />
-                </View>
-              </>
-            )}
-          </View>
-        </View>
-      </Modal>
+              )}
+            </>
+          ) : null}
+
+          <SectionLabel>Server Tunnel Aktif</SectionLabel>
+          <Card>
+            <Text style={styles.title}>{server?.name ?? "Belum dipilih"}</Text>
+            <Text style={styles.muted}>{server?.url ?? "—"}</Text>
+            {overviewQuery.data?.version ? <Text style={styles.muted}>Pralite server v{overviewQuery.data.version}</Text> : null}
+            {isOwner || me?.scopes.goals ? (
+              <Text style={styles.dim}>
+                Stream SSE: {sseStatus}
+                {sseError ? ` (${sseError})` : ""}
+              </Text>
+            ) : null}
+            <View style={{ marginTop: spacing.xs }}>
+              <ActionButton label="Kelola / Ganti Server" onPress={() => router.push("/connect")} />
+            </View>
+          </Card>
+
+          <SectionLabel>Aplikasi &amp; Update (OTA)</SectionLabel>
+          <Card>
+            <View style={styles.rowBetween}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.title}>
+                  Pralite Mobile v{update.currentVersion} <Text style={styles.dim}>(rv {update.runtimeVersion})</Text>
+                </Text>
+                <Text style={styles.muted}>
+                  {update.otaReady
+                    ? "Update OTA terbaru siap diterapkan!"
+                    : update.otaPhase === "downloading"
+                      ? "Mengunduh update OTA dari server…"
+                      : update.otaPhase === "up_to_date"
+                        ? "Bundle OTA sudah paling baru"
+                        : update.hasUpdate && update.latest
+                          ? `Update APK tersedia: v${update.latest.version}`
+                          : "Terhubung ke OTA server Pralite"}
+                </Text>
+                {update.updateId ? (
+                  <Text style={styles.dim}>
+                    Build: {update.isEmbedded ? "embedded" : "OTA"} · {update.updateId.slice(0, 8)}
+                  </Text>
+                ) : null}
+              </View>
+              {update.otaReady ? (
+                <Badge label="OTA Siap" tone="accent" />
+              ) : update.hasUpdate ? (
+                <Badge label="APK Baru" tone="info" />
+              ) : null}
+            </View>
+            {update.otaPhase === "error" && update.otaMessage ? (
+              <Text style={styles.dim}>OTA: {update.otaMessage}</Text>
+            ) : null}
+            <View style={styles.presetRow}>
+              <ActionButton
+                label="Cek Update"
+                compact
+                loading={update.isChecking}
+                onPress={() => void update.checkNow()}
+              />
+              {update.otaReady ? (
+                <ActionButton
+                  label="Terapkan & Muat Ulang"
+                  compact
+                  tone="primary"
+                  onPress={() => void update.applyOtaUpdate()}
+                />
+              ) : null}
+              {update.hasUpdate ? (
+                <ActionButton
+                  label={`Unduh APK v${update.latest?.version}`}
+                  compact
+                  tone={update.otaReady ? "neutral" : "primary"}
+                  onPress={() => void update.openDownload()}
+                />
+              ) : null}
+            </View>
+          </Card>
+        </Column>
+      </Columns>
+
+      <Sheet visible={userModal} title="Tambah User Mobile" onClose={() => setUserModal(false)}>
+        {createdResult ? (
+          <>
+            <Text style={styles.muted}>
+              Bagikan URI pairing atau token di bawah ini ke perangkat user (hanya tampil sekali):
+            </Text>
+            <Card>
+              <Text selectable style={styles.mono}>
+                {createdResult.pairingUri ?? createdResult.token}
+              </Text>
+            </Card>
+            <ActionButton label="Selesai" tone="primary" onPress={() => setUserModal(false)} />
+          </>
+        ) : (
+          <>
+            <TextInput
+              style={styles.input}
+              value={newUserId}
+              onChangeText={setNewUserId}
+              placeholder="ID user (huruf kecil, mis. budi)"
+              placeholderTextColor={colors.textDim}
+              autoCapitalize="none"
+            />
+            <TextInput
+              style={styles.input}
+              value={newUserName}
+              onChangeText={setNewUserName}
+              placeholder="Nama tampilan (mis. Budi)"
+              placeholderTextColor={colors.textDim}
+            />
+            <TextInput
+              style={styles.input}
+              value={newUserGroups}
+              onChangeText={setNewUserGroups}
+              placeholder="ID Grup WA dipisah koma (opsional)"
+              placeholderTextColor={colors.textDim}
+              autoCapitalize="none"
+            />
+            <View style={styles.presetRow}>
+              <Pressable
+                onPress={() => setNewUserPersonal((v) => !v)}
+                style={[styles.chip, newUserPersonal && styles.chipActive]}
+              >
+                <Text style={[styles.chipText, newUserPersonal && styles.chipTextActive]}>
+                  {newUserPersonal ? "✓ " : ""}Ruang Pribadi
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setNewUserGoals((v) => !v)}
+                style={[styles.chip, newUserGoals && styles.chipActive]}
+              >
+                <Text style={[styles.chipText, newUserGoals && styles.chipTextActive]}>
+                  {newUserGoals ? "✓ " : ""}Akses Goals
+                </Text>
+              </Pressable>
+            </View>
+            {userFormErr ? <ErrorBanner message={userFormErr} /> : null}
+            <View style={styles.modalActions}>
+              <ActionButton label="Batal" onPress={() => setUserModal(false)} />
+              <ActionButton
+                label="Buat Token"
+                tone="primary"
+                loading={createUserMut.isPending}
+                onPress={() => {
+                  if (!newUserId.trim()) {
+                    setUserFormErr("ID user wajib diisi.");
+                    return;
+                  }
+                  createUserMut.mutate();
+                }}
+              />
+            </View>
+          </>
+        )}
+      </Sheet>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: spacing.lg, paddingBottom: 36, gap: spacing.sm },
+  content: { ...contentWidth.page, padding: spacing.lg, paddingBottom: 36, gap: spacing.sm },
   rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
   metaRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginTop: spacing.xs },
   presetRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
@@ -589,17 +588,6 @@ const styles = StyleSheet.create({
   },
   miniChipText: { color: colors.textMuted, fontSize: 11, fontWeight: "600" },
   mono: { color: colors.accent, fontSize: 12, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" },
-  modalBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.65)", justifyContent: "flex-end" },
-  modalCard: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
-    borderTopWidth: 1,
-    borderColor: colors.borderStrong,
-    padding: spacing.xl,
-    gap: spacing.md,
-  },
-  modalTitle: { color: colors.text, fontSize: 17, fontWeight: "700" },
   input: {
     backgroundColor: colors.bg,
     borderWidth: 1,

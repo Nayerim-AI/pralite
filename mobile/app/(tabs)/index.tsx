@@ -2,12 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { fmtAgo, fmtUsd, fmtWhen, GOAL_STATUS_LABEL } from "@/components/format";
+import { Column, Columns } from "@/components/layout";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner, SectionLabel, StatusDot } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
+import { useLayout } from "@/hooks/useLayout";
 import { useMe } from "@/hooks/useMe";
 import { useMobileUpdate } from "@/hooks/useMobileUpdate";
 import { useActiveServer } from "@/store/servers";
-import { colors, spacing } from "@/theme/tokens";
+import { colors, contentWidth, spacing } from "@/theme/tokens";
 
 export default function BerandaScreen() {
   const api = useApi();
@@ -97,85 +99,92 @@ export default function BerandaScreen() {
         <KpiCard label="Todo & Catatan" value={isLoading ? "…" : String(data?.counts.todos ?? 0)} sub={`${data?.counts.notes ?? 0} catatan`} />
       </View>
 
-      {data && data.goals.attention.length > 0 ? (
-        <>
-          <SectionLabel>{`Butuh Tindakan (${data.goals.attentionCount})`}</SectionLabel>
-          <View style={styles.list}>
-            {data.goals.attention.map((g) => (
-              <Pressable key={g.id} onPress={() => router.push({ pathname: "/goal/[goalId]", params: { goalId: g.id } })}>
-                <Card style={styles.warnCard}>
+      <Columns>
+        <Column>
+          {data && data.goals.attention.length > 0 ? (
+            <>
+              <SectionLabel>{`Butuh Tindakan (${data.goals.attentionCount})`}</SectionLabel>
+              <View style={styles.list}>
+                {data.goals.attention.map((g) => (
+                  <Pressable key={g.id} onPress={() => router.push({ pathname: "/goal/[goalId]", params: { goalId: g.id } })}>
+                    <Card style={styles.warnCard}>
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.itemTitle} numberOfLines={2}>
+                          {g.title}
+                        </Text>
+                        <Badge label={GOAL_STATUS_LABEL[g.status] ?? g.status} tone="warn" />
+                      </View>
+                      {g.last_error ? (
+                        <Text style={styles.errText} numberOfLines={2}>
+                          {g.last_error}
+                        </Text>
+                      ) : null}
+                    </Card>
+                  </Pressable>
+                ))}
+              </View>
+            </>
+          ) : null}
+
+          <SectionLabel>Reminder Terdekat</SectionLabel>
+          {data && data.reminders.length > 0 ? (
+            <View style={styles.list}>
+              {data.reminders.slice(0, 5).map((r) => (
+                <Card key={r.id}>
                   <View style={styles.rowBetween}>
-                    <Text style={styles.itemTitle} numberOfLines={2}>
-                      {g.title}
+                    <Text style={styles.itemTitle} numberOfLines={1}>
+                      {r.title}
                     </Text>
-                    <Badge label={GOAL_STATUS_LABEL[g.status] ?? g.status} tone="warn" />
+                    <Badge label={fmtWhen(r.due_at)} tone={r.due_at < Date.now() ? "danger" : "accent"} />
                   </View>
-                  {g.last_error ? (
-                    <Text style={styles.errText} numberOfLines={2}>
-                      {g.last_error}
+                </Card>
+              ))}
+            </View>
+          ) : (
+            <Card>
+              <Text style={styles.muted}>Tidak ada reminder aktif.</Text>
+            </Card>
+          )}
+        </Column>
+
+        <Column>
+          <SectionLabel>Aktivitas Terbaru</SectionLabel>
+          {data && data.timeline.length > 0 ? (
+            <View style={styles.list}>
+              {data.timeline.slice(0, 10).map((item, idx) => (
+                <Card key={`${item.kind}-${item.at}-${idx}`}>
+                  <View style={styles.rowBetween}>
+                    <Badge
+                      label={item.kind === "chat" ? `${item.channel} · ${item.chat.name}` : item.type}
+                      tone={item.kind === "event" && item.error ? "danger" : item.kind === "chat" ? "info" : "neutral"}
+                    />
+                    <Text style={styles.dim}>{fmtAgo(item.at)}</Text>
+                  </View>
+                  {item.kind === "chat" ? (
+                    <Text style={styles.bodyText} numberOfLines={2}>
+                      {item.text}
                     </Text>
+                  ) : item.sourceLabel ? (
+                    <Text style={styles.muted}>{item.sourceLabel}</Text>
                   ) : null}
                 </Card>
-              </Pressable>
-            ))}
-          </View>
-        </>
-      ) : null}
-
-      <SectionLabel>Reminder Terdekat</SectionLabel>
-      {data && data.reminders.length > 0 ? (
-        <View style={styles.list}>
-          {data.reminders.slice(0, 5).map((r) => (
-            <Card key={r.id}>
-              <View style={styles.rowBetween}>
-                <Text style={styles.itemTitle} numberOfLines={1}>
-                  {r.title}
-                </Text>
-                <Badge label={fmtWhen(r.due_at)} tone={r.due_at < Date.now() ? "danger" : "accent"} />
-              </View>
+              ))}
+            </View>
+          ) : (
+            <Card>
+              <Text style={styles.muted}>Belum ada aktivitas terbaru.</Text>
             </Card>
-          ))}
-        </View>
-      ) : (
-        <Card>
-          <Text style={styles.muted}>Tidak ada reminder aktif.</Text>
-        </Card>
-      )}
-
-      <SectionLabel>Aktivitas Terbaru</SectionLabel>
-      {data && data.timeline.length > 0 ? (
-        <View style={styles.list}>
-          {data.timeline.slice(0, 10).map((item, idx) => (
-            <Card key={`${item.kind}-${item.at}-${idx}`}>
-              <View style={styles.rowBetween}>
-                <Badge
-                  label={item.kind === "chat" ? `${item.channel} · ${item.chat.name}` : item.type}
-                  tone={item.kind === "event" && item.error ? "danger" : item.kind === "chat" ? "info" : "neutral"}
-                />
-                <Text style={styles.dim}>{fmtAgo(item.at)}</Text>
-              </View>
-              {item.kind === "chat" ? (
-                <Text style={styles.bodyText} numberOfLines={2}>
-                  {item.text}
-                </Text>
-              ) : item.sourceLabel ? (
-                <Text style={styles.muted}>{item.sourceLabel}</Text>
-              ) : null}
-            </Card>
-          ))}
-        </View>
-      ) : (
-        <Card>
-          <Text style={styles.muted}>Belum ada aktivitas terbaru.</Text>
-        </Card>
-      )}
+          )}
+        </Column>
+      </Columns>
     </ScrollView>
   );
 }
 
 function KpiCard({ label, value, sub }: { label: string; value: string; sub: string }) {
+  const { rail } = useLayout();
   return (
-    <Card style={styles.kpi}>
+    <Card style={[styles.kpi, rail && styles.kpiWide]}>
       <Text style={styles.kpiLabel}>{label}</Text>
       <Text style={styles.kpiValue}>{value}</Text>
       <Text style={styles.dim}>{sub}</Text>
@@ -185,7 +194,7 @@ function KpiCard({ label, value, sub }: { label: string; value: string; sub: str
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: spacing.lg, paddingBottom: 32, gap: spacing.sm },
+  content: { ...contentWidth.page, padding: spacing.lg, paddingBottom: 32, gap: spacing.sm },
   rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
   metaRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginTop: spacing.xs },
   title: { color: colors.text, fontSize: 16, fontWeight: "700" },
@@ -196,6 +205,8 @@ const styles = StyleSheet.create({
   errText: { color: colors.danger, fontSize: 12 },
   kpiGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.xs },
   kpi: { width: "48.5%", gap: 2 },
+  /** semua angka sebaris */
+  kpiWide: { width: "auto", flex: 1 },
   kpiLabel: { color: colors.textMuted, fontSize: 11, fontWeight: "600" },
   kpiValue: { color: colors.text, fontSize: 20, fontWeight: "800" },
   list: { gap: spacing.sm },
