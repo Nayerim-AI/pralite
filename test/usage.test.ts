@@ -310,6 +310,13 @@ describe("gateway", () => {
     expect(waCh.limits.groupActivePerDay.value).toBe(0);
     await setL({ groupDigestPerDay: null });
     expect(JSON.parse(readFileSync(join(h.cfg.homeDir, "wa-limits.json"), "utf8"))).toEqual({ groupActivePerDay: 0 });
+    // batas per grup: digabung per grup, null = hapus, nilai/ID salah ditolak tanpa mengubah yang lain
+    expect((await setL({ groups: { "8@g.us": 5, "9@g.us": 0 } })).status).toBe(200);
+    for (const bad of [{ groups: { "8@g.us": -1 } }, { groups: { "bukan-grup": 3 } }, { groups: { "8@g.us": 1.5 } }, { groups: [3] }, { groups: null }]) expect((await setL(bad)).status).toBe(400);
+    expect((await setL({ groups: { "9@g.us": null } })).status).toBe(200);
+    expect(JSON.parse(readFileSync(join(h.cfg.homeDir, "wa-limits.json"), "utf8"))).toEqual({ groupActivePerDay: 0, groups: { "8@g.us": 5 } });
+    await setL({ groups: { "8@g.us": null } });
+    expect(JSON.parse(readFileSync(join(h.cfg.homeDir, "wa-limits.json"), "utf8"))).toEqual({ groupActivePerDay: 0 });
     // pantauan
     const ov = await (await fetch(`${base}/api/overview`)).json();
     expect(ov.goals.total).toBe(0);

@@ -6,12 +6,20 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.16.0] — 2026-12-23
+
+Bot WhatsApp bisa **menyimak dan merangkum grup**, Pralite punya **aplikasi Android** (0.3.0, APK ada di rilis ini) dan **multi-user**,
+login provider serta key pencarian web bisa diatur dari dashboard maupun HP, dan pencarian web tidak lagi mentok saat diminta mengulang.
+
 ### Ditambahkan
+- **Aplikasi Android** (`mobile/`): beranda, chat, asisten, goals, dan sistem, tersambung ke server lewat scan QR dari dashboard (tombol *mobile*). Update berikutnya diambil otomatis dari server Pralite (OTA), tanpa pasang ulang APK.
+- **Multi-user**: pemilik bisa memberi token terpisah untuk anggota/kolaborator dengan akses terbatas (chat pribadi, grup tertentu, goals, sistem).
 - **Mode observe grup WhatsApp + rangkuman lewat chat pribadi**: bot bisa diam total di grup (`whatsapp.observeGroups`, atau otomatis untuk grup yang berisi nomor `allowNumbers` — `whatsapp.autoGroups`, default aktif) dan hanya mencatat obrolan. Pemilik minta rangkuman lewat chat pribadi (tool `group_digest`); anggota grup yang tidak terdaftar boleh minta rangkuman grup yang dia ikuti dalam mode terbatas (`whatsapp.groupDigestPerDay`, default 5/hari). Patokan default: sejak peminta terakhir bicara di grup atau rangkuman terakhirnya.
-- Catatan obrolan grup (`group_log`, `whatsapp.groupLogDays`, default 7 hari) untuk semua grup yang dilayani; pesan ditarik/diedit ikut diperbarui. Di grup aktif, obrolan sebelum mention ikut sebagai konteks.
+- Catatan obrolan grup (`group_log`, `whatsapp.groupLogDays`, default 30 hari) untuk semua grup yang dilayani; pesan ditarik/diedit ikut diperbarui. Di grup aktif, obrolan sebelum mention ikut sebagai konteks.
 - Observe grup lanjutan: tanya-jawab isi grup lewat chat pribadi; voice note/dokumen/gambar tercatat (gambar dideskripsikan model, `whatsapp.groupImagesPerDay`); ringkasan harian tersimpan untuk rentang panjang (`group_day`, `whatsapp.groupSummaryDays`); kiriman otomatis opt-in (**otomatis on**, **pantau …**) saat disebut/ketinggalan/kata kunci dibahas (`whatsapp.groupAutoMin`, `groupQuietMin`, `groupAutoPerDay`, `groupQuietHours`); alert "ada yang nyebut kamu" untuk pemilik; perintah privasi anggota (**data aku**, **jangan catat aku**, **catat aku lagi**, **hapus data aku**); pemilik dikabari saat bot masuk grup baru.
 - Dashboard: mode tiap grup WhatsApp (ikut config / aktif / observe / mati) bisa diatur dari kartu WhatsApp di halaman koneksi — berlaku tanpa restart (`~/.pralite/wa-groups.json`, endpoint `POST /api/whatsapp/group`).
 - Dashboard: jatah harian WhatsApp (`groupDigestPerDay` chat pribadi anggota, `groupActivePerDay` tanya di grup aktif) bisa diubah dari kartu WhatsApp — berlaku tanpa restart (`~/.pralite/wa-limits.json`, endpoint `POST /api/whatsapp/limits`; kosong = ikut config).
+- Dashboard: batas tanya harian bisa **beda per grup aktif** (kolom *tanya/hari* di daftar grup; kosong = ikut jatah umum, 0 = tanpa batas), berlaku tanpa restart. Pertanyaan yang ditolak karena kuota habis tidak lagi ikut dihitung, jadi menaikkan batas langsung berlaku hari itu juga.
 - Mention ke bot di grup observe kini dibalas lewat chat pribadi orang yang memanggil (bot tetap diam di grup).
 - Rangkuman & jawaban grup lebih luwes: paham slang/candaan/balasan, boleh menyimpulkan wajar (ditandai "kayaknya"), kutipan harus persis; pemakaian LLM tercatat terpisah (`group_ask`, `group_day`, `group_image`).
 - Grup aktif lebih rapi: jawaban kosong jadi reaksi 👍 (bukan pesan "👍"), penanya tidak di-tag ulang, satu anggota menyuruh diam tidak membungkam pertanyaan anggota lain, permintaan ambigu ditafsirkan wajar; kuota `whatsapp.groupActivePerDay` (default 150/grup/hari); OTP/PIN/password/token disensor sebelum dicatat & dikirim ke model.
@@ -21,6 +29,16 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Grup yang belum dilayani tetap dicatat diam-diam (`whatsapp.logAllGroups`, default aktif; hemat: tanpa model) → saat grup dinyalakan, riwayatnya sudah ada untuk dianalisis. Mode "mati" di dashboard = tidak dicatat.
 - Grup aktif lebih "nyimak": saat di-mention, bot tahu nama grup, jumlah & nama anggota (metadata grup + nama yang pernah terlihat di obrolan, admin ditandai), dan bisa memakai tool `group_digest` untuk tanya/rangkum isi obrolan **grup itu sendiri** (default 24 jam; grup lain tetap tidak bisa diintip).
 - Anggota grup dikenali dari metadata grup (nomor & LID), diperbarui saat bot masuk grup / anggota berubah. Kartu WhatsApp di dashboard menampilkan mode tiap grup.
+- **Key Brave Search dan Jina Reader bisa diisi dari dashboard** (sistem → pencarian web). Key diuji dulu; yang ditolak tidak disimpan. Langsung dipakai `pralite serve` dan `pralite assistant` tanpa restart.
+  - `web_search` memakai Brave, lalu Jina, lalu Bing; kalau satu gagal atau kosong, lanjut ke berikutnya. Tanpa key, tetap Bing seperti sebelumnya.
+  - `web_fetch` membaca ulang lewat Jina Reader kalau halamannya kosong atau menolak bot (403/429/503). Hanya kalau key Jina diisi; alamat lokal tidak pernah dikirim.
+  - Key ditolak atau kredit habis: tercatat di log dan dikabarkan lewat chat (maks. sekali sehari), pencarian tetap jalan lewat cadangan.
+- **Login provider dari dashboard** — tidak perlu lagi membuka terminal server. Tombol **login** di samping pilihan model (juga di beranda, halaman sistem, dan opsi "→ login …" di dropdown model saat provider belum login / ditolak):
+  - ChatGPT dan Claude (langganan, lewat CLI Claude Code): buka tautan resminya, lalu tempel alamat/kode hasilnya — jalan juga kalau Pralite di server dan browser di laptop.
+  - OpenCode Go dan Claude Console: API key diuji ke provider sebelum disimpan; key yang ditolak tidak menimpa key lama.
+  - Login baru langsung berlaku di `pralite serve` **dan** `pralite assistant` tanpa restart (jeda 15 menit karena "login ditolak" ikut gugur).
+- **Aplikasi Android 0.3.0 menyusul dashboard**: login provider, key Brave/Jina, dan jatah tanya (umum & per grup) bisa diatur dari layar Sistem, dan ikut berubah kalau diatur dari dashboard. Khusus pemilik; di server versi lama bagiannya disembunyikan. Masuk lewat update otomatis (OTA), tanpa pasang ulang APK.
+- Satu tag rilis untuk Pralite dan aplikasi Android: APK ditempel ke rilis `vX.Y.Z`, dan pengecekan versi di aplikasi membacanya dari sana (tag `mobile-v*` tetap dikenali).
 
 ### Perlu diperhatikan saat upgrade
 - Bot kini mencatat obrolan **semua** grup tempat ia berada (disimpan `groupLogDays` hari), termasuk yang belum dilayani. Set `whatsapp.logAllGroups: false` atau mode "mati" per grup kalau tidak mau.
@@ -28,8 +46,14 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Grup aktif (`allowGroups`) kini juga dicatat untuk rangkuman.
 
 ### Diperbaiki
+- Update aplikasi Android dari server Pralite yang berjalan di Windows tidak lagi gagal (unduhan selalu ditolak 401).
 - Rangkuman untuk orang yang belum pernah ngomong di grup tidak lagi dibuka "Selama kamu ga bales", dan waktu mulainya tidak lebih awal dari awal catatan.
 - Rangkuman bot yang diteruskan/ditempel ke grup dan notif nyala/mati bot tidak lagi ikut dirangkum; mention ke bot tercatat sebagai "@Asisten".
+- **Bot tidak lagi mentok saat diminta mencari ulang.** Larangan "pencarian yang sama sudah 2x" dan batas 40 panggilan web dulu dihitung selama sesi chat (bisa seharian), jadi "coba cari lagi" ditolak; sekarang dihitung per pesan user. Prompt juga meminta pencarian benar-benar dijalankan ulang.
+- Saat pencarian/halaman web memang kosong atau diblokir, jawaban jujur seperti "pencariannya gagal, coba …" tidak lagi diganti dengan "Tool yang tercatat berhasil: web_search."
+- `web_fetch` pada situs yang isinya dimuat lewat JavaScript kini memakai meta description/Open Graph, JSON-LD, dan data Inertia/Next.js di HTML (tanpa browser); kalau tetap kosong, model diarahkan ke halaman/sumber lain.
+- `web_search` yang tidak menemukan apa pun mencoba membuka situsnya langsung: domain yang ditulis di kueri, atau `<merek>.id/.co.id/.com` untuk kueri pendek (maks 3 permintaan; hasilnya ditandai belum tentu situs yang dimaksud).
+- API key Claude Console yang diganti saat proses berjalan langsung dipakai (sebelumnya baru setelah restart).
 - Kabar proaktif (mis. hasil delegasi) untuk chat terminal `cli` tidak lagi dikirim ke API Telegram saat `pralite assistant` jalan dengan Telegram — sebelumnya gagal "chat not found" dan dicoba ulang tiap tick; sekarang dicetak ke log/konsol.
 
 ## [0.15.0] — 2026-12-15
@@ -445,7 +469,8 @@ MVP pertama.
 - `.beads` (format `bd`) + kanban, memori agen, dashboard web dengan SSE.
 - Provider ChatGPT (OAuth) dan OpenCode Go dengan failover.
 
-[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.15.0...HEAD
+[Belum dirilis]: https://github.com/Nayerim-AI/pralite/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/Nayerim-AI/pralite/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/Nayerim-AI/pralite/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/Nayerim-AI/pralite/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/Nayerim-AI/pralite/compare/v0.13.0...v0.14.0

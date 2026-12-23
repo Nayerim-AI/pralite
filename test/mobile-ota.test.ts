@@ -6,8 +6,29 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
 import { serve } from "../src/gateway.ts";
 import { Harness } from "../src/harness.ts";
-import { otaDir } from "../src/mobile-ota.ts";
+import { otaDir, pickMobileRelease } from "../src/mobile-ota.ts";
 import { createUser } from "../src/users.ts";
+
+describe("rilis yang membawa APK Android", () => {
+  const apk = (name: string) => ({ name, browser_download_url: `https://contoh/${name}` });
+  const lama = { tag_name: "mobile-v0.2.0", assets: [apk("pralite-android-mobile-v0.2.0.apk")] };
+
+  test("satu tag untuk Pralite + aplikasi: versi app dibaca dari nama APK, bukan dari tag", () => {
+    const r = pickMobileRelease([{ tag_name: "v0.16.0", assets: [apk("pralite-android-v0.3.0.apk")] }, lama]);
+    expect([r?.rel.tag_name, r?.version, r?.apk?.name]).toEqual(["v0.16.0", "0.3.0", "pralite-android-v0.3.0.apk"]);
+  });
+
+  test("APK belum terpasang di rilis baru (masih di-build), draft, dan rilis OTA dilewati", () => {
+    const r = pickMobileRelease([
+      { tag_name: "v0.17.0", assets: [] },
+      { tag_name: "v0.16.1", draft: true, assets: [apk("pralite-android-v0.3.1.apk")] },
+      { tag_name: "mobile-ota-latest", assets: [{ name: "pralite-ota-android-rv1.0.0.tar.gz" }] },
+      lama,
+    ]);
+    expect([r?.rel.tag_name, r?.version]).toEqual(["mobile-v0.2.0", "0.2.0"]);
+    expect(pickMobileRelease([{ tag_name: "v0.15.0" }])).toBeNull();
+  });
+});
 
 describe("self-hosted Expo Updates OTA protocol v1", () => {
   const root = mkdtempSync(join(tmpdir(), "pralite-ota-"));

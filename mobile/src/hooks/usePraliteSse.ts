@@ -18,6 +18,7 @@ export function usePraliteSse() {
   const setStatus = useSseStore((s) => s.setStatus);
   const pushEvent = useSseStore((s) => s.pushEvent);
   const reset = useSseStore((s) => s.reset);
+  const staleKeys = useRef(new Set<string>());
   const invalidateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -26,24 +27,36 @@ export function usePraliteSse() {
       return;
     }
 
-    const scheduleRefresh = () => {
+    const scheduleRefresh = (...keys: string[]) => {
+      for (const k of keys) staleKeys.current.add(k);
       if (invalidateTimer.current) return;
       invalidateTimer.current = setTimeout(() => {
         invalidateTimer.current = null;
         void queryClient.invalidateQueries({ queryKey: ["state", server.id] });
         void queryClient.invalidateQueries({ queryKey: ["overview", server.id] });
+        for (const k of staleKeys.current) void queryClient.invalidateQueries({ queryKey: [k, server.id] });
+        staleKeys.current.clear();
       }, 600);
     };
 
+    let connectedBefore = false;
     const manager = new PraliteSseManager(server, {
       onStatus: (status, err) => {
         setStatus(status, err);
         if (status === "live") {
-          scheduleRefresh();
+          // tersambung lagi (mis. app baru dibuka dari background): event selama terputus terlewat
+          if (connectedBefore) scheduleRefresh("channels", "models", "provider-logins", "web-keys");
+          else scheduleRefresh();
+          connectedBefore = true;
         }
       },
       onEvent: (event) => {
         pushEvent(event);
+        // pengaturan diubah dari dashboard / HP lain → layar Sistem ikut
+        if (/^provider\.log(in|out)$/.test(event.type)) return scheduleRefresh("provider-logins", "models");
+        if (event.type === "web.key") return scheduleRefresh("web-keys");
+        if (event.type === "whatsapp.limits" || event.type === "whatsapp.group_mode") return scheduleRefresh("channels");
+        if (event.type === "model.changed") return scheduleRefresh("models");
         if (
           event.type.startsWith("goal.") ||
           event.type.startsWith("bead.") ||

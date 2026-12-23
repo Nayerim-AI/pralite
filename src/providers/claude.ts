@@ -17,7 +17,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AuthStore } from "./auth-store.ts";
 import { pickImages } from "./images.ts";
-import { ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider } from "./types.ts";
+import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider } from "./types.ts";
 
 type Beta = Anthropic.Beta.Messages.BetaMessageParam;
 type Block = Anthropic.Beta.Messages.BetaContentBlockParam;
@@ -57,10 +57,23 @@ export function echoContent(content: any[]): any[] {
   });
 }
 
+/** Uji API key Anthropic sebelum disimpan (GET /v1/models, tanpa biaya token). */
+export async function checkAnthropicKey(apiKey: string, baseURL?: string) {
+  try {
+    await new Anthropic({ apiKey, authToken: null, ...(baseURL ? { baseURL } : {}), maxRetries: 1, timeout: 10_000 }).models.list({ limit: 1 });
+  } catch (e: any) {
+    const status = Number(e?.status) || 0;
+    throw new ProviderError(status ? `HTTP ${status}` : String(e?.message ?? e), status ? classifyHttp(status) : "transient", "claude");
+  }
+}
+
 export class ClaudeProvider implements Provider {
   readonly name = "claude";
   readonly handlesRetries = true; // SDK sudah retry 429/5xx/koneksi
   private client?: Anthropic;
+  /** API key yang dipakai `client`; key diganti (login dari dashboard/CLI) → client dibuat ulang */
+  private clientKey?: string;
+  private readonly fixedClient: boolean;
   constructor(
     private store: AuthStore,
     readonly model: string,
@@ -71,6 +84,7 @@ export class ClaudeProvider implements Provider {
     private cacheTtl: "5m" | "1h" = "5m",
   ) {
     this.client = client;
+    this.fixedClient = !!client;
   }
 
   /**
@@ -95,7 +109,12 @@ export class ClaudeProvider implements Provider {
 
   private api() {
     const key = !process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN ? this.store.read().claude?.apiKey : undefined;
-    return (this.client ??= key ? new Anthropic({ apiKey: key }) : new Anthropic());
+    if (this.fixedClient) return this.client!;
+    if (!this.client || key !== this.clientKey) {
+      this.client = key ? new Anthropic({ apiKey: key }) : new Anthropic();
+      this.clientKey = key;
+    }
+    return this.client;
   }
 
   static toMessages(messages: Msg[]): Beta[] {

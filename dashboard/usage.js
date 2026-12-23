@@ -238,7 +238,7 @@ export function createUsageController({ get, api, esc, toast }) {
       if (r.error) throw new Error(r.error);
       const open = body.querySelector("details.c-groups")?.open;
       const openLim = body.querySelector("details.c-limits")?.open;
-      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus")) return; // jangan ganggu yang sedang mengisi
+      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus, input[data-wa-group-limit]:focus")) return; // jangan ganggu yang sedang mengisi
       body.innerHTML = connHtml(r);
       if (open) body.querySelector("details.c-groups")?.setAttribute("open", "");
       if (openLim) body.querySelector("details.c-limits")?.setAttribute("open", "");
@@ -249,7 +249,7 @@ export function createUsageController({ get, api, esc, toast }) {
 
   const LIMIT_LABEL = {
     groupDigestPerDay: ["Jatah chat pribadi anggota grup /orang/hari", "tanya/rangkuman lewat DM; 0 = anggota tidak bisa pakai"],
-    groupActivePerDay: ["Jatah tanya di grup aktif /grup/hari", "mention/reply di grup; 0 = tanpa batas"],
+    groupActivePerDay: ["Jatah tanya di grup aktif /grup/hari", "mention/reply di grup; 0 = tanpa batas; bisa beda per grup di daftar grup"],
   };
   function limitsHtml(limits) {
     const rows = Object.entries(LIMIT_LABEL)
@@ -265,20 +265,23 @@ export function createUsageController({ get, api, esc, toast }) {
       <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-limits.json</code>). Kosongkan = ikut config. Pemilik (<code>allowNumbers</code>) tidak dihitung. Hitungan reset jam 00:00.</div></details>`;
   }
 
-  function groupsHtml(groups) {
+  function groupsHtml(groups, perDay) {
     const icon = (m) => (m === "observe" ? "👁" : m === "active" ? "✓" : "·");
     const rows = [...groups]
       .sort((a, b) => (a.subject || "").localeCompare(b.subject || ""))
       .map((g) => {
         const def = `ikut config (${GMODE_SHORT[g.configMode ?? "off"]})`;
         const opts = [["", def], ...Object.entries(GMODE_LABEL)].map(([v, l]) => `<option value="${v}"${(g.setting ?? "") === v ? " selected" : ""}>${esc(l)}</option>`).join("");
+        // batas tanya hanya berlaku di grup aktif (observe dibalas lewat chat pribadi, dihitung per orang)
+        const name = esc(g.subject || g.id);
+        const lim = g.mode === "active" ? `<label class="c-lim"><input type="number" min="0" step="1" data-wa-group-limit="${esc(g.id)}" value="${g.limit ?? ""}" placeholder="${perDay || "∞"}" aria-label="batas tanya per hari di grup ${name}" title="kosong = ikut jatah umum (${perDay || "tanpa batas"}); 0 = tanpa batas"> tanya/hari</label>` : "";
         return `<div class="c-group"><span>${icon(g.mode ?? "off")} ${esc(g.subject || "(tanpa nama)")} <code>${esc(g.id)}</code></span>
-          <select data-wa-group="${esc(g.id)}" aria-label="mode grup ${esc(g.subject || g.id)}">${opts}</select></div>`;
+          <span class="c-gset">${lim}<select data-wa-group="${esc(g.id)}" aria-label="mode grup ${name}">${opts}</select></span></div>`;
       })
       .join("");
     const n = (m) => groups.filter((g) => (g.mode ?? "off") === m).length;
     return `<details class="small c-groups"><summary>${groups.length} grup · ${n("active")} aktif · ${n("observe")} observe</summary>${rows}
-      <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-groups.json</code>). "ikut config" = <code>whatsapp.allowGroups</code> / <code>observeGroups</code>, atau observe otomatis kalau ada nomor <code>allowNumbers</code> di grup. Grup yang belum dilayani tetap dicatat diam-diam (<code>whatsapp.logAllGroups</code>) supaya riwayatnya sudah ada saat dinyalakan — pilih "mati" kalau tidak mau.</div></details>`;
+      <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-groups.json</code>). "ikut config" = <code>whatsapp.allowGroups</code> / <code>observeGroups</code>, atau observe otomatis kalau ada nomor <code>allowNumbers</code> di grup. Grup yang belum dilayani tetap dicatat diam-diam (<code>whatsapp.logAllGroups</code>) supaya riwayatnya sudah ada saat dinyalakan — pilih "mati" kalau tidak mau. <b>Tanya/hari</b> = batas pertanyaan anggota di grup aktif itu; kosong = ikut jatah umum, 0 = tanpa batas, pemilik tidak dihitung.</div></details>`;
   }
 
   function connHtml(r) {
@@ -291,7 +294,7 @@ export function createUsageController({ get, api, esc, toast }) {
         ${c.hint ? `<div class="small c-hint">${esc(c.hint)}</div>` : ""}
         ${c.rejected ? `<div class="small muted">ditolak terakhir: ${esc(c.rejected)}</div>` : ""}
         ${c.rejectedGroup ? `<div class="small muted">grup belum diizinkan: ${esc(c.rejectedGroup)}</div>` : ""}
-        ${c.groups?.length ? groupsHtml(c.groups) : ""}
+        ${c.groups?.length ? groupsHtml(c.groups, c.limits?.groupActivePerDay?.value) : ""}
         ${c.limits ? limitsHtml(c.limits) : ""}
       </div>`)
       .join("");
@@ -361,12 +364,13 @@ export function createUsageController({ get, api, esc, toast }) {
     } catch (e) { toast?.(e); }
   });
   cdlg.addEventListener("change", async (ev) => {
-    const inp = ev.target.closest?.("input[data-wa-limit]");
+    const inp = ev.target.closest?.("input[data-wa-limit], input[data-wa-group-limit]");
     if (inp) {
-      const v = inp.value.trim();
+      const v = inp.value.trim() === "" ? null : Number(inp.value);
+      const gid = inp.dataset.waGroupLimit;
       inp.disabled = true;
       try {
-        await api("/api/whatsapp/limits", { [inp.dataset.waLimit]: v === "" ? null : Number(v) });
+        await api("/api/whatsapp/limits", gid ? { groups: { [gid]: v } } : { [inp.dataset.waLimit]: v });
         inp.blur();
         await loadConn();
       } catch (e) {

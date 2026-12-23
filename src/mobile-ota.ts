@@ -11,8 +11,24 @@
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { extname, join, normalize } from "node:path";
+import { extname, join, posix } from "node:path";
 import { VERSION } from "./version.ts";
+
+/**
+ * Rilis GitHub terbaru yang membawa aplikasi Android. Sejak 0.16.0 APK menumpang di rilis Pralite (`vX.Y.Z`) dengan nama
+ * `pralite-android-v<versi app>.apk`; rilis lama memakai tag sendiri (`mobile-v<versi app>`). Rilis Pralite yang APK-nya
+ * belum/tidak ada dilewati, jadi aplikasi tidak menawarkan unduhan yang belum siap.
+ */
+export function pickMobileRelease(releases: any[]): { rel: any; apk: any | null; version: string } | null {
+  for (const rel of releases) {
+    if (!rel || rel.draft || typeof rel.tag_name !== "string") continue;
+    const apk = (Array.isArray(rel.assets) ? rel.assets : []).find((a: any) => typeof a?.name === "string" && a.name.endsWith(".apk")) ?? null;
+    if (rel.tag_name.startsWith("mobile-v")) return { rel, apk, version: rel.tag_name.slice("mobile-v".length) };
+    const version = /^v\d/.test(rel.tag_name) ? apk?.name.match(/-v(\d+\.\d+\.\d+)\.apk$/)?.[1] : undefined;
+    if (version) return { rel, apk, version };
+  }
+  return null;
+}
 
 const RV_RE = /^[A-Za-z0-9._-]{1,32}$/;
 const ASSET_SIG_TTL_MS = 15 * 60_000;
@@ -308,8 +324,9 @@ export function handleOtaAsset(url: URL, homeDir: string, secret: string, isAuth
   if (!m) return new Response("not found", { status: 404 });
   const rv = decodeURIComponent(m[1]);
   const relRaw = decodeURIComponent(m[2]).replace(/^\/+/, "");
-  const rel = normalize(relRaw);
-  if (!RV_RE.test(rv) || rel.startsWith("..") || rel.includes("\0")) {
+  // selalu gaya URL ("/"): normalize bawaan Windows membalik garis miring → tanda tangan tidak cocok (401)
+  const rel = posix.normalize(relRaw);
+  if (!RV_RE.test(rv) || rel.startsWith("..") || rel.includes("\\") || rel.includes("\0")) {
     return new Response("forbidden", { status: 403 });
   }
   const sigOk = verifyOtaAssetSig(secret, rv, rel, url.searchParams.get("exp"), url.searchParams.get("sig"));

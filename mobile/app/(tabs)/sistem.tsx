@@ -14,6 +14,10 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fmtTokens, fmtUsd } from "@/components/format";
+import type { WaLimitKey, WaLimitsPatch } from "@/api/types";
+import { LimitInput } from "@/components/fields";
+import { ProviderLoginSection } from "@/components/ProviderLoginSection";
+import { WebKeysSection } from "@/components/WebKeysSection";
 import { ActionButton, Badge, Card, ErrorBanner, SectionLabel, StatusDot } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
 import { useMe } from "@/hooks/useMe";
@@ -36,6 +40,11 @@ const WA_MODES = [
   { label: "aktif", value: "active" },
   { label: "observe", value: "observe" },
   { label: "mati", value: "off" },
+];
+
+const WA_LIMITS: { key: WaLimitKey; label: string; hint: string }[] = [
+  { key: "groupActivePerDay", label: "Tanya di grup aktif /grup/hari", hint: "0 = tanpa batas; bisa beda per grup di atas" },
+  { key: "groupDigestPerDay", label: "Chat pribadi anggota grup /orang/hari", hint: "0 = anggota tidak bisa pakai" },
 ];
 
 export default function SistemScreen() {
@@ -95,6 +104,18 @@ export default function SistemScreen() {
   const waGroupMut = useMutation({
     mutationFn: ({ id, mode }: { id: string; mode: string | null }) => api!.setWhatsappGroup(id, mode),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["channels", server?.id] }),
+  });
+
+  const waLimitMut = useMutation({
+    mutationFn: (patch: WaLimitsPatch) => api!.setWhatsappLimits(patch),
+    // balasannya laporan channel terbaru → langsung tampil tanpa berkedip ke nilai lama
+    onSuccess: (report) => queryClient.setQueryData(["channels", server?.id], report),
+  });
+
+  const overviewQuery = useQuery({
+    queryKey: ["overview", server?.id],
+    queryFn: () => api!.overview(),
+    enabled: !!api,
   });
 
   const createUserMut = useMutation({
@@ -239,6 +260,8 @@ export default function SistemScreen() {
         </>
       ) : null}
 
+      {isOwner ? <ProviderLoginSection /> : null}
+
       {canSystem ? (
         <>
           <SectionLabel>Koneksi & Channel</SectionLabel>
@@ -281,8 +304,35 @@ export default function SistemScreen() {
                             );
                           })}
                         </View>
+                        {g.mode === "active" && g.limit !== undefined ? (
+                          <LimitInput
+                            label="Tanya/hari di grup ini"
+                            hint="kosong = ikut jatah umum, 0 = tanpa batas"
+                            value={g.limit}
+                            fallback={ch.limits?.groupActivePerDay.value ?? 0}
+                            disabled={waLimitMut.isPending}
+                            onSave={(n) => waLimitMut.mutateAsync({ groups: { [g.id]: n } })}
+                          />
+                        ) : null}
                       </View>
                     ))}
+                  </View>
+                ) : null}
+                {isOwner && ch.limits ? (
+                  <View style={styles.groupList}>
+                    <Text style={styles.groupName}>Jatah harian</Text>
+                    {WA_LIMITS.map((l) => (
+                      <LimitInput
+                        key={l.key}
+                        label={l.label}
+                        hint={l.hint}
+                        value={ch.limits![l.key].set}
+                        fallback={ch.limits![l.key].config}
+                        disabled={waLimitMut.isPending}
+                        onSave={(n) => waLimitMut.mutateAsync({ [l.key]: n })}
+                      />
+                    ))}
+                    {waLimitMut.error ? <ErrorBanner message={waLimitMut.error.message} /> : null}
                   </View>
                 ) : null}
               </Card>
@@ -290,6 +340,8 @@ export default function SistemScreen() {
           </View>
         </>
       ) : null}
+
+      {isOwner ? <WebKeysSection /> : null}
 
       {isOwner ? (
         <>
@@ -345,6 +397,7 @@ export default function SistemScreen() {
       <Card>
         <Text style={styles.title}>{server?.name ?? "Belum dipilih"}</Text>
         <Text style={styles.muted}>{server?.url ?? "—"}</Text>
+        {overviewQuery.data?.version ? <Text style={styles.muted}>Pralite server v{overviewQuery.data.version}</Text> : null}
         {isOwner || me?.scopes.goals ? (
           <Text style={styles.dim}>
             Stream SSE: {sseStatus}

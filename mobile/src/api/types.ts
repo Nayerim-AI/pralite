@@ -178,6 +178,40 @@ export interface ChannelStatusItem {
     name?: string;
     mode?: string | null;
     setting?: string | null;
+    /** batas tanya/hari khusus grup ini; null = ikut jatah umum, undefined = server lama */
+    limit?: number | null;
+  }[];
+  /** jatah harian WhatsApp: `value` = yang berlaku, `config` = bawaan server, `set` = yang diatur dari dashboard/aplikasi */
+  limits?: Record<WaLimitKey, { value: number; config: number; set: number | null }>;
+}
+
+export type WaLimitKey = "groupDigestPerDay" | "groupActivePerDay";
+export type WaLimitsPatch = Partial<Record<WaLimitKey, number | null>> & { groups?: Record<string, number | null> };
+
+export type WebKeyId = "brave" | "jina";
+export interface WebKeysResponse {
+  enabled: boolean;
+  order: string[];
+  keys: { id: WebKeyId; name: string; configured: boolean; editable: boolean; searching: boolean }[];
+}
+
+export type LoginProviderId = "chatgpt" | "claude-code" | "opencode-go" | "claude";
+export interface LoginSession {
+  id: string;
+  state: "waiting" | "done" | "error";
+  url?: string;
+  error?: string;
+}
+export interface ProviderLoginsResponse {
+  providers: {
+    provider: LoginProviderId;
+    method: "oauth" | "key";
+    loggedIn: boolean;
+    account?: string;
+    used: boolean;
+    editable: boolean;
+    canLogout: boolean;
+    note?: string;
   }[];
 }
 

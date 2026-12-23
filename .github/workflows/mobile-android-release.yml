@@ -3,13 +3,13 @@ name: Mobile Android APK Release
 on:
   push:
     tags:
-      - "mobile-v*"
+      - "v*" # rilis Pralite: APK ditempel ke rilis yang sama
+      - "mobile-v*" # rilis aplikasi saja
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Tag rilis GitHub (mis. mobile-v0.1.0)"
+        description: "Tag rilis GitHub yang sudah ada (mis. v0.16.0)"
         required: true
-        default: "mobile-v0.1.0"
 
 permissions:
   contents: write
@@ -68,7 +68,11 @@ jobs:
             find mobile/android/app/build/outputs -type f
             exit 1
           fi
-          APK_NAME="pralite-android-${TAG}.apk"
+          # nama APK membawa versi aplikasi: server membacanya dari sini (pickMobileRelease di src/mobile-ota.ts)
+          case "$TAG" in
+            mobile-v*) APK_NAME="pralite-android-${TAG}.apk" ;;
+            *) APK_NAME="pralite-android-v$(jq -r .expo.version mobile/app.json).apk" ;;
+          esac
           cp "$APK_SRC" "$APK_NAME"
           ls -lh "$APK_NAME"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -91,6 +95,6 @@ jobs:
             gh release upload "$TAG" "$FILE" --clobber
           else
             gh release create "$TAG" "$FILE" \
-              --title "Pralite Mobile ${TAG}" \
+              --title "Pralite ${TAG}" \
               --notes "$NOTES"
           fi

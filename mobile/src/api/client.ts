@@ -14,15 +14,21 @@ import type {
   GoalHasilResponse,
   GoalRecord,
   HealthzResponse,
+  LoginProviderId,
+  LoginSession,
   MemoryResponse,
   MeResponse,
   MobileLatestResponse,
   ModelsResponse,
   OverviewResponse,
+  ProviderLoginsResponse,
   RunMessageRecord,
   ServerProfile,
   StateResponse,
   UsageReportResponse,
+  WaLimitsPatch,
+  WebKeyId,
+  WebKeysResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -64,9 +70,9 @@ export class PraliteApiClient {
     this.authHeaders = buildAuthHeaders(server);
   }
 
-  private async request<T>(path: string, init: RequestInit = {}, withAuth = true): Promise<T> {
+  private async request<T>(path: string, init: RequestInit = {}, withAuth = true, timeoutMs = 15_000): Promise<T> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15_000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const headers: Record<string, string> = {
         Accept: "application/json",
@@ -99,12 +105,26 @@ export class PraliteApiClient {
     } catch (err) {
       if (err instanceof ApiError) throw err;
       if (err instanceof Error && err.name === "AbortError") {
-        throw new ApiError("Koneksi timeout (15 detik)", 0);
+        throw new ApiError(`Koneksi timeout (${timeoutMs / 1000} detik)`, 0);
       }
       throw new ApiError(err instanceof Error ? err.message : "Gagal terhubung ke server", 0);
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** fitur yang belum ada di server versi lama (404) atau bukan hak user ini (403) → null, supaya bagiannya disembunyikan */
+  private async optional<T>(req: Promise<T>): Promise<T | null> {
+    try {
+      return await req;
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 403)) return null;
+      throw e;
+    }
+  }
+
+  private post<T>(path: string, body: unknown, timeoutMs?: number): Promise<T> {
+    return this.request<T>(path, { method: "POST", body: JSON.stringify(body) }, true, timeoutMs);
   }
 
   healthz(): Promise<HealthzResponse> {
@@ -156,6 +176,52 @@ export class PraliteApiClient {
       method: "POST",
       body: JSON.stringify({ id, mode }),
     });
+  }
+
+  setWhatsappLimits(patch: WaLimitsPatch): Promise<ChannelsResponse> {
+    return this.post("/api/whatsapp/limits", patch);
+  }
+
+  webKeys(): Promise<WebKeysResponse | null> {
+    return this.optional(this.request<WebKeysResponse>("/api/web/keys"));
+  }
+
+  /** key diuji server ke layanannya dulu, jadi bisa lebih lama dari permintaan biasa */
+  webKeySave(id: WebKeyId, key: string): Promise<WebKeysResponse & { warning?: string }> {
+    return this.post("/api/web/keys", { id, op: "save", key }, 45_000);
+  }
+
+  webKeyClear(id: WebKeyId): Promise<WebKeysResponse & { warning?: string }> {
+    return this.post("/api/web/keys", { id, op: "clear" });
+  }
+
+  providerLogins(): Promise<ProviderLoginsResponse | null> {
+    return this.optional(this.request<ProviderLoginsResponse>("/api/providers/login"));
+  }
+
+  providerLoginStart(id: LoginProviderId): Promise<{ session: LoginSession }> {
+    return this.post(`/api/providers/${id}/login`, { op: "start" }, 60_000);
+  }
+
+  providerLoginSession(id: LoginProviderId): Promise<{ session: LoginSession | null }> {
+    return this.request(`/api/providers/${id}/login`);
+  }
+
+  /** server menunggu jawaban provider sampai 45 detik */
+  providerLoginFinish(id: LoginProviderId, session: string, value: string): Promise<{ session: LoginSession | null }> {
+    return this.post(`/api/providers/${id}/login`, { op: "finish", id: session, value }, 60_000);
+  }
+
+  providerLoginCancel(id: LoginProviderId): Promise<unknown> {
+    return this.post(`/api/providers/${id}/login`, { op: "cancel" });
+  }
+
+  providerLoginKey(id: LoginProviderId, key: string): Promise<{ warning?: string }> {
+    return this.post(`/api/providers/${id}/login`, { op: "key", key }, 45_000);
+  }
+
+  providerLogout(id: LoginProviderId): Promise<unknown> {
+    return this.post(`/api/providers/${id}/login`, { op: "logout" });
   }
 
   chatSessions(opts: { channel?: string; chat?: string; limit?: number } = {}): Promise<ChatSessionsResponse> {

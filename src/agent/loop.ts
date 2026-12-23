@@ -10,7 +10,7 @@ import { costUsd, normUsage, priceFor, weightedTokens } from "../pricing.ts";
 import { loadProfile, type Profile } from "../profiles.ts";
 import { parsePick, type ModelPick } from "../providers/index.ts";
 import { ProviderError, type ChatResponse, type ImageRef, type Msg, type ProviderErrorKind } from "../providers/types.ts";
-import { toolsFor, validateArgs, type Tool, type ToolCtx, type Toolset } from "./tools.ts";
+import { resetWebGuard, toolsFor, validateArgs, webCameUpEmpty, type Tool, type ToolCtx, type Toolset } from "./tools.ts";
 
 const CHAT_TOOL_FAILURE = /\b(?:tool(?:-?nya)?(?:\s+(?:\w+_\w+|pencarian(?:\s+catatan)?|penyimpan(?:an)?(?:\s+(?:catatan|memori|preferensi))?))?|pencarian(?:nya)?|penyimpanan(?:nya)?)\s*(?:\([a-z_]+\)\s*)?(?:(?:lagi|masih|tadi|tetap|sedang)\s+)*(?:error|galat|gagal|bermasalah|(?:tidak|tak|gak|nggak|enggak|belum)\s+(?:tersedia|bisa\s+(?:dipakai|digunakan|diakses|jalan)))\b/i;
 const CHAT_SEARCH_FAILURE = /\b(?:gua|gue|gw|aku|saya)\s+(?:(?:sempat|sudah|udah|tadi|juga)\s+)*(?:coba\s+)?(?:cari|nyari|mencari|cek)\b[^.!?\n]{0,240}\b(?:error|galat|gagal)\b/i;
@@ -295,6 +295,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       for (const c of last.toolCalls)
         addMessage(h, runId, { role: "tool", toolCallId: c.id, name: c.name, content: "[harness] proses terputus sebelum hasil tool tercatat — verifikasi dulu efeknya sebelum mengulang." });
     if (spec.continue) {
+      resetWebGuard(runId);
       addMessage(h, runId, { role: "user", content: spec.prompt, ...(spec.images?.length ? { images: spec.images } : {}) });
       h.bus.emit("run.continued", { run_id: runId, goal_id: spec.goalId }, {});
     } else addMessage(h, runId, {
@@ -347,6 +348,8 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     let misfires = 0;
     const chatOutcomes = spec.kind === "chat" ? new Map<string, "ok" | "empty" | "error">() : undefined;
     let correctingReply = false;
+    // pencarian/halaman web kosong atau diblokir di giliran ini → "pencariannya gagal" itu laporan yang benar
+    let webEmpty = false;
     while (step < maxSteps) {
       if (controller.signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
       const halt = spec.goalId && spec.kind !== "chat" ? budgetHalt(h, spec.goalId) : null;
@@ -394,7 +397,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       step++;
       h.db.query("UPDATE runs SET provider=?, model=?, step=?, progress_at=? WHERE id=?").run(res.provider, res.model, step, Date.now(), runId);
       const acc = account(h, runId, spec.goalId, res, { latencyMs: Date.now() - t0 });
-      const unsupportedFailure = chatOutcomes && !res.toolCalls.length && tools.length > 0 &&
+      const unsupportedFailure = chatOutcomes && !webEmpty && !res.toolCalls.length && tools.length > 0 &&
         (TOOL_MISFIRE.test(res.text) || CHAT_TOOL_FAILURE.test(res.text) ||
           (chatOutcomes.has("note_search") && CHAT_SEARCH_FAILURE.test(res.text))) &&
         ![...chatOutcomes.values()].includes("error");
@@ -446,6 +449,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
           out = `ERROR: ${e?.message ?? e}`;
         }
         addMessage(h, runId, { role: "tool", toolCallId: call.id, name: call.name, content: out });
+        if (webCameUpEmpty(call.name, out)) webEmpty = true;
         chatOutcomes?.set(call.name, !ok ? "error" : out === "[]" ? "empty" : "ok");
         h.db.query("UPDATE runs SET progress_at=? WHERE id=?").run(Date.now(), runId);
         h.bus.emit("tool.end", ref, { name: call.name, ok, result: out.slice(0, 400) });
