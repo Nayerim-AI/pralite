@@ -506,6 +506,28 @@ describe("asisten", () => {
     expect(p.reqs.some((q: any) => /meringkas percakapan/.test(q.system ?? ""))).toBe(true);
   });
 
+  test("compaction & /new tidak memblokir balasan user walau LLM ringkasan lambat", async () => {
+    let releaseCompact!: () => void;
+    let releaseSummary!: () => void;
+    const compactGate = new Promise<void>((r) => { releaseCompact = r; });
+    const summaryGate = new Promise<void>((r) => { releaseSummary = r; });
+    const { a, p } = await assistant(() => ({ text: "cepat" }), { assistant: { hostWorkers: false, maxMessages: 2 } as any, memory: { keepRecent: 1 } as any });
+    const orig = p.chat.bind(p);
+    p.chat = async (req: any) => {
+      if (/meringkas percakapan/.test(req.system ?? "")) { await compactGate; return { text: "**Ringkasan percakapan**\n• ok", toolCalls: [], usage: { input: 1, output: 1 }, model: "fake" }; }
+      if (/Ringkas percakapan asisten/.test(req.system ?? "")) { await summaryGate; return { text: "• selesai", toolCalls: [], usage: { input: 1, output: 1 }, model: "fake" }; }
+      return orig(req);
+    };
+    expect(await a.chat("42", "satu")).toBe("cepat");
+    // giliran kedua memicu compaction yang tertahan di compactGate, tapi reply tetap langsung kembali
+    expect(await a.chat("42", "dua")).toBe("cepat");
+    releaseCompact();
+    // /new langsung menutup sesi tanpa menunggu summaryGate
+    await a.newSession("42");
+    expect((a.h.db.query("SELECT COUNT(*) n FROM chat_sessions WHERE closed_at IS NULL").get() as any).n).toBe(0);
+    releaseSummary();
+  });
+
   test("reminder: gagal kirim → retry dengan backoff; klaim basi dilepas; terlambat ditandai; tombol snooze/selesai", async () => {
     const { a, sent } = await assistant(() => ({ text: "ok" }));
     const t0 = Date.now();

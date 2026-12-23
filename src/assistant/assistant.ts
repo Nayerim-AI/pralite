@@ -279,14 +279,16 @@ export class Assistant {
 
   // ---------- chat ----------
 
-  /** pesan user → balasan asisten (antre per chat supaya urutan terjaga) */
+  /** pesan user → balasan asisten (antre per chat supaya urutan terjaga; compaction jalan di belakang layar setelah reply kembali) */
   chat(chatId: string, text: string, channel?: string, images?: ImageRef[]): Promise<string> {
     const prev = this.queues.get(chatId) ?? Promise.resolve();
-    const p = prev.catch(() => {}).then(() => this.chatNow(chatId, text, channel ?? channelOfChat(chatId), images));
-    this.queues.set(chatId, p);
-    return p.finally(() => {
-      if (this.queues.get(chatId) === p) this.queues.delete(chatId);
+    const res = prev.catch(() => {}).then(() => this.chatNow(chatId, text, channel ?? channelOfChat(chatId), images));
+    const tail = res.then((r) => r.after?.(), () => {});
+    this.queues.set(chatId, tail);
+    tail.finally(() => {
+      if (this.queues.get(chatId) === tail) this.queues.delete(chatId);
     });
+    return res.then((r) => r.reply);
   }
 
   private openSession(chatId: string) {
@@ -315,7 +317,7 @@ export class Assistant {
     return null;
   }
 
-  private async chatNow(chatId: string, text: string, channel: string, images: ImageRef[] = []): Promise<string> {
+  private async chatNow(chatId: string, text: string, channel: string, images: ImageRef[] = []): Promise<{ reply: string; after?: () => Promise<void> }> {
     if (images.length) text = [text, imageMarker(images)].filter(Boolean).join("\n");
     this.h.syncSettings();
     let s = this.openSession(chatId);
@@ -375,13 +377,14 @@ export class Assistant {
     const reply = carded ? "" : r.status === "done" ? r.text.trim() || "👍" : `⚠ maaf, gagal memproses (${r.error ?? r.status}). Reminder yang sudah terjadwal tetap jalan.`;
     this.log(s.id, "user", text, at);
     this.log(s.id, "assistant", carded ? r.text : reply, Date.now());
-    // riwayat panjang → ringkas pesan lama, sisakan beberapa terakhir
+    // riwayat panjang → mulai compaction tanpa memblokir pengiriman balasan; queue tetap menunggu sampai compaction beres
     const n = (this.h.db.query("SELECT COUNT(*) n FROM messages WHERE run_id=? AND compacted=0").get(s.run_id) as any).n;
-    if (n > this.cfg.assistant.maxMessages)
-      await maybeCompact(this.h, s.run_id, undefined, { summarize: parsePick(profile.models?.summarize) }, undefined, { keep: this.cfg.memory.keepRecent, system: CHAT_COMPACT_SYSTEM }).catch((e) =>
-        this.h.bus.emit("assistant.error", {}, { error: `compaction: ${e?.message ?? e}` }),
-      );
-    return reply;
+    const compactPromise = n > this.cfg.assistant.maxMessages
+      ? maybeCompact(this.h, s.run_id, undefined, { summarize: parsePick(profile.models?.summarize) }, undefined, { keep: this.cfg.memory.keepRecent, system: CHAT_COMPACT_SYSTEM }).catch((e) => {
+          this.h.bus.emit("assistant.error", {}, { error: `compaction: ${e?.message ?? e}` });
+        })
+      : undefined;
+    return { reply, after: compactPromise ? () => compactPromise : undefined };
   }
 
   /** catat ke indeks pencarian riwayat (FTS5 kalau ada) */
@@ -392,9 +395,20 @@ export class Assistant {
 
   /** tutup sesi + ringkas (model murah) untuk sesi berikutnya & search_history */
   async closeSession(id: string, reason: string) {
-    const s = this.h.db.query("SELECT * FROM chat_sessions WHERE id=? AND closed_at IS NULL").get(id) as any;
+    const s = this.markSessionClosed(id, reason);
     if (!s) return;
+    await this.summarizeClosedSession(s, reason);
+  }
+
+  private markSessionClosed(id: string, reason: string) {
+    const s = this.h.db.query("SELECT * FROM chat_sessions WHERE id=? AND closed_at IS NULL").get(id) as any;
+    if (!s) return null;
     this.h.db.query("UPDATE chat_sessions SET closed_at=?, close_reason=? WHERE id=?").run(Date.now(), reason, id);
+    return s;
+  }
+
+  private async summarizeClosedSession(s: any, reason: string) {
+    const id = s.id;
     const msgs = (this.h.db.query("SELECT body FROM messages WHERE run_id=? AND summary_of IS NULL ORDER BY id").all(s.run_id) as any[])
       .map((r) => JSON.parse(r.body))
       .filter((m) => (m.role === "user" || m.role === "assistant") && m.content?.trim())
@@ -427,7 +441,10 @@ export class Assistant {
 
   async newSession(chatId: string) {
     const s = this.openSession(chatId);
-    if (s) await this.closeSession(s.id, "/new");
+    if (!s) return;
+    const closed = this.markSessionClosed(s.id, "/new");
+    // ringkasan sesi lama dijalankan di background supaya /new langsung membalas tanpa menunggu 30 detik
+    if (closed) void this.summarizeClosedSession(closed, "/new");
   }
 
   /** system prompt sesi baru: persona → aturan → memori → agenda → ringkasan sesi lalu */

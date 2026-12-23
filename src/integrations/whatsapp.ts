@@ -205,6 +205,7 @@ const IGNORED_WA_KEYS = new Set([
   "protocolMessage", "reactionMessage", "encReactionMessage", "senderKeyDistributionMessage",
   "messageContextInfo", "pollUpdateMessage", "pinInChatMessage", "keepInChatMessage",
   "albumMessage", "encEventResponseMessage", "eventResponseMessage", "fastRatchetKeySenderKeyDistributionMessage",
+  "secretEncryptedMessage",
 ]);
 
 /** jenis pesan non-teks yang belum didukung (untuk balasan sopan) */
@@ -759,8 +760,9 @@ export class WhatsApp {
     text = this.readableMentions(gid, text, m, me);
     const images = await this.collectImages(m, gid, key.participant);
     if (images.failed) text = `${text} (${images.failed} gambar gagal diambil${images.reason ? `: ${images.reason}` : ""})`.trim();
-    if (!text && !images.refs.length) return;
-    if (!text) text = "(mengirim gambar)";
+    const hasQuote = !!quotedOf(m);
+    if (!text && !images.refs.length && !hasQuote) return;
+    if (!text) text = images.refs.length ? "(mengirim gambar)" : "(membalas pesan di atas)";
     text = redactSecrets(text);
     try { await this.sock?.readMessages?.([key]); } catch {}
     const who = String(m.pushName || parseJid(key.participantAlt ?? key.participant)?.user || "anggota").replace(/[\[\]\n]/g, "").slice(0, 40);

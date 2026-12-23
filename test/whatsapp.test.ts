@@ -1190,13 +1190,26 @@ describe("grup observe & rangkuman", () => {
     const logRow = a.h.db.query("SELECT text FROM group_log WHERE gid=? AND user='100'").get(G) as any;
     expect(logRow?.text).toContain("coba ini apaan");
 
-    // gagal dekripsi (stub=2) → tercatat di events; reaction biasa tidak tercatat sebagai error
+    // gagal dekripsi (stub=2) → tercatat di events; reaction & secretEncryptedMessage tidak tercatat sebagai error
     const errs: any[] = [];
     a.h.bus.on((ev) => { if (ev.type === "whatsapp.error") errs.push(ev.data); });
     await w.handle({ key: { remoteJid: G, participant: "100@lid", id: "stub1" }, messageStubType: 2, messageTimestamp: Math.floor(Date.now() / 1000) });
     await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, { message: { reactionMessage: { text: "👍" } } }));
+    await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, { message: { secretEncryptedMessage: {} } }));
     expect(errs).toHaveLength(1);
     expect(errs[0].error).toContain("stub=2");
+
+    // mention kosong (@Asisten saja) sambil me-reply pesan orang lain tetap dijawab
+    await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, {
+      pushName: "Evan",
+      message: {
+        extendedTextMessage: {
+          text: "@777",
+          contextInfo: { mentionedJid: ["777@lid"], participant: "300@lid", quotedMessage: { conversation: "evan evan evan" } },
+        },
+      },
+    }));
+    expect(String(p.reqs.at(-1)!.messages.at(-1)!.content)).toContain('(membalas pesan anggota: "evan evan evan") (membalas pesan di atas)');
 
     // reminder grup yang berisi @Nama otomatis diubah ke mention WA sungguhan saat dikirim
     await w.handle(gmsg({ lid: "155142875799770", pn: "6287808276266", name: "Herlina Risma" }, "siap"));
