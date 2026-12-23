@@ -438,6 +438,7 @@ describe("gambar", () => {
     const { saveImage } = await import("../src/assistant/media.ts");
     const { ClaudeProvider } = await import("../src/providers/claude.ts");
     const { ChatgptProvider } = await import("../src/providers/chatgpt.ts");
+    const { OpencodeGoProvider } = await import("../src/providers/opencode-go.ts");
     const dir = tmp();
     const r = () => saveImage(dir, PNG, "image/png");
     const old = { role: "user" as const, content: "lama", images: [r()] };
@@ -450,6 +451,48 @@ describe("gambar", () => {
     expect(cm[0].content[1].source.media_type).toBe("image/png");
     const gi = ChatgptProvider.toInput([{ role: "user", content: "lihat", images: [r()] }]) as any;
     expect(gi[0].content[1].image_url).toStartWith("data:image/png;base64,");
+    const ogVision = OpencodeGoProvider.toWire("s", [{ role: "user", content: "lihat", images: [r()] }]) as any;
+    expect(ogVision[1].content[0]).toEqual({ type: "text", text: "lihat" });
+    expect(ogVision[1].content[1].type).toBe("image_url");
+    expect(ogVision[1].content[1].image_url.url).toStartWith("data:image/png;base64,");
+    const ogTextOnly = OpencodeGoProvider.toWire("s", [{ role: "user", content: "lihat", images: [r()] }], false) as any;
+    expect(ogTextOnly[1].content).toBe("lihat");
+  });
+
+  test("provider opencode-go: cek modalities.input untuk vision vs text-only", async () => {
+    const { AuthStore } = await import("../src/providers/auth-store.ts");
+    const { OpencodeGoProvider } = await import("../src/providers/opencode-go.ts");
+    const { saveImage } = await import("../src/assistant/media.ts");
+    const dir = tmp();
+    const store = new AuthStore(join(dir, "auth.json"));
+    store.update((a) => (a.opencodeGo = { key: "k" }));
+    const p = new OpencodeGoProvider(store, "subq-savant-1.4-free", "https://example.invalid/openai/v1");
+    const seen: any[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (String(url).endsWith("/models")) {
+        return new Response(JSON.stringify({
+          data: [
+            { id: "subq-savant-1.4-free", type: "chat", modalities: { input: ["text", "image/png", "image/jpeg"] } },
+            { id: "glm-5.3", type: "chat", modalities: { input: ["text"] } },
+          ],
+        }));
+      }
+      seen.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }], usage: { prompt_tokens: 10, completion_tokens: 2 } }));
+    }) as any;
+    try {
+      expect(await p.supportsImages("subq-savant-1.4-free")).toBe(true);
+      expect(await p.supportsImages("glm-5.3")).toBe(false);
+      const ref = saveImage(dir, PNG, "image/png");
+      await p.chat({ system: "s", messages: [{ role: "user", content: "apa ini?", images: [ref] }], tools: [], sessionId: "s1" });
+      await p.chat({ system: "s", model: "glm-5.3", messages: [{ role: "user", content: "apa ini?", images: [ref] }], tools: [], sessionId: "s2" });
+      expect(Array.isArray(seen[0].messages[1].content)).toBe(true);
+      expect(seen[0].messages[1].content[1].type).toBe("image_url");
+      expect(seen[1].messages[1].content).toBe("apa ini?");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   // CLI palsu berupa skrip sh — tidak bisa dieksekusi di Windows
@@ -895,6 +938,23 @@ describe("grup observe & rangkuman", () => {
     expect((a.h.db.query("SELECT text FROM group_log WHERE msg_id='i2'").get() as any).text).toBe("[gambar] kenapa ya");
     expect(p.reqs).toHaveLength(1);
     expect((p.reqs[0]!.messages[0] as any).images).toHaveLength(1);
+  });
+
+  test("gambar di grup dilewati kalau model tidak dukung gambar atau membalas tidak melihat gambar", async () => {
+    const { a, p, w } = await setup(() => ({ text: "Tidak ada gambar yang terlampir dalam pesan ini" }), { groupImagesPerDay: 5 });
+    w.download = async () => PNG;
+    const img = (id: string) => ({ ...msg({ remoteJid: G, participant: "300@lid" }, undefined, { pushName: "Budi", message: { imageMessage: { mimetype: "image/png", caption: "cek", fileLength: 100 } } }), key: { id, remoteJid: G, participant: "300@lid", fromMe: false } });
+    // jawaban "tidak ada gambar" tidak disimpan sebagai deskripsi
+    await w.handle(img("i_refuse"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect((a.h.db.query("SELECT text FROM group_log WHERE msg_id='i_refuse'").get() as any).text).toBe("[gambar] cek");
+    expect(p.reqs).toHaveLength(1);
+    // model tanpa vision → tidak memanggil LLM sama sekali
+    (p as any).supportsImages = async () => false;
+    await w.handle(img("i_novision"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect((a.h.db.query("SELECT text FROM group_log WHERE msg_id='i_novision'").get() as any).text).toBe("[gambar] cek");
+    expect(p.reqs).toHaveLength(1);
   });
 
   test("rangkuman harian dibuat untuk hari yang lewat & dipakai untuk rentang panjang; pemilik dikabari saat bot masuk grup baru", async () => {

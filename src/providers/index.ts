@@ -98,6 +98,19 @@ export class FailoverProvider implements Provider {
     return this.chain.map((p) => ({ name: p.name, model: this.modelFor(p), available: p.available(), active: p === a, cooldownUntil: this.cooldown.get(p.name) ?? 0 }));
   }
 
+  /** apakah provider dan model yang akan dipakai mendukung input gambar */
+  async supportsImagesFor(
+    prefer: ModelPick | undefined = this.preferred,
+    opts: { purpose?: "main" | "summarize" | "classify"; explicit?: boolean } = {},
+  ): Promise<boolean> {
+    const p = this.usable(prefer)[0];
+    if (!p) return false;
+    if (!p.supportsImages) return true;
+    const cheap = opts.purpose && opts.purpose !== "main" && !opts.explicit;
+    const model = cheap && p.cheapModel ? p.cheapModel : this.modelFor(p, prefer);
+    return p.supportsImages(model);
+  }
+
   /**
    * purpose "summarize" | "classify": tanpa pilihan model eksplisit, tiap provider memakai
    * `cheapModel`-nya (kalau ada) — ringkasan tidak memakai model paling mahal.

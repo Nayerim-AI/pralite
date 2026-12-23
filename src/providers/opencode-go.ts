@@ -5,6 +5,7 @@
  * Kunci: env OPENCODE_API_KEY atau `pralite login opencode-go`.
  */
 import type { AuthStore } from "./auth-store.ts";
+import { pickImages } from "./images.ts";
 import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider } from "./types.ts";
 
 import { USER_AGENT } from "../version.ts";
@@ -12,6 +13,9 @@ export { USER_AGENT };
 
 export class OpencodeGoProvider implements Provider {
   readonly name = "opencode-go";
+  private visionByModel?: Map<string, boolean>;
+  private visionRetryAt = 0;
+  private modelsFetch?: Promise<string[]>;
   constructor(private store: AuthStore, readonly model: string, private baseUrl: string, readonly cheapModel?: string, readonly effort?: Effort) {}
 
   /** skala Pralite → `reasoning_effort` OpenAI-compatible (low | medium | high) */
@@ -19,13 +23,39 @@ export class OpencodeGoProvider implements Provider {
     return e === "xhigh" || e === "max" ? "high" : e;
   }
 
-  async listModels() {
+  private async fetchModels(): Promise<string[]> {
     const key = this.key();
     const headers: Record<string, string> = { "User-Agent": USER_AGENT, ...(key ? { Authorization: `Bearer ${key}` } : {}) };
     const r = await fetch(this.baseUrl.replace(/\/openai\/v1\/?$/, "/v1") + "/models", { headers, signal: AbortSignal.timeout(10_000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const j: any = await r.json();
-    return (j.data ?? []).filter((m: any) => !m.type || m.type === "chat").map((m: any) => m.id as string);
+    const chat = (j.data ?? []).filter((m: any) => !m.type || m.type === "chat");
+    const vision = new Map<string, boolean>();
+    for (const m of chat) {
+      if (typeof m.id === "string" && Array.isArray(m.modalities?.input)) {
+        vision.set(m.id, m.modalities.input.some((x: unknown) => typeof x === "string" && x.startsWith("image/")));
+      }
+    }
+    this.visionByModel = vision;
+    return chat.map((m: any) => m.id as string);
+  }
+
+  async listModels() {
+    return this.fetchModels();
+  }
+
+  async supportsImages(model = this.model): Promise<boolean> {
+    if (this.visionByModel?.has(model)) return this.visionByModel.get(model)!;
+    if (!this.visionByModel && Date.now() >= this.visionRetryAt) {
+      try {
+        this.modelsFetch ??= this.fetchModels().finally(() => { this.modelsFetch = undefined; });
+        await this.modelsFetch;
+      } catch {
+        this.visionRetryAt = Date.now() + 300_000;
+        return true;
+      }
+    }
+    return this.visionByModel?.get(model) ?? true;
   }
 
   private key() {
@@ -35,11 +65,19 @@ export class OpencodeGoProvider implements Provider {
     return !!this.key();
   }
 
-  static toWire(system: string, messages: Msg[]) {
+  static toWire(system: string, messages: Msg[], withImages = true) {
     const out: any[] = [{ role: "system", content: system }];
+    const imgs = withImages ? pickImages(messages) : new Map();
     for (const m of messages) {
-      if (m.role === "user") out.push({ role: "user", content: m.content }); // gambar: hanya penanda ID di teks (model belum tentu bisa melihat)
-      else if (m.role === "assistant")
+      if (m.role === "user") {
+        const im = imgs.get(m);
+        out.push({
+          role: "user",
+          content: im
+            ? [{ type: "text", text: m.content }, ...im.map((i: { mime: string; data: string }) => ({ type: "image_url", image_url: { url: `data:${i.mime};base64,${i.data}` } }))]
+            : m.content,
+        });
+      } else if (m.role === "assistant")
         out.push({
           role: "assistant",
           content: m.content || null,
@@ -55,6 +93,9 @@ export class OpencodeGoProvider implements Provider {
   async chat(req: ChatRequest): Promise<ChatResponse> {
     const key = this.key();
     if (!key) throw new ProviderError("OpenCode Go belum login", "auth", this.name);
+    const model = req.model ?? this.model;
+    const hasImages = req.messages.some((m) => m.role === "user" && m.images?.length);
+    const withImages = hasImages ? await this.supportsImages(model) : false;
     let res: Response;
     try {
       res = await fetch(`${this.baseUrl}/chat/completions`, {
@@ -67,8 +108,8 @@ export class OpencodeGoProvider implements Provider {
           "x-opencode-session": `ses_${req.sessionId}`,
         },
         body: JSON.stringify({
-          model: req.model ?? this.model,
-          messages: OpencodeGoProvider.toWire(req.system, req.messages),
+          model,
+          messages: OpencodeGoProvider.toWire(req.system, req.messages, withImages),
           ...((req.effort ?? this.effort) ? { reasoning_effort: OpencodeGoProvider.reasoningEffort(req.effort ?? this.effort) } : {}),
           ...(req.tools.length
             ? { tools: req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })), tool_choice: "auto" }
