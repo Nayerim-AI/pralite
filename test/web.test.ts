@@ -1,9 +1,12 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { toolsFor } from "../src/agent/tools.ts";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { toolsFor, webTools } from "../src/agent/tools.ts";
 import { assistantTools } from "../src/assistant/tools.ts";
 import { DEFAULTS } from "../src/config.ts";
 import { BUILTIN } from "../src/profiles.ts";
-import { decodeEntities, htmlToText, isPrivateHost, parseBing, unwrapBing, webFetch } from "../src/web.ts";
+import { decodeEntities, htmlToText, isPrivateHost, parseBing, unwrapBing, webFetch, webSearch } from "../src/web.ts";
 
 const b64 = (s: string) => "a1" + Buffer.from(s).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const bingLink = (u: string) => `https://www.bing.com/ck/a?!&amp;&amp;p=abc&amp;u=${b64(u)}&amp;ntb=1`;
@@ -114,5 +117,105 @@ describe("relevansi hasil pencarian (Bing kadang membalas hasil acak)", () => {
     expect(mergeRelevant("harga vps 2gb", [junk], 5)).toEqual([]);
     expect(mergeRelevant("harga vps 2gb", [a, b], 5).map((r) => r.url)).toEqual(["https://www.a.id/vps/", "https://b.id"]);
     expect(mergeRelevant("dewaweb", [[{ title: "Dewaweb Cloud", url: "https://dewaweb.com", snippet: "" }, ...junk]], 5)).toHaveLength(1);
+  });
+});
+
+describe("chat tidak mentok saat mencari", () => {
+  const realFetch = globalThis.fetch;
+  /** Bing tanpa hasil + satu situs merek; semua yang lain tidak ada */
+  const fakeWeb = (hits: string[] = []) => {
+    globalThis.fetch = (async (input: any) => {
+      const u = new URL(String(input?.url ?? input));
+      hits.push(u.href);
+      const html = (b: string) => new Response(b, { headers: { "content-type": "text/html" } });
+      if (u.hostname === "www.bing.com") return html("<html><body>tidak ada hasil</body></html>");
+      if (u.hostname === "merekuji.id") return html('<html><head><title>Merekuji</title><meta name="description" content="Sewa photobooth untuk acara."></head><body><div id="app"></div></body></html>');
+      if (u.hostname === "cabeuji.id") return html("<html><head><title>Loading...</title></head><body><p>Log in</p></body></html>");
+      if (u.hostname === "merekuji.com") return new Response("Just a moment", { status: 403 });
+      throw new Error("fetch failed");
+    }) as any;
+    return hits;
+  };
+  const lookup = async (h: string) => {
+    if (h.endsWith(".co.id")) throw Object.assign(new Error("x"), { code: "ENOTFOUND" });
+    return ["93.184.216.34"];
+  };
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  test("batas & larangan ulang panggilan web dihitung per pesan user, bukan per sesi chat", async () => {
+    const { Assistant } = await import("../src/assistant/assistant.ts");
+    fakeWeb();
+    const dir = mkdtempSync(join(tmpdir(), "pralite-web-"));
+    const outs: string[] = [];
+    let n = 0;
+    const mock = {
+      name: "mock", model: "m", available: () => true,
+      async chat(req: any) {
+        const last = req.messages.at(-1);
+        if (last.role === "tool") outs.push(last.content);
+        const calls = last.role === "user" || (last.role === "tool" && outs.length % 3 !== 0);
+        return { text: calls ? "" : "beres", toolCalls: calls ? [{ id: `c${++n}`, name: "web_search", args: '{"query":"merek uji coba"}' }] : [], usage: { input: 1, output: 1 } };
+      },
+    };
+    const a = Assistant.load({ homeDir: join(dir, "home"), provider: { order: ["mock"] } as any, assistant: { hostWorkers: false } as any }, { providers: { mock } as any });
+    try {
+      for (let i = 0; i < 3; i++) await a.chat("42", "coba cari lagi", "telegram");
+    } finally {
+      a.close();
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+    // tiap pesan: 2 panggilan sama boleh, yang ke-3 ditolak — lalu pesan berikutnya mulai dari nol lagi
+    expect(outs.map((o) => o.startsWith("ERROR"))).toEqual([false, false, true, false, false, true, false, false, true]);
+  }, 20_000);
+
+  test("mesin pencari kosong → situs merek dicek langsung; yang menolak/tidak ada dilewati", async () => {
+    const hits = fakeWeb();
+    const r = await webSearch("merekuji foto online", { tools: DEFAULTS.tools }, { lookup });
+    expect(r.map((x) => x.url)).toEqual(["https://merekuji.id/"]);
+    expect(r[0].snippet).toContain("Sewa photobooth untuk acara.");
+    expect(r[0].snippet).toContain("belum tentu");
+    expect(hits.some((h) => h.includes("merekuji.co.id"))).toBe(false);
+  });
+
+  test("domain yang ditulis di kueri dibuka langsung; kalimat panjang & alamat lokal tidak ditebak", async () => {
+    let hits = fakeWeb();
+    expect((await webSearch("apa itu merekuji.id sebenarnya ya", { tools: DEFAULTS.tools }, { lookup })).map((x) => x.url)).toEqual(["https://merekuji.id/"]);
+    expect(hits.some((h) => h.includes("merekuji.com"))).toBe(false);
+    expect(await webSearch("harga cabeuji rawit", { tools: DEFAULTS.tools }, { lookup })).toEqual([]); // cabeuji.id ada, tapi tidak menyebut namanya
+    hits = fakeWeb();
+    expect(await webSearch("bagaimana caranya memperbaiki pompa air rumah", { tools: DEFAULTS.tools }, { lookup })).toEqual([]);
+    expect(await webSearch("router.lan", { tools: DEFAULTS.tools }, { lookup })).toEqual([]);
+    expect(await webSearch("merekuji", { tools: DEFAULTS.tools }, { lookup: async () => ["10.0.0.5"] })).toEqual([]);
+    expect(hits.every((h) => h.startsWith("https://www.bing.com/"))).toBe(true);
+  });
+
+  test("hasil web kosong lalu bilang pencarian gagal = jawaban sah, bukan draf yang ditolak", async () => {
+    const { Assistant } = await import("../src/assistant/assistant.ts");
+    fakeWeb();
+    const dir = mkdtempSync(join(tmpdir(), "pralite-web-"));
+    const mock = {
+      name: "mock", model: "m", available: () => true,
+      async chat(req: any) {
+        const last = req.messages.at(-1);
+        return last.role === "user"
+          ? { text: "", toolCalls: [{ id: "c1", name: "web_search", args: '{"query":"bagaimana memperbaiki pompa rumah tua"}' }], usage: { input: 1, output: 1 } }
+          : { text: "Pencariannya gagal nemu sumber, coba kasih merek pompanya.", toolCalls: [], usage: { input: 1, output: 1 } };
+      },
+    };
+    const a = Assistant.load({ homeDir: join(dir, "home"), provider: { order: ["mock"] } as any, assistant: { hostWorkers: false } as any }, { providers: { mock } as any });
+    try {
+      expect(await a.chat("42", "cara benerin pompa?", "telegram")).toContain("coba kasih merek pompanya");
+    } finally {
+      a.close();
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+  }, 20_000);
+
+  test("web_fetch memberi arahan kalau halaman benar-benar kosong", async () => {
+    globalThis.fetch = (async () => new Response("<html><body><div id=app></div></body></html>", { headers: { "content-type": "text/html" } })) as any;
+    const t = webTools.find((x) => x.def.name === "web_fetch")!;
+    const out = JSON.parse(String(await t.run({ url: "https://93.184.216.34/" }, { cfg: { tools: DEFAULTS.tools } } as any)));
+    expect(out.text).toBe("");
+    expect(out.empty).toContain("sumber lain");
   });
 });

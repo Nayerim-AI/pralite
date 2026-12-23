@@ -8,7 +8,8 @@ import { createPokedexController } from "./pokedex/pokedex.js";
 import { createUsageController } from "./usage.js";
 import { createPages } from "./pages.js";
 import { createMobilePairController } from "./mobile-pair.js";
-import { $, esc, fmt, md, modelOptions, short } from "./util.js";
+import { createProviderLogin } from "./login.js";
+import { $, esc, fmt, LOGIN_OPT, md, modelOptions, short } from "./util.js";
 const tm = (d) => new Date(d).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const when = (ms) => {
   const d = new Date(ms), now = new Date();
@@ -386,6 +387,8 @@ const modelCtl = {
   },
 };
 
+const provLogin = createProviderLogin({ dlg: $("#provDlg"), showToast: showLookToast, models: () => models });
+
 const inspector = createInspectorController({
   el: $("#inspector"),
   api,
@@ -407,7 +410,7 @@ const inspector = createInspectorController({
 });
 
 const usage = createUsageController({ get, api, esc, toast: (e) => toast(e) });
-const pages = createPages({ toast: (e) => toast(e), usage, openGoal: (id) => go(`goal/${id}`), modelCtl, onToggleInspector: () => togglePanel() });
+const pages = createPages({ toast: (e) => toast(e), usage, openGoal: (id) => go(`goal/${id}`), modelCtl, onToggleInspector: () => togglePanel(), showToast: showLookToast });
 const mobilePair = createMobilePairController({ toast: (m) => showLookToast(String(m)) });
 $("#slModel").onclick = () => go("sistem");
 $("#slModel").style.cursor = "pointer";
@@ -443,6 +446,7 @@ async function loadModels(refresh = false) {
     const none = !j.providers.some((p) => p.available);
     btn.title = none ? "belum ada provider yang login" : errs.length ? `gagal ambil sebagian model —\n${errs.join("\n")}` : "muat ulang daftar model";
     btn.classList.toggle("bad", none || errs.length > 0);
+    $("#loginBtn").classList.toggle("bad", none || errs.length > 0);
     if (errs.length) toast(new Error(`daftar model: ${errs.join(" · ")}`));
   } catch (e) {
     btn.title = `gagal: ${e.message}`;
@@ -453,6 +457,7 @@ async function loadModels(refresh = false) {
   }
   renderModelSelects();
   pages.onModels?.(models);
+  provLogin.onModels();
 }
 
 let hasilT;
@@ -909,6 +914,8 @@ function connect() {
     if (e.type === "tool.end" && e.bead_id && openCells.has(e.bead_id)) loadSteps(e.bead_id);
     if ((e.type === "tool.end" && /write_file|edit_file|shell/.test(e.data?.name ?? "")) || e.type === "fs.changed") inspector.onWorkspaceMutated(e);
     if (e.type === "model.changed") loadModels();
+    // hanya kejadian baru: saat tersambung, server memutar ulang event lama
+    if (/^provider\.log(in|out)$/.test(e.type) && Date.now() - Date.parse(e.ts) < 30_000) { loadModels(); provLogin.onEvent(); }
     if (e.type === "look.changed") loadLook();
     if (e.type !== "tool.start" && e.type !== "llm.request") soon();
     if (/^(assistant\.outbox|assistant\.delegated|goal\.status|run\.done)$/.test(e.type)) refreshOfficeExtra(true);
@@ -1024,6 +1031,7 @@ document.addEventListener("click", async (ev) => {
     if (t.id === "officeToggle") return toggleOffice();
     if (t.id === "panelToggle") return togglePanel();
     if (t.id === "modelRefresh") return loadModels(true);
+    if (d.login !== undefined) return provLogin.open(d.login);
     if (d.cmdAct) {
       if (d.cmdAct === "new") return openNew();
       if (d.cmdAct === "hasil" && sel) { if (page !== "goal") go("goal"); view.set(sel, "hasil"); loadHasil(); return renderNotebook(); }
@@ -1038,6 +1046,18 @@ document.addEventListener("click", async (ev) => {
     if (t.hasAttribute("data-new") || t.id === "newSession") return openNew();
   } catch (e) { toast(e); }
 });
+
+// opsi "→ login …" di semua dropdown model: kembalikan pilihan semula lalu buka dialog login (capture = sebelum handler halaman)
+document.addEventListener("focusin", (ev) => { if (ev.target.tagName === "SELECT") ev.target.dataset.prev = ev.target.value; });
+document.addEventListener("change", (ev) => {
+  const t = ev.target;
+  if (t.tagName !== "SELECT") return;
+  if (!t.value.startsWith(LOGIN_OPT)) { t.dataset.prev = t.value; return; }
+  ev.stopImmediatePropagation();
+  const provider = t.value.slice(LOGIN_OPT.length);
+  t.value = t.dataset.prev ?? "";
+  provLogin.open(provider);
+}, true);
 
 document.addEventListener("change", async (ev) => {
   const t = ev.target;

@@ -837,6 +837,30 @@ describe("grup observe & rangkuman", () => {
     expect(sent.at(-1)!.text).toBe("siap");
   });
 
+  test("grup aktif: batas tanya per grup dari dashboard, bisa diubah di tengah hari tanpa restart", async () => {
+    const G2 = "888@g.us";
+    const { setWaLimits } = await import("../src/wa-groups.ts");
+    const { a, w, sent } = await setup(() => ({ text: "siap" }), { allowGroups: [G, G2], groupActivePerDay: 50 });
+    const ask = async (g = G) => { const m = gmsg(BUDI, "@777 halo", { mention: "777@lid" }); m.key.remoteJid = g; await w.handle(m); return sent.at(-1)!.text; };
+    setWaLimits(a.cfg.homeDir, { groups: { [G]: 2 } });
+    expect([await ask(), await ask()]).toEqual(["siap", "siap"]);
+    expect(await ask()).toContain("udah habis (2x)");
+    for (let i = 0; i < 3; i++) expect(await ask()).toBe("react:⏳");
+    expect(await ask(G2)).toBe("siap"); // grup lain tetap ikut jatah umum
+    // dinaikkan: yang tadi ditolak tidak ikut terhitung
+    setWaLimits(a.cfg.homeDir, { groups: { [G]: 3 } });
+    expect(await ask()).toBe("siap");
+    expect(await ask()).toContain("udah habis (3x)");
+    // diturunkan di bawah pemakaian: tetap dijelaskan sekali, bukan cuma reaksi
+    setWaLimits(a.cfg.homeDir, { groups: { [G]: 1 } });
+    expect(await ask()).toContain("udah habis (1x)");
+    expect(await ask()).toBe("react:⏳");
+    setWaLimits(a.cfg.homeDir, { groups: { [G]: 0 } });
+    expect(await ask()).toBe("siap"); // 0 = tanpa batas
+    setWaLimits(a.cfg.homeDir, { groups: { [G]: null } });
+    expect(await ask()).toBe("siap"); // kembali ikut jatah umum (50)
+  });
+
   test("pesan ke grup: wantsAnswer & matchGroups", async () => {
     const { wantsAnswer, matchGroups } = await import("../src/integrations/whatsapp.ts");
     expect(wantsAnswer("ada apa di grup?")).toBe(false);

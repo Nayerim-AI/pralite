@@ -127,9 +127,25 @@ describe("multi-user scoped tokens & RBAC isolation", () => {
       "/api/git/changes",
       "/api/users",
       "/api/assistant/delegations",
+      "/api/web/keys",
+      "/api/providers/login",
+      "/api/providers/chatgpt/login",
     ]) {
       const res = await req(path, { token: budiToken });
       expect(res.status).toBe(403);
+    }
+    // key & login provider hanya boleh diubah pemilik (kolaborator pun tidak)
+    for (const token of [budiToken, collabToken]) {
+      for (const [path, body] of [
+        ["/api/web/keys", { id: "brave", op: "save", key: "BSA-penyusup" }],
+        ["/api/web/keys", { id: "brave", op: "clear" }],
+        ["/api/providers/opencode-go/login", { op: "key", key: "key-penyusup" }],
+        ["/api/providers/chatgpt/login", { op: "logout" }],
+        ["/api/whatsapp/limits", { groups: { "111@g.us": 0 } }],
+      ] as const) {
+        const res = await req(path, { token, method: "POST", body });
+        expect(res.status).toBe(403);
+      }
     }
   });
 

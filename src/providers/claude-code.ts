@@ -97,6 +97,76 @@ function cliEnv() {
   return Object.fromEntries(keys.flatMap((key) => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
 }
 
+export interface ClaudeCodeStatus {
+  loggedIn: boolean;
+  email?: string;
+  plan?: string;
+}
+
+/** Status login CLI Claude Code (yang dipakai provider: langganan claude.ai, bukan API key). */
+export async function claudeCodeStatus(cli: string): Promise<ClaudeCodeStatus> {
+  const p = Bun.spawn([cli, "auth", "status", "--json"], { env: cliEnv(), stdin: "ignore", stderr: "ignore", timeout: 15_000, killSignal: "SIGKILL" });
+  const j: any = await new Response(p.stdout).json().catch(() => null);
+  const loggedIn = !!j?.loggedIn && j.authMethod === "claude.ai" && j.apiProvider === "firstParty";
+  return { loggedIn, ...(loggedIn && j.email ? { email: String(j.email) } : {}), ...(loggedIn && j.subscriptionType ? { plan: String(j.subscriptionType) } : {}) };
+}
+
+export interface ClaudeCodeLogin {
+  url: string;
+  done: Promise<void>;
+  /** kode dari halaman claude.ai; CLI hanya menerima satu percobaan — kode salah = login harus diulang */
+  submit(code: string): void;
+  cancel(reason?: string): void;
+}
+
+/**
+ * Login langganan Claude lewat CLI resmi: `claude auth login` mencetak URL lalu menunggu kode di stdin. OAuth dan
+ * penyimpanan kredensialnya tetap milik CLI; Pralite hanya meneruskan URL dan kode.
+ */
+export async function startClaudeCodeLogin(cli: string, opts: { timeoutMs?: number } = {}): Promise<ClaudeCodeLogin> {
+  const p = Bun.spawn([cli, "auth", "login", "--claudeai"], { env: cliEnv(), stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  let why: string | undefined;
+  const cancel = (reason = "login dibatalkan") => { why ??= reason; p.kill("SIGKILL"); };
+  const timer = setTimeout(() => cancel("login timeout"), opts.timeoutMs ?? 600_000);
+
+  let out = "";
+  let gotUrl!: (u: string) => void;
+  const url = new Promise<string>((r) => (gotUrl = r));
+  const drain = (async () => {
+    const dec = new TextDecoder();
+    for await (const c of p.stdout as any as AsyncIterable<Uint8Array>) {
+      out += dec.decode(c, { stream: true });
+      // spasi/baris baru sesudah URL = URL sudah lengkap diterima
+      const m = /(https:\/\/[^\s\x1b]+)[\s\x1b]/.exec(out);
+      if (m) gotUrl(m[1]);
+    }
+  })();
+  const done = Promise.all([drain, new Response(p.stderr).text(), p.exited]).then(([, err, code]) => {
+    clearTimeout(timer);
+    if (why) throw new Error(why);
+    if (code !== 0) throw new Error(`Claude Code: ${err.replace(/\s+/g, " ").trim().slice(0, 300) || `login gagal (exit ${code})`}`);
+  });
+  done.catch(() => {});
+
+  const slow = setTimeout(() => cancel("Claude Code tidak memberi tautan login (versi CLI lama?) — jalankan di server: claude auth login --claudeai"), 20_000);
+  try {
+    const first = await Promise.race([url, done.then(() => { throw new Error("Claude Code selesai tanpa memberi tautan login"); })]);
+    return {
+      url: first,
+      done,
+      submit(code) {
+        const c = code.trim();
+        if (!c || /\s/.test(c)) throw new Error("kode kosong atau berisi spasi — salin ulang kodenya dari halaman Claude");
+        p.stdin.write(c + "\n");
+        p.stdin.flush();
+      },
+      cancel,
+    };
+  } finally {
+    clearTimeout(slow);
+  }
+}
+
 /** batas waktu satu panggilan CLI (effort tinggi bisa lama, tapi tidak boleh menggantung selamanya) */
 const CLI_TIMEOUT_MS = 20 * 60_000;
 

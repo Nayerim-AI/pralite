@@ -11,7 +11,7 @@
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { extname, join, normalize } from "node:path";
+import { extname, join, posix } from "node:path";
 import { VERSION } from "./version.ts";
 
 const RV_RE = /^[A-Za-z0-9._-]{1,32}$/;
@@ -308,8 +308,9 @@ export function handleOtaAsset(url: URL, homeDir: string, secret: string, isAuth
   if (!m) return new Response("not found", { status: 404 });
   const rv = decodeURIComponent(m[1]);
   const relRaw = decodeURIComponent(m[2]).replace(/^\/+/, "");
-  const rel = normalize(relRaw);
-  if (!RV_RE.test(rv) || rel.startsWith("..") || rel.includes("\0")) {
+  // selalu gaya URL ("/"): normalize bawaan Windows membalik garis miring → tanda tangan tidak cocok (401)
+  const rel = posix.normalize(relRaw);
+  if (!RV_RE.test(rv) || rel.startsWith("..") || rel.includes("\\") || rel.includes("\0")) {
     return new Response("forbidden", { status: 403 });
   }
   const sigOk = verifyOtaAssetSig(secret, rv, rel, url.searchParams.get("exp"), url.searchParams.get("sig"));

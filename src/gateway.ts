@@ -29,6 +29,8 @@ import { checkPin, hashPin, LoginRateLimiter, resolvePin, sameText, signSessionC
 import { updateProfileDelegate, updateProfileModels } from "./profiles.ts";
 import { routingReport, setChannelProfile } from "./assistant/routing.ts";
 import { AuthStore } from "./providers/auth-store.ts";
+import { clearWebKey, parseWebKeyId, saveWebKey, webKeysReport } from "./web-keys.ts";
+import { ProviderLogins } from "./providers/login.ts";
 import { runCalls, runMessages, usageReport, usageRuns } from "./usage.ts";
 import { parsePick, pickToString } from "./providers/index.ts";
 import {
@@ -193,6 +195,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
   const token = gatewayToken(h, hostname);
   const store = new AuthStore(h.cfg.authFile);
   const limiter = new LoginRateLimiter();
+  const logins = new ProviderLogins(h.cfg, store, { onChange: (provider, action) => h.bus.emit(`provider.${action}`, {}, { provider }) });
   const allowedHosts = new Set([hostname, ...h.cfg.gateway.allowedHosts].map((x) => x.toLowerCase()));
   let cachedSecret: string | undefined = token;
   const secret = () => (cachedSecret ??= gatewaySecret(h, token));
@@ -385,6 +388,33 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         providers: await h.provider.models(url.searchParams.has("refresh")),
         profiles: h.state().profiles,
       });
+    }
+    // key Brave Search / Jina Reader; nilainya tidak pernah dikirim balik ke browser
+    if (p === "/api/web/keys" && m === "GET") { requireOwner(); return json(webKeysReport(h.cfg)); }
+    if (p === "/api/web/keys" && m === "POST") {
+      requireOwner();
+      const id = parseWebKeyId(String(body.id ?? ""));
+      let warning: string | undefined;
+      if (body.op === "save") ({ warning } = await saveWebKey(h.cfg, store, id, String(body.key ?? "")));
+      else if (body.op === "clear") clearWebKey(store, id);
+      else return json({ error: "op harus save | clear" }, 400);
+      h.bus.emit("web.key", {}, { service: id, action: body.op });
+      return json({ ...webKeysReport(h.cfg), warning });
+    }
+    // login provider dari dashboard (setara `pralite login …`); key/token tidak pernah dikirim balik ke browser
+    if (p === "/api/providers/login" && m === "GET") { requireOwner(); return json({ providers: await logins.status() }); }
+    if ((r = p.match(/^\/api\/providers\/([\w-]+)\/login$/))) {
+      requireOwner();
+      const provider = ProviderLogins.parse(r[1]);
+      if (m === "GET") return json({ session: logins.session(provider) });
+      if (m === "POST") {
+        if (body.op === "start") return json({ session: await logins.start(provider) });
+        if (body.op === "finish") return json({ session: await logins.finish(provider, String(body.id ?? ""), String(body.value ?? "")) });
+        if (body.op === "cancel") return (logins.cancel(provider), json({ session: null }));
+        if (body.op === "key") return json(await logins.saveKey(provider, String(body.key ?? "")));
+        if (body.op === "logout") return (await logins.logout(provider), json({ ok: true }));
+        return json({ error: "op harus start | finish | cancel | key | logout" }, 400);
+      }
     }
     if (p === "/api/model" && m === "POST") {
       requireOwner();
@@ -891,5 +921,5 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       return new Response(Bun.file(f), { headers });
     },
   });
-  return Object.assign(server, { token, pinEnabled: () => pinState().enabled });
+  return Object.assign(server, { token, pinEnabled: () => pinState().enabled, logins });
 }

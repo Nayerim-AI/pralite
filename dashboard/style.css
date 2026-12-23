@@ -391,6 +391,19 @@ dialog::backdrop { background: var(--backdrop-dim); }
 .msg .who { color: var(--amber); }
 #newDlg, #pinDlg { width: min(560px, 94vw); }
 #pinDlg { width: min(420px, 94vw); }
+#provDlg { width: min(620px, 94vw); }
+#loginBtn.bad { color: var(--amber); border-color: var(--amber-line); }
+.pill-btn { min-height: 26px; padding: 2px 10px; font-size: 11.5px; }
+.prov-body { padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 10px; overflow: auto; max-height: 76vh; }
+.prov-body p { margin: 0; }
+.prov-body .c-card { gap: 8px; }
+.prov-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.prov-steps .prov-form { margin-top: 6px; }
+.prov-form { display: flex; gap: 8px; align-items: stretch; }
+.prov-form input { flex: 1 1 0; min-width: 0; }
+.prov-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.prov-steps a.go { font-weight: 700; }
+@media (max-width: 520px) { .prov-form { flex-wrap: wrap; } .prov-form input { flex-basis: 100%; } }
 .err-msg { color: var(--red); margin: 0; font-size: 12px; }
 #pinBtn.on { color: var(--green); border-color: #24493a; }
 .newform { padding: 18px; display: flex; flex-direction: column; gap: 12px; }
@@ -862,6 +875,9 @@ dialog.wide { width: min(1120px, 96vw); }
 .c-group { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 3px 0; border-bottom: 1px dashed var(--line); }
 .c-group code { opacity: .6; font-size: .9em; }
 .c-group select { max-width: 100%; }
+.c-gset { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.c-lim { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.c-lim input { width: 5.5em; }
 .c-groups summary { cursor: pointer; }
 .c-card.err { border-color: var(--red-line); } .c-card.err .c-st { color: var(--red); } .c-card.err .dot { background: var(--red); }
 .c-hint { color: var(--amber); }
@@ -1126,6 +1142,9 @@ html[data-page="chat"]:not([data-inspector="hidden"]):not([data-inspector="botto
 .cfg { background: var(--code); border: 1px solid var(--line); padding: 10px; overflow: auto; max-height: 480px; font-size: 11.5px; border-radius: min(var(--radius), 8px); }
 #pgSistem .c-body { padding: 0; max-height: none; }
 .m-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.wk-form, .wk-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0; }
+.wk-form input { flex: 1 1 160px; min-width: 0; }
+#webKeys p { margin: 0 0 4px; }
 .m-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
 .m-row select { flex: 1; min-width: 0; }
 .m-custom { margin: 0 0 12px; border: 1px solid var(--line); border-radius: min(var(--radius), 8px); padding: 7px 12px; background: var(--s1); }

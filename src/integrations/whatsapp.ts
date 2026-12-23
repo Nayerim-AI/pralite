@@ -520,8 +520,9 @@ export class WhatsApp {
   private digestPerDay(): number {
     return readWaLimits(this.a.cfg.homeDir).groupDigestPerDay ?? this.a.cfg.whatsapp.groupDigestPerDay ?? DEFAULT_DIGEST_PER_DAY;
   }
-  private activePerDay(): number {
-    return readWaLimits(this.a.cfg.homeDir).groupActivePerDay ?? this.a.cfg.whatsapp.groupActivePerDay ?? 150;
+  private activePerDay(gid: string): number {
+    const set = readWaLimits(this.a.cfg.homeDir);
+    return set.groups?.[gid] ?? set.groupActivePerDay ?? this.a.cfg.whatsapp.groupActivePerDay ?? 150;
   }
 
   /** mode grup ini (lihat waGroupMode); anggota diambil dari metadata kalau perlu (di-cache) */
@@ -788,16 +789,20 @@ export class WhatsApp {
     // kuota per grup per hari (pemilik tidak dihitung)
     const askerIds = this.expand([parseJid(key.participant)?.user, parseJid(key.participantAlt)?.user].filter((u): u is string => !!u));
     const owners = digitsSet(this.a.cfg.whatsapp.allowNumbers);
-    const limit = this.activePerDay();
+    const limit = this.activePerDay(gid);
     if (limit > 0 && !askerIds.some((u) => owners.has(u))) {
       const db = this.a.h.db;
       const k = `gact:${gid}:${lastBoundary(Date.now(), this.a.tz, 0)}`;
       const used = Number(kvGet(db, k) ?? 0);
-      kvSet(db, k, String(used + 1));
       if (used >= limit) {
-        if (used === limit) return this.send(chatId, `Kuota tanya gua di grup ini hari ini udah habis (${limit}x). Besok lagi ya 🙏`, undefined, m);
+        // yang ditolak tidak dihitung (batas dinaikkan dari dashboard → langsung bisa lagi); kabar habis sekali per nilai batas
+        if (kvGet(db, `${k}:told`) !== String(limit)) {
+          kvSet(db, `${k}:told`, String(limit));
+          return this.send(chatId, `Kuota tanya gua di grup ini hari ini udah habis (${limit}x). Besok lagi ya 🙏`, undefined, m);
+        }
         return this.react(gid, key, "⏳");
       }
+      kvSet(db, k, String(used + 1));
     }
     await this.typing(gid, async () => {
       const reply = await this.a.chat(chatId, `${this.groupRoster(gid)}${this.recentContext(gid, key.id)}[${who}]: ${text}`, "whatsapp_group", images.refs);

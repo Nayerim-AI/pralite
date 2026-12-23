@@ -224,7 +224,7 @@ export class Assistant {
     h.bus.on((e) => {
       const al = alertFor(e);
       const chat = this.defaultChat();
-      if (!al || !chat || !alertDue(this.h.db, `tg:${al.key}`)) return;
+      if (!al || !chat || !alertDue(this.h.db, `tg:${al.key}`, Date.now(), al.every)) return;
       this.out(chat, al.text).catch(() => {});
     });
   }

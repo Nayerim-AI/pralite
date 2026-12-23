@@ -2,6 +2,7 @@
 // Router ada di app.js; modul ini hanya merender & mengatur polling per halaman.
 import { createAsistenPage } from "./asisten.js";
 import { createChatPage } from "./chat.js";
+import { createWebKeys } from "./websearch.js";
 import { $, ago, CH_ICON, CH_LABEL, esc, get, modelOptions, short, stamp, usd, when } from "./util.js";
 
 const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review", cancelled: "dibatalkan" };
@@ -23,11 +24,15 @@ const EVENT_LABEL = {
   "assistant.delegated": (d) => `🚀 delegasi ke ${d?.profile ?? "?"} @ ${d?.workspace ?? "?"}`,
   "assistant.session_closed": (d) => `sesi chat ditutup (${d?.reason ?? ""})`,
   "assistant.outbox": (d) => `pesan dashboard diproses (${d?.mode === "send" ? "kirim sebagai bot" : "tanya asisten"})`,
+  "web.key": (d) => `🔎 key ${d?.service ?? "web"} ${d?.action === "clear" ? "dihapus" : "disimpan"}`,
+  "web.failed": (d) => `🔎 ${d?.error ?? "layanan web gagal"}`,
+  "provider.login": (d) => `🔑 login ${d?.provider ?? "provider"} berhasil`,
+  "provider.logout": (d) => `🔑 logout ${d?.provider ?? "provider"}`,
   "followup.fired": (d) => `follow-up jalan: ${d?.note ?? ""}`,
 };
 const evText = (e) => (EVENT_LABEL[e.type]?.(e.data) ?? [e.type, e.data?.error, e.data?.status, e.data?.title, e.data?.note].filter(Boolean).join(" · "));
 
-export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspector }) {
+export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspector, showToast }) {
   const chat = createChatPage($("#pgChat"), { toast, onSeen: (id) => markSeen(id), modelCtl, onToggleInspector });
   const asisten = createAsistenPage($("#pgAsisten"), { toast, openGoal, modelCtl });
   let current = "";
@@ -78,6 +83,7 @@ export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspecto
       pill(a.found ? (a.alive ? "ok" : "warn") : "", `asisten ${a.found ? (a.alive ? "jalan" : "mati") : "belum ada"}${asstModel ? ` · ${esc(asstModel.split("/").pop())}` : ""}`, asstTitle, "#/chat"),
       ...o.channels.filter((c) => c.id !== "cli" && c.id !== "dashboard").map((c) => pill(ST_CLASS[c.status] ?? "", `${CH_LABEL[c.id] ?? c.label} ${ST_LABEL[c.status] ?? c.status}`, c.detail ?? c.hint ?? "", "#/sistem")),
       ...o.providers.map((p) => pill(p.available ? (p.active ? "ok" : "") : "warn", `${esc(p.name)}${p.available && p.model ? ` · ${esc(p.model)}` : ""}${p.active ? " ★" : ""}`, p.available ? `${p.model ?? ""} — klik untuk atur model` : "belum login", "#/sistem")),
+      `<button class="pill-btn" data-login title="login ChatGPT, Claude, atau OpenCode Go dari dashboard">login provider…</button>`,
     ].join("");
     const u = o.usage;
     const tiles = [
@@ -143,8 +149,10 @@ export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspecto
   }
 
   // ------------------------------------------------------------ sistem
+  const webKeys = createWebKeys({ el: $("#webKeys"), showToast });
   const Y = { level: "all", source: "all", info: null, ev: null, q: "", showCfg: false };
   async function loadSistem() {
+    webKeys.load();
     try {
       [Y.ev, Y.info] = await Promise.all([get(`/api/system/events?level=${Y.level}&source=${encodeURIComponent(Y.source)}&limit=400`), get("/api/system/info")]);
     } catch (e) { toast(e); }
@@ -218,7 +226,7 @@ export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspecto
             <select id="sysGlobalModel"></select>
             <button type="button" class="icon" data-m-refresh aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
           </div>
-          <div class="small muted">${act ? `aktif saat ini: ${esc(act.name)}/${esc(act.model)}` : "belum ada provider aktif"}</div>
+          <div class="small muted">${act ? `aktif saat ini: ${esc(act.name)}/${esc(act.model)}` : "belum ada provider aktif"} · <button type="button" class="link" data-login>login provider…</button></div>
         </div>
         <div class="c-card">
           <div class="c-top"><strong>Model asisten</strong><span class="muted small right">chat &amp; Telegram</span></div>

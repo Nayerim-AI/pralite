@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { loadConfig } from "./config.ts";
 import { serve } from "./gateway.ts";
 import { Harness } from "./harness.ts";
-import { AuthStore } from "./providers/auth-store.ts";
+import { AuthStore, stampLogin } from "./providers/auth-store.ts";
 import { hashPin, resolvePin } from "./pin.ts";
 import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chatgpt.ts";
 import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.ts";
@@ -276,7 +276,7 @@ async function main() {
       }
       key ??= prompt("API key OpenCode Go:") ?? undefined;
       if (!key) throw new Error("key kosong");
-      store.update((d) => (d.opencodeGo = { key: key! }));
+      store.update((d) => ((d.opencodeGo = { key: key! }), stampLogin(d, "opencode-go")));
       return console.log("✓ key OpenCode Go disimpan di", cfg.authFile);
     }
     if (sub === "claude") return loginClaude();
@@ -558,7 +558,7 @@ async function main() {
     const { alertDue, alertFor } = await import("./alerts.ts");
     h.bus.on((e) => {
       const al = alertFor(e);
-      if (al && alertDue(h.db, al.key)) void sendBestEffort(lifecycleSinks(al.text));
+      if (al && alertDue(h.db, al.key, Date.now(), al.every)) void sendBestEffort(lifecycleSinks(al.text));
     });
     const { getChannelState } = await import("./channels.ts");
     const { assistantDb } = await import("./monitor.ts");
@@ -591,6 +591,7 @@ async function main() {
       })));
       discord?.stop();
       h.stop();
+      s.logins.close();
       s.stop();
       process.exit(0);
     };
@@ -863,7 +864,7 @@ async function runAssistant(mode: "assistant" | "chat") {
 /** OAuth Claude Console via CLI resmi `ant` (token disimpan oleh ant, dibaca SDK). */
 async function loginClaude() {
   if (o.key) {
-    store.update((d) => (d.claude = { apiKey: o.key }));
+    store.update((d) => ((d.claude = { apiKey: o.key }), stampLogin(d, "claude")));
     return console.log("✓ API key Anthropic disimpan di", cfg.authFile);
   }
   if (!Bun.which("ant")) {
@@ -882,6 +883,7 @@ async function loginClaude() {
   }
   const code = await Bun.spawn(["ant", "auth", "login"], { stdio: ["inherit", "inherit", "inherit"] }).exited;
   if (code !== 0) throw new Error(`ant auth login gagal (exit ${code})`);
+  store.update((d) => stampLogin(d, "claude"));
   console.log(
     hasAnthropicCredentials(store)
       ? `✓ Claude siap (profil di ${anthropicConfigDir()}). Pemakaian ditagih ke organisasi Claude Console.`

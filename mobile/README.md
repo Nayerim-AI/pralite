@@ -17,7 +17,7 @@ mobile/
 │       ├── chat.tsx       # Chat Asisten (/api/chat/sessions)
 │       ├── asisten.tsx    # Reminder, Todo, Catatan (/api/assistant/items)
 │       ├── goals.tsx      # Goals & kontrol worker (/api/state, /api/goals/*)
-│       └── sistem.tsx     # Pemakaian, channel & profil server (/api/usage/*, /api/channels)
+│       └── sistem.tsx     # Login provider, key pencarian web, channel & jatah grup, pemakaian (/api/providers/*, /api/web/keys, /api/whatsapp/*, /api/usage/*)
 └── src/
     ├── api/               # Typed REST client, kontrak tipe API, SSE manager (auto-reconnect)
     ├── components/        # Komponen UI & helper format Indonesia

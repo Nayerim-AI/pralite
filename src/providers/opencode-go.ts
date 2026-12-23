@@ -23,11 +23,10 @@ export class OpencodeGoProvider implements Provider {
     return e === "xhigh" || e === "max" ? "high" : e;
   }
 
-  private async fetchModels(): Promise<string[]> {
-    const key = this.key();
+  private async fetchModels(key = this.key()): Promise<string[]> {
     const headers: Record<string, string> = { "User-Agent": USER_AGENT, ...(key ? { Authorization: `Bearer ${key}` } : {}) };
     const r = await fetch(this.baseUrl.replace(/\/openai\/v1\/?$/, "/v1") + "/models", { headers, signal: AbortSignal.timeout(10_000) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    if (!r.ok) throw new ProviderError(`HTTP ${r.status}`, classifyHttp(r.status), this.name);
     const j: any = await r.json();
     const chat = (j.data ?? []).filter((m: any) => !m.type || m.type === "chat");
     const vision = new Map<string, boolean>();
@@ -40,8 +39,9 @@ export class OpencodeGoProvider implements Provider {
     return chat.map((m: any) => m.id as string);
   }
 
-  async listModels() {
-    return this.fetchModels();
+  /** `key` eksplisit dipakai untuk menguji key baru sebelum disimpan (key salah → HTTP 401) */
+  async listModels(key?: string) {
+    return this.fetchModels(key);
   }
 
   async supportsImages(model = this.model): Promise<boolean> {

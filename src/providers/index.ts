@@ -36,11 +36,23 @@ export class FailoverProvider implements Provider {
   private modelCache = new Map<string, { at: number; list: string[] }>();
   /** kabar ke harness (event bus): provider ditolak login / dilewati karena gangguan */
   onEvent?: (type: "provider.auth_failed" | "provider.failover", data: Record<string, unknown>) => void;
-  constructor(private chain: Provider[], private retries = 3, private cooldownMs = 15 * 60_000) {}
+  /** loginAt: waktu login terakhir provider (auth.json) — login baru menggugurkan jeda & cache daftar model lama */
+  constructor(private chain: Provider[], private retries = 3, private cooldownMs = 15 * 60_000, private loginAt?: (provider: string) => number) {}
+
+  /** provider sedang dijeda sampai kapan (0 = tidak) */
+  private coolingUntil(name: string): number {
+    const until = this.cooldown.get(name) ?? 0;
+    if (until <= Date.now()) return 0;
+    if ((this.loginAt?.(name) ?? 0) > until - this.cooldownMs) {
+      this.cooldown.delete(name);
+      return 0;
+    }
+    return until;
+  }
 
   private usable(prefer = this.preferred): Provider[] {
     const avail = this.chain.filter((p) => p.available());
-    const fresh = avail.filter((p) => (this.cooldown.get(p.name) ?? 0) < Date.now());
+    const fresh = avail.filter((p) => !this.coolingUntil(p.name));
     const list = fresh.length ? fresh : avail;
     const i = prefer ? list.findIndex((p) => p.name === prefer.provider) : -1;
     return i > 0 ? [list[i], ...list.slice(0, i), ...list.slice(i + 1)] : list;
@@ -65,7 +77,7 @@ export class FailoverProvider implements Provider {
       this.chain.map(async (p) => {
         if (!p.available()) return { provider: p.name, available: false, models: [] as string[] };
         const c = this.modelCache.get(p.name);
-        let models = !refresh && c && Date.now() - c.at < 600_000 ? c.list : undefined;
+        let models = !refresh && c && Date.now() - c.at < 600_000 && c.at >= (this.loginAt?.(p.name) ?? 0) ? c.list : undefined;
         let error: string | undefined;
         if (!models) {
           try {
@@ -95,7 +107,7 @@ export class FailoverProvider implements Provider {
   }
   status() {
     const a = this.active;
-    return this.chain.map((p) => ({ name: p.name, model: this.modelFor(p), available: p.available(), active: p === a, cooldownUntil: this.cooldown.get(p.name) ?? 0 }));
+    return this.chain.map((p) => ({ name: p.name, model: this.modelFor(p), available: p.available(), active: p === a, cooldownUntil: this.coolingUntil(p.name) }));
   }
 
   /** apakah provider dan model yang akan dipakai mendukung input gambar */
@@ -171,5 +183,5 @@ export function buildProvider(cfg: Config, extra: Partial<Record<ProviderName, P
     mock: () => extra.mock,
   };
   const chain = cfg.provider.order.map((n) => extra[n] ?? make[n]?.()).filter((p): p is Provider => !!p);
-  return new FailoverProvider(chain);
+  return new FailoverProvider(chain, undefined, undefined, (name) => store.read().loginAt?.[name] ?? 0);
 }
