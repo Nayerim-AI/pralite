@@ -13,6 +13,7 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - `AGENTS.md`: panduan singkat untuk agen & kontributor, termasuk cara rilis.
 
 ### Diperbaiki
+- Dashboard: tombol di bar atas halaman goal tidak lagi saling menimpa di layar laptop (lebar ≤ 1536 px, sejak 0.16.0); kalau tidak muat, turun ke baris kedua.
 - Contoh tag di catatan rilis tidak lagi dianggap GitHub sebagai mention akun orang lain; ada test yang menjaganya.
 
 ## [0.16.0] — 2026-12-23
