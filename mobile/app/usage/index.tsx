@@ -1,0 +1,143 @@
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { fmtTokens, fmtUsd } from "@/components/format";
+import { Badge, Card, EmptyState, ErrorBanner, SectionLabel } from "@/components/ui";
+import { useApi } from "@/hooks/useApi";
+import { useActiveServer } from "@/store/servers";
+import { colors, radii, spacing } from "@/theme/tokens";
+
+const PERIODS = [1, 7, 14, 30];
+
+export default function UsageScreen() {
+  const api = useApi();
+  const server = useActiveServer();
+  const [days, setDays] = useState(7);
+
+  const { data, isRefetching, error, refetch } = useQuery({
+    queryKey: ["usage-report", server?.id, days],
+    queryFn: () => api!.usageReport(days),
+    enabled: !!api,
+  });
+
+  const totals = data?.totals;
+  const totalTokens =
+    (totals?.tokens_in ?? 0) +
+    (totals?.tokens_out ?? 0) +
+    (totals?.tokens_cache_read ?? 0) +
+    (totals?.tokens_cache_write ?? 0);
+
+  const byDay = data?.byDay ?? [];
+  const maxDayCost = Math.max(0.0001, ...byDay.map((d) => d.cost_usd || 0));
+
+  return (
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+      refreshControl={
+        <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={colors.accent} />
+      }
+    >
+      <View style={styles.periodRow}>
+        {PERIODS.map((d) => (
+          <Pressable key={d} onPress={() => setDays(d)} style={[styles.chip, days === d && styles.chipActive]}>
+            <Text style={[styles.chipText, days === d && styles.chipTextActive]}>{d} hari</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      {error ? <ErrorBanner message={error.message} onRetry={() => void refetch()} /> : null}
+
+      <Card>
+        <View style={styles.rowBetween}>
+          <View>
+            <Text style={styles.dim}>Total Biaya ({days} hari)</Text>
+            <Text style={styles.bigVal}>{fmtUsd(totals?.cost_usd)}</Text>
+          </View>
+          <View style={{ alignItems: "flex-end" }}>
+            <Text style={styles.dim}>Total Token</Text>
+            <Text style={styles.medVal}>{fmtTokens(totalTokens)}</Text>
+          </View>
+        </View>
+        <View style={styles.metaRow}>
+          <Badge label={`${totals?.calls ?? 0} panggilan`} />
+          <Badge label={`In ${fmtTokens(totals?.tokens_in)}`} />
+          <Badge label={`Out ${fmtTokens(totals?.tokens_out)}`} />
+          <Badge label={`Cache ${fmtTokens(totals?.tokens_cache_read)}`} tone="info" />
+          {totals?.saved_usd ? <Badge label={`Hemat ${fmtUsd(totals.saved_usd)}`} tone="accent" /> : null}
+        </View>
+      </Card>
+
+      <SectionLabel>Biaya Harian</SectionLabel>
+      {byDay.length === 0 ? (
+        <EmptyState title="Belum ada data harian" />
+      ) : (
+        <Card>
+          <View style={styles.chart}>
+            {byDay.slice(-14).map((d) => {
+              const pct = Math.max(4, Math.round(((d.cost_usd || 0) / maxDayCost) * 100));
+              return (
+                <View key={d.day} style={styles.barRow}>
+                  <Text style={styles.barDay}>{d.day.slice(5)}</Text>
+                  <View style={styles.barTrack}>
+                    <View style={[styles.barFill, { width: `${pct}%` }]} />
+                  </View>
+                  <Text style={styles.barVal}>{fmtUsd(d.cost_usd)}</Text>
+                </View>
+              );
+            })}
+          </View>
+        </Card>
+      )}
+
+      <SectionLabel>Per Model</SectionLabel>
+      {(data?.byModel ?? []).length === 0 ? (
+        <EmptyState title="Belum ada pemakaian model" />
+      ) : (
+        (data?.byModel ?? []).map((m) => (
+          <Card key={m.model}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.title} numberOfLines={1}>
+                {m.model}
+              </Text>
+              <Text style={styles.cost}>{fmtUsd(m.cost_usd)}</Text>
+            </View>
+            <Text style={styles.dim}>
+              {m.calls} panggilan · {fmtTokens(m.tokens)} token
+            </Text>
+          </Card>
+        ))
+      )}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
+  content: { padding: spacing.lg, gap: spacing.sm, paddingBottom: 32 },
+  periodRow: { flexDirection: "row", gap: spacing.xs },
+  chip: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+    borderRadius: radii.full,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  chipActive: { backgroundColor: colors.accentDim, borderColor: colors.accent },
+  chipText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
+  chipTextActive: { color: colors.accent },
+  rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
+  metaRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginTop: spacing.xs },
+  bigVal: { color: colors.accent, fontSize: 24, fontWeight: "800" },
+  medVal: { color: colors.text, fontSize: 18, fontWeight: "700" },
+  title: { color: colors.text, fontSize: 13, fontWeight: "600", flex: 1 },
+  cost: { color: colors.accent, fontSize: 13, fontWeight: "700" },
+  dim: { color: colors.textDim, fontSize: 11 },
+  chart: { gap: 8 },
+  barRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  barDay: { color: colors.textMuted, fontSize: 11, width: 42 },
+  barTrack: { flex: 1, height: 8, backgroundColor: colors.surfaceElevated, borderRadius: radii.full, overflow: "hidden" },
+  barFill: { height: "100%", backgroundColor: colors.accent },
+  barVal: { color: colors.text, fontSize: 11, width: 52, textAlign: "right" },
+});

@@ -68,25 +68,36 @@ const readEntries = (p: string) => (existsSync(p) ? readFileSync(p, "utf8").spli
 
 export class AgentMemory {
   private views = new Map<string, AgentMemory>();
-  constructor(private cfg: Config, readonly profile: string = cfg.goal.defaultProfile, private withProject = true) {
+  constructor(
+    private cfg: Config,
+    readonly profile: string = cfg.goal.defaultProfile,
+    private withProject = true,
+    readonly userId?: string,
+  ) {
     mkdirSync(join(cfg.dataDir, "memory"), { recursive: true });
   }
 
   /** memori untuk profile lain (lapis user & project sama) */
-  forProfile(name: string, withProject = this.withProject): AgentMemory {
-    if (name === this.profile && withProject === this.withProject) return this;
-    const k = `${name}:${withProject}`;
+  forProfile(name: string, withProject = this.withProject, userId = this.userId): AgentMemory {
+    if (name === this.profile && withProject === this.withProject && userId === this.userId) return this;
+    const k = `${name}:${withProject}:${userId ?? ""}`;
     let v = this.views.get(k);
-    if (!v) this.views.set(k, (v = new AgentMemory(this.cfg, name, withProject)));
+    if (!v) this.views.set(k, (v = new AgentMemory(this.cfg, name, withProject, userId)));
     return v;
   }
 
+  /** memori khusus user non-owner: hanya lapis `user` di ~/.pralite/users/<userId>/USER.md (tidak menyentuh USER.md/profile/project milik owner) */
+  forUser(userId: string, profile = this.profile): AgentMemory {
+    return this.forProfile(profile, false, userId);
+  }
+
   targets(): MemoryTarget[] {
+    if (this.userId) return ["user"];
     return this.withProject ? ["user", "profile", "project"] : ["user", "profile"];
   }
 
   path(t: MemoryTarget) {
-    if (t === "user") return join(this.cfg.homeDir, "USER.md");
+    if (t === "user") return this.userId ? join(this.cfg.homeDir, "users", this.userId, "USER.md") : join(this.cfg.homeDir, "USER.md");
     if (t === "profile") return join(this.cfg.homeDir, "profiles", this.profile, "MEMORY.md");
     return join(this.cfg.dataDir, "memory", "PROJECT.md");
   }

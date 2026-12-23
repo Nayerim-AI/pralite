@@ -61,19 +61,21 @@ export const get = (path) =>
     return j;
   });
 
-export const CH_ICON = { dashboard: "▣", telegram: "✈", whatsapp: "✆", whatsapp_group: "✆", discord: "◆", cli: "›_" };
-export const CH_LABEL = { dashboard: "dashboard", telegram: "Telegram", whatsapp: "WhatsApp", whatsapp_group: "WhatsApp grup", discord: "Discord", cli: "terminal" };
+export const CH_ICON = { dashboard: "▣", telegram: "✈", telegram_group: "✈", whatsapp: "✆", whatsapp_group: "✆", discord: "◆", mobile: "◫", cli: "›_" };
+export const CH_LABEL = { dashboard: "dashboard", telegram: "Telegram", telegram_group: "Telegram grup", whatsapp: "WhatsApp", whatsapp_group: "WhatsApp grup", discord: "Discord", mobile: "Mobile", cli: "terminal" };
 
+/** nilai <option> yang membuka dialog login, bukan memilih model (ditangani di app.js sebelum handler lain) */
+export const LOGIN_OPT = "login:";
 /** Bangun HTML <option> + <optgroup> untuk selector model dari payload /api/models. */
 export function modelOptions(modelsData, firstLabel, current) {
   let h = `<option value="">${esc(firstLabel)}</option>`;
   const providers = modelsData?.providers ?? [];
   for (const p of providers) {
     if (!p.available) {
-      h += `<optgroup label="${esc(p.provider)} · belum login"><option disabled>pralite login ${esc(p.provider)}</option></optgroup>`;
+      h += `<optgroup label="${esc(p.provider)} · belum login"><option value="${LOGIN_OPT}${esc(p.provider)}">→ login ${esc(p.provider)}…</option></optgroup>`;
       continue;
     }
-    h += `<optgroup label="${esc(p.provider)}${p.error ? " · daftar gagal dimuat" : ""}">${p.models.map((m) => `<option value="${esc(`${p.provider}/${m}`)}">${esc(m)}</option>`).join("")}${p.error ? `<option disabled>⚠ ${esc(p.error.slice(0, 80))}</option>` : ""}</optgroup>`;
+    h += `<optgroup label="${esc(p.provider)}${p.error ? " · daftar gagal dimuat" : ""}">${p.models.map((m) => `<option value="${esc(`${p.provider}/${m}`)}">${esc(m)}</option>`).join("")}${p.error ? `<option disabled>⚠ ${esc(p.error.slice(0, 80))}</option><option value="${LOGIN_OPT}${esc(p.provider)}">→ login ulang ${esc(p.provider)}…</option>` : ""}</optgroup>`;
   }
   if (current && !providers.some((p) => p.models.some((m) => `${p.provider}/${m}` === current))) {
     h += `<option value="${esc(current)}">${esc(current)}</option>`;

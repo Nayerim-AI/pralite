@@ -2,6 +2,7 @@
 // Router ada di app.js; modul ini hanya merender & mengatur polling per halaman.
 import { createAsistenPage } from "./asisten.js";
 import { createChatPage } from "./chat.js";
+import { createWebKeys } from "./websearch.js";
 import { $, ago, CH_ICON, CH_LABEL, esc, get, modelOptions, short, stamp, usd, when } from "./util.js";
 
 const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review", cancelled: "dibatalkan" };
@@ -23,11 +24,15 @@ const EVENT_LABEL = {
   "assistant.delegated": (d) => `🚀 delegasi ke ${d?.profile ?? "?"} @ ${d?.workspace ?? "?"}`,
   "assistant.session_closed": (d) => `sesi chat ditutup (${d?.reason ?? ""})`,
   "assistant.outbox": (d) => `pesan dashboard diproses (${d?.mode === "send" ? "kirim sebagai bot" : "tanya asisten"})`,
+  "web.key": (d) => `🔎 key ${d?.service ?? "web"} ${d?.action === "clear" ? "dihapus" : "disimpan"}`,
+  "web.failed": (d) => `🔎 ${d?.error ?? "layanan web gagal"}`,
+  "provider.login": (d) => `🔑 login ${d?.provider ?? "provider"} berhasil`,
+  "provider.logout": (d) => `🔑 logout ${d?.provider ?? "provider"}`,
   "followup.fired": (d) => `follow-up jalan: ${d?.note ?? ""}`,
 };
 const evText = (e) => (EVENT_LABEL[e.type]?.(e.data) ?? [e.type, e.data?.error, e.data?.status, e.data?.title, e.data?.note].filter(Boolean).join(" · "));
 
-export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspector }) {
+export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspector, showToast }) {
   const chat = createChatPage($("#pgChat"), { toast, onSeen: (id) => markSeen(id), modelCtl, onToggleInspector });
   const asisten = createAsistenPage($("#pgAsisten"), { toast, openGoal, modelCtl });
   let current = "";
@@ -78,6 +83,7 @@ export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspecto
       pill(a.found ? (a.alive ? "ok" : "warn") : "", `asisten ${a.found ? (a.alive ? "jalan" : "mati") : "belum ada"}${asstModel ? ` · ${esc(asstModel.split("/").pop())}` : ""}`, asstTitle, "#/chat"),
       ...o.channels.filter((c) => c.id !== "cli" && c.id !== "dashboard").map((c) => pill(ST_CLASS[c.status] ?? "", `${CH_LABEL[c.id] ?? c.label} ${ST_LABEL[c.status] ?? c.status}`, c.detail ?? c.hint ?? "", "#/sistem")),
       ...o.providers.map((p) => pill(p.available ? (p.active ? "ok" : "") : "warn", `${esc(p.name)}${p.available && p.model ? ` · ${esc(p.model)}` : ""}${p.active ? " ★" : ""}`, p.available ? `${p.model ?? ""} — klik untuk atur model` : "belum login", "#/sistem")),
+      `<button class="pill-btn" data-login title="login ChatGPT, Claude, atau OpenCode Go dari dashboard">login provider…</button>`,
     ].join("");
     const u = o.usage;
     const tiles = [
@@ -97,6 +103,22 @@ export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspecto
       return `<li class="tl ${x.error ? "err" : ""}"><time>${esc(stamp(x.at))}</time><span class="tl-b"><span class="tl-ic">${x.error ? "✗" : "·"}</span><span>${x.goal_id ? `<a href="#/goal/${esc(x.goal_id)}">${esc(evText(x))}</a>` : esc(evText(x))} <span class="muted small">${esc(x.sourceLabel ?? "")}</span></span></span></li>`;
     }).join("");
 
+    const remSrc = (r) => {
+      const s = r.source;
+      if (!s) return "";
+      const chKey = s.platform === "telegram" && (s.scope_type === "group" || s.scope_type === "channel") ? "telegram_group" : (s.channel || s.platform);
+      const ic = CH_ICON[chKey] ?? CH_ICON[s.platform] ?? "•";
+      const txt = s.scope_type === "group"
+        ? `${s.platform_label} · Grup ${s.name}`
+        : s.scope_type === "channel"
+          ? `${s.platform_label} · ${s.name}`
+          : s.scope_type === "default" && s.delivery
+            ? `${s.delivery.platform_label} · Pribadi`
+            : `${s.platform_label} · ${s.name}`;
+      const tip = `${s.platform_label} (${s.scope_type === "group" ? "Grup" : s.scope_type === "channel" ? "Channel" : "Pribadi"}: ${s.name})${s.chat_id ? ` · ${s.chat_id}` : ""}`;
+      return ` <span class="tag src-tag src-${esc(s.platform)} mini-src" title="${esc(tip)}">${ic} ${esc(txt)}</span>`;
+    };
+
     el.innerHTML = `<div class="pg-h"><h1>beranda</h1><span class="muted small">${esc(o.workspace)} · v${esc(o.version)} · diperbarui ${new Date(o.now).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span></div>
       <div class="health">${health}</div>
       <div class="u-tiles home-tiles">${tiles.map(([l, v, s, href, cls]) => `<a class="u-tile ${cls ?? ""}" href="${href}"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></a>`).join("")}</div>
@@ -107,7 +129,7 @@ export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspecto
         </section>
         <section class="card">
           <div class="card-h"><b>Agenda</b><a class="right small" href="#/asisten/reminder">kelola →</a></div>
-          ${o.reminders.length ? `<ul class="mini">${o.reminders.map((r) => `<li><span class="when ${r.due_at < Date.now() ? "late" : ""}">${esc(when(r.due_at))}</span><span class="mini-t">${esc(r.title)}${r.repeat ? " 🔁" : ""}</span></li>`).join("")}</ul>` : `<p class="muted small">tidak ada reminder aktif</p>`}
+          ${o.reminders.length ? `<ul class="mini">${o.reminders.map((r) => `<li><span class="when ${r.due_at < Date.now() ? "late" : ""}">${esc(when(r.due_at))}</span><span class="mini-t">${esc(r.title)}${r.repeat ? " 🔁" : ""}${remSrc(r)}</span></li>`).join("")}</ul>` : `<p class="muted small">tidak ada reminder aktif</p>`}
           ${o.followups.length ? `<div class="lbl">FOLLOW-UP AGEN</div><ul class="mini">${o.followups.map((f) => `<li><span class="when">${esc(when(f.due_at))}</span><span class="mini-t">${esc(f.note.slice(0, 90))}</span></li>`).join("")}</ul>` : ""}
         </section>
         <section class="card">
@@ -127,8 +149,10 @@ export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspecto
   }
 
   // ------------------------------------------------------------ sistem
+  const webKeys = createWebKeys({ el: $("#webKeys"), showToast });
   const Y = { level: "all", source: "all", info: null, ev: null, q: "", showCfg: false };
   async function loadSistem() {
+    webKeys.load();
     try {
       [Y.ev, Y.info] = await Promise.all([get(`/api/system/events?level=${Y.level}&source=${encodeURIComponent(Y.source)}&limit=400`), get("/api/system/info")]);
     } catch (e) { toast(e); }
@@ -202,7 +226,7 @@ export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspecto
             <select id="sysGlobalModel"></select>
             <button type="button" class="icon" data-m-refresh aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
           </div>
-          <div class="small muted">${act ? `aktif saat ini: ${esc(act.name)}/${esc(act.model)}` : "belum ada provider aktif"}</div>
+          <div class="small muted">${act ? `aktif saat ini: ${esc(act.name)}/${esc(act.model)}` : "belum ada provider aktif"} · <button type="button" class="link" data-login>login provider…</button></div>
         </div>
         <div class="c-card">
           <div class="c-top"><strong>Model asisten</strong><span class="muted small right">chat &amp; Telegram</span></div>

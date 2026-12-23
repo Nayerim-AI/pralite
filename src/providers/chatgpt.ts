@@ -9,7 +9,7 @@
  * - Inferensi: POST https://api.openai.com/v1/responses, store:false, stream:true.
  * Tidak memakai endpoint ChatGPT backend-api dan tidak memakai client id Codex.
  */
-import type { AuthStore, ChatgptAuth } from "./auth-store.ts";
+import { stampLogin, type AuthStore, type ChatgptAuth } from "./auth-store.ts";
 import { pickImages } from "./images.ts";
 import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider, type ToolCall } from "./types.ts";
 
@@ -60,7 +60,31 @@ function openBrowser(url: string) {
   try { Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore" }); } catch {}
 }
 
-export async function loginChatgpt(store: AuthStore, log: (s: string) => void = console.log): Promise<ChatgptAuth> {
+export interface ChatgptLogin {
+  /** halaman persetujuan yang dibuka user di browser */
+  url: string;
+  /** selesai lewat callback loopback (browser di mesin ini) atau submit() (browser di komputer lain) */
+  done: Promise<ChatgptAuth>;
+  /** alamat callback yang disalin user dari address bar; salah tempel = error, login tetap menunggu */
+  submit(callbackUrl: string): void;
+  cancel(reason?: string): void;
+}
+
+/** Ambil parameter callback dari alamat yang ditempel (URL penuh, tanpa skema, atau query string saja). */
+export function parseCallback(raw: string): URLSearchParams {
+  const s = raw.trim();
+  const q = new URLSearchParams(s.includes("?") ? s.slice(s.indexOf("?") + 1).split("#")[0] : s);
+  if (!q.get("state") || !(q.get("code") || q.get("error")))
+    throw new Error("alamat tidak lengkap — salin seluruh isi address bar yang diawali http://127.0.0.1 (ada code= dan state=)");
+  return q;
+}
+
+/**
+ * Mulai login ChatGPT. OpenAI selalu mengarahkan browser ke 127.0.0.1 = komputer tempat BROWSER berjalan. Kalau itu
+ * bukan mesin Pralite (dashboard dibuka dari laptop, Pralite di server), halamannya gagal dimuat dan user menempel
+ * alamatnya lewat submit(). Kode di alamat itu sekali pakai dan tidak berguna tanpa `verifier` PKCE yang tetap di sini.
+ */
+export async function startChatgptLogin(store: AuthStore, opts: { hint?: boolean; timeoutMs?: number; ports?: number[] } = {}): Promise<ChatgptLogin> {
   const hostId = store.hostId();
   const saved = store.read().chatgpt;
   const verifier = randomStr(48);
@@ -68,11 +92,17 @@ export async function loginChatgpt(store: AuthStore, log: (s: string) => void = 
   const state = randomStr(16);
   const nonce = randomStr(16);
 
+  let resolveCb!: (q: URLSearchParams) => void;
+  let rejectCb!: (e: Error) => void;
+  const got = new Promise<URLSearchParams>((res, rej) => ((resolveCb = res), (rejectCb = rej)));
+  const accept = (q: URLSearchParams) => {
+    if (q.get("state") !== state) throw new Error("state OAuth tidak cocok — alamat ini dari percobaan login lain, ulangi dari tautan yang terakhir");
+    resolveCb(q);
+  };
+
   // listener dulu, baru buka browser
   let server: ReturnType<typeof Bun.serve> | undefined;
-  let resolveCb!: (u: URL) => void;
-  const got = new Promise<URL>((r) => (resolveCb = r));
-  for (const port of [1455, 1456, 1457, 1458]) {
+  for (const port of opts.ports ?? [1455, 1456, 1457, 1458]) {
     try {
       server = Bun.serve({
         hostname: "127.0.0.1",
@@ -80,8 +110,13 @@ export async function loginChatgpt(store: AuthStore, log: (s: string) => void = 
         fetch(req) {
           const u = new URL(req.url);
           if (u.pathname !== "/auth/callback") return new Response("not found", { status: 404 });
-          resolveCb(u);
-          return new Response("<h3>Login selesai. Tab ini boleh ditutup.</h3>", { headers: { "content-type": "text/html" } });
+          const page = (text: string, status = 200) => new Response(`<!doctype html><meta charset="utf-8"><h3>${text}</h3>`, { status, headers: { "content-type": "text/html; charset=utf-8" } });
+          try {
+            accept(u.searchParams);
+          } catch {
+            return page("Alamat ini dari percobaan login lain. Ulangi dari Pralite.", 400);
+          }
+          return page(u.searchParams.get("error") ? "Login dibatalkan. Tab ini boleh ditutup." : "Login diterima. Tab ini boleh ditutup, kembali ke Pralite.");
         },
       });
       break;
@@ -102,34 +137,42 @@ export async function loginChatgpt(store: AuthStore, log: (s: string) => void = 
     nonce,
     code_challenge: challenge,
     code_challenge_method: "S256",
-    ...(saved?.idToken ? { id_token_hint: saved.idToken } : {}),
+    ...(opts.hint !== false && saved?.idToken ? { id_token_hint: saved.idToken } : {}),
   });
-  const url = `${AUTHORIZE}?${q}`;
-  log(`Buka URL ini untuk login ChatGPT (browser dibuka otomatis):\n${url}\n`);
-  openBrowser(url);
 
-  const timeout = new Promise<never>((_, rej) => setTimeout(() => rej(new Error("login timeout (5 menit)")), 300_000));
-  const cb = await Promise.race([got, timeout]).finally(() => setTimeout(() => server!.stop(true), 500));
+  const minutes = Math.round((opts.timeoutMs ?? 300_000) / 60_000);
+  const timer = setTimeout(() => rejectCb(new Error(`login timeout (${minutes} menit)`)), opts.timeoutMs ?? 300_000);
+  const done = got
+    .finally(() => {
+      clearTimeout(timer);
+      setTimeout(() => server!.stop(true), 500); // beri waktu halaman "boleh ditutup" terkirim
+    })
+    .then((cb) => exchangeCode(store, cb, { saved, verifier, nonce, redirect }));
+  done.catch(() => {}); // pemanggil boleh membaca hasilnya belakangan
+  return { url: `${AUTHORIZE}?${q}`, done, submit: (raw) => accept(parseCallback(raw)), cancel: (reason = "login dibatalkan") => rejectCb(new Error(reason)) };
+}
 
-  if (cb.searchParams.get("error")) throw new Error(`login ditolak: ${cb.searchParams.get("error")} ${cb.searchParams.get("error_description") ?? ""}`);
-  if (cb.searchParams.get("state") !== state) throw new Error("state OAuth tidak cocok");
-  const code = cb.searchParams.get("code");
+async function exchangeCode(store: AuthStore, cb: URLSearchParams, p: { saved?: ChatgptAuth; verifier: string; nonce: string; redirect: string }): Promise<ChatgptAuth> {
+  const { saved } = p;
+  if (cb.get("error")) throw new Error(`login ditolak: ${cb.get("error")} ${cb.get("error_description") ?? ""}`.trim());
+  const code = cb.get("code");
   if (!code) throw new Error("callback tanpa code");
-  const clientId = cb.searchParams.get("client_id") ?? saved?.clientId;
+  const clientId = cb.get("client_id") ?? saved?.clientId;
   if (!clientId || clientId === "dynamic_agent_client") throw new Error("callback tidak mengembalikan client_id hasil registrasi");
-  if (saved?.clientId && clientId !== saved.clientId) throw new Error("client_id callback berbeda dari yang tersimpan; login ditolak");
+  if (saved?.clientId && clientId !== saved.clientId) throw new Error("client_id callback berbeda dari yang tersimpan; login ditolak (ganti akun: logout ChatGPT dulu)");
 
   const tr = await fetch(TOKEN, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier, redirect_uri: redirect, resource: RESOURCE }),
+    body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: p.verifier, redirect_uri: p.redirect, resource: RESOURCE }),
+    signal: AbortSignal.timeout(30_000),
   });
-  const tok = await tr.json();
-  if (!tr.ok) throw new Error(`token exchange gagal: ${tr.status} ${tok.error ?? ""} ${tok.error_description ?? ""}`);
+  const tok: any = await tr.json().catch(() => ({}));
+  if (!tr.ok) throw new Error(`token exchange gagal: ${tr.status} ${tok.error ?? ""} ${tok.error_description ?? ""}`.trim());
   const scope: string = tok.scope ?? "";
   if (!scope.split(" ").includes("chatgpt.tokens.use.direct"))
     throw new Error("akun tidak memberi izin pemakaian ChatGPT plan (scope chatgpt.tokens.use.direct tidak ada)");
-  const claims = tok.id_token ? await verifyIdToken(tok.id_token, clientId, nonce) : {};
+  const claims = tok.id_token ? await verifyIdToken(tok.id_token, clientId, p.nonce) : {};
 
   const auth: ChatgptAuth = {
     clientId,
@@ -144,8 +187,19 @@ export async function loginChatgpt(store: AuthStore, log: (s: string) => void = 
   try {
     auth.model = (await listChatgptModels(auth.access))[0];
   } catch {}
-  store.update((d) => (d.chatgpt = auth));
+  store.update((d) => {
+    d.chatgpt = auth;
+    stampLogin(d, "chatgpt");
+  });
   return auth;
+}
+
+/** Login dari terminal: browser dibuka otomatis di mesin ini. */
+export async function loginChatgpt(store: AuthStore, log: (s: string) => void = console.log): Promise<ChatgptAuth> {
+  const login = await startChatgptLogin(store);
+  log(`Buka URL ini untuk login ChatGPT (browser dibuka otomatis):\n${login.url}\n`);
+  openBrowser(login.url);
+  return login.done;
 }
 
 export async function listChatgptModels(access: string): Promise<string[]> {
@@ -174,10 +228,11 @@ export async function logoutChatgpt(store: AuthStore) {
   const a = store.read().chatgpt;
   if (!a) return;
   try {
-    const disco = await (await fetch(`${ISSUER}/.well-known/openid-configuration`)).json();
+    const disco = await (await fetch(`${ISSUER}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(10_000) })).json();
     if (disco.revocation_endpoint)
       await fetch(disco.revocation_endpoint, {
         method: "POST",
+        signal: AbortSignal.timeout(10_000),
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ token: a.refresh, token_type_hint: "refresh_token", client_id: a.clientId }),
       });

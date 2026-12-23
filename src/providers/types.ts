@@ -93,6 +93,8 @@ export interface Provider {
   chat(req: ChatRequest): Promise<ChatResponse>;
   /** daftar model yang bisa dipilih */
   listModels?(): Promise<string[]>;
+  /** apakah model ini mendukung input gambar (default true jika tidak diimplementasikan) */
+  supportsImages?(model?: string): boolean | Promise<boolean>;
 }
 
 export type ProviderErrorKind = "auth" | "limit" | "transient" | "fatal";

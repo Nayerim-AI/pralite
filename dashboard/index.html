@@ -42,11 +42,13 @@
         <option value="max">effort: max</option>
       </select>
       <button id="modelRefresh" class="icon" aria-label="muat ulang daftar model" title="muat ulang daftar model">↻</button>
+      <button id="loginBtn" data-login title="login provider AI: ChatGPT, Claude, OpenCode Go">login</button>
     </span>
     <button id="panelToggle" class="insp-only" aria-pressed="false" title="inspektur workspace: files, changes, commits, memori, runs, log  (\)">panel</button>
     <button id="officeToggle" class="hidden" aria-pressed="false" title="buka/tutup Pixel Office  (ctrl+shift+i)">kantor</button>
     <button id="newsBtn" title="yang baru di versi ini (catatan rilis)">baru<i class="nav-dot" id="newsDot" hidden></i></button>
     <button id="galleryBtn" title="Galeri Tema, Layout & Mod  (g · ctrl+shift+l)">galeri</button>
+    <button id="mobileBtn" title="Pairing Android &amp; QR Multi-User">mobile</button>
     <button id="pinBtn" title="atur PIN login dashboard">pin</button>
     <button id="logoutBtn" class="hidden" title="keluar sesi">keluar</button>
     <span id="conn" class="conn" title="koneksi live">● live</span>
@@ -106,6 +108,7 @@
         <section class="pg" data-page="sistem" id="pgSistem" aria-label="sistem">
           <div class="pg-h"><h1>sistem</h1><span class="muted small">koneksi, proses, log & config</span><span class="right"><button data-c-reload>↻ muat ulang</button></span></div>
           <div id="connPage"><div class="c-body"></div></div>
+          <div id="webKeys"></div>
           <div id="sysBody"></div>
         </section>
       </main>
@@ -188,6 +191,7 @@
   <dialog id="itemDlg">
     <form id="itemForm" class="newform" method="dialog">
       <h2 id="itemDlgTitle">ubah</h2>
+      <div id="itemMeta" class="item-meta-box small hidden"></div>
       <input type="hidden" name="id" />
       <input type="hidden" name="kind" />
       <label>judul <input name="title" required /></label>
@@ -229,6 +233,7 @@
 
   <dialog id="galleryDlg" class="gallery-dlg" aria-label="Galeri Tema, Layout, dan Mod"></dialog>
   <dialog id="galleryDetailDlg" class="gallery-detail-dlg" aria-label="Detail Tampilan"></dialog>
+  <dialog id="mobileDlg" class="wide mobile-dlg" aria-label="Pralite Mobile dan QR Pairing"></dialog>
   <div id="lookToast" class="look-toast" role="status" aria-live="polite" hidden></div>
   <dialog id="pinDlg">
     <form id="pinForm" class="newform">
@@ -247,6 +252,11 @@
         <button type="submit" id="pinSave" class="primary">simpan PIN</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="provDlg" aria-labelledby="provTitle">
+    <div class="dlg-h"><strong id="provTitle">login provider</strong><span class="right"><button id="provClose">tutup</button></span></div>
+    <div id="provBody" class="prov-body"></div>
   </dialog>
 
   <script type="module" src="app.js"></script>

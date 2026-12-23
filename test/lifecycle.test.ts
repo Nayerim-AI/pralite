@@ -108,10 +108,12 @@ describe("lifecycle notify", () => {
   });
 });
 
-test("formatLifecycleShort: teks singkat untuk grup, tanpa host/PID", () => {
-  expect(formatLifecycleShort()).toContain("berhenti sebentar");
-  expect(formatLifecycleShort({ kind: "first" })).toBe("🟢 Bot nyala.");
-  const clean = formatLifecycleShort({ kind: "clean", stoppedAt: 0, downMs: 12_000, upMs: 1 });
+test("formatLifecycleShort: grup hanya dikabari setelah mati lama, tanpa host/PID", () => {
+  expect(formatLifecycleShort()).toBeUndefined();
+  expect(formatLifecycleShort({ kind: "first" })).toBeUndefined();
+  expect(formatLifecycleShort({ kind: "clean", stoppedAt: 0, downMs: 12_000, upMs: 1 })).toBeUndefined();
+  expect(formatLifecycleShort({ kind: "unclean", lastSeenAt: 0, startedAt: 0, downMs: 30_000 })).toBeUndefined();
+  const clean = formatLifecycleShort({ kind: "clean", stoppedAt: 0, downMs: 300_000, upMs: 1 });
   expect(clean).toStartWith("🟢 Bot nyala lagi");
   const unclean = formatLifecycleShort({ kind: "unclean", lastSeenAt: 0, startedAt: 0, downMs: 600_000 });
   expect(unclean).toContain("mati mendadak");

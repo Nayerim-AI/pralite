@@ -160,10 +160,16 @@ export function formatLifecycleShutdown(o: LifecycleFormatOpts & { startedAt: nu
   return lines.join("\n");
 }
 
-/** teks singkat untuk grup chat (tanpa host/PID/versi): nyala → `prev`, mau berhenti → tanpa `prev` */
-export function formatLifecycleShort(prev?: PreviousLifecycle): string {
-  if (!prev) return "🔴 Bot berhenti sebentar (restart/maintenance) — nanti dikabari kalau sudah nyala lagi.";
-  if (prev.kind === "first") return "🟢 Bot nyala.";
+/** grup hanya dikabari kalau bot mati selama ini (restart/deploy singkat tidak perlu diumumkan) */
+export const GROUP_LIFECYCLE_MIN_DOWN_MS = 2 * 60_000;
+
+/**
+ * teks singkat untuk grup chat (tanpa host/PID/versi), hanya saat nyala lagi setelah mati lama.
+ * undefined = tidak usah kirim apa-apa (mau berhenti, nyala pertama, atau restart singkat).
+ */
+export function formatLifecycleShort(prev?: PreviousLifecycle): string | undefined {
+  if (!prev || prev.kind === "first") return undefined;
+  if (prev.downMs < GROUP_LIFECYCLE_MIN_DOWN_MS) return undefined;
   if (prev.kind === "clean") return `🟢 Bot nyala lagi (berhenti ${formatDuration(prev.downMs)}).`;
   return `🟢 Bot nyala lagi — sebelumnya mati mendadak ±${formatDuration(prev.downMs)}, pesan selama itu mungkin tidak terbaca.`;
 }

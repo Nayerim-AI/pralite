@@ -28,8 +28,20 @@ export interface AuthData {
   opencodeGo?: { key: string };
   /** opsional; default pakai profil OAuth `ant auth login` */
   claude?: { apiKey?: string };
+  /** key pencarian & baca web, diisi dari dashboard (lihat web-keys.ts) */
+  web?: { braveKey?: string; jinaKey?: string };
   discord?: { token: string };
   telegram?: { token: string };
+  /** waktu login terakhir per provider (epoch ms) — lihat stampLogin() */
+  loginAt?: Record<string, number>;
+}
+
+/**
+ * Catat login baru. Proses lain (asisten, worker) membaca auth.json yang sama: jeda karena "login ditolak" dan
+ * daftar model yang di-cache sebelum waktu ini dianggap basi, jadi login dari dashboard berlaku tanpa restart.
+ */
+export function stampLogin(d: AuthData, provider: string) {
+  d.loginAt = { ...d.loginAt, [provider]: Date.now() };
 }
 
 export class AuthStore {

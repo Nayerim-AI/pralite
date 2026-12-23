@@ -3,7 +3,7 @@
 Agent harness ringan (TypeScript + Bun) terinspirasi Hermes Agent & OpenClaw:
 goals, watcher, follow-up, `.beads` bawaan + kanban, memori agen berbatas, dan dashboard monitoring.
 
-Versi sekarang: **0.15.0** — lihat [CHANGELOG.md](CHANGELOG.md). Cek versi terpasang: `bun src/cli.ts version`.
+Versi sekarang: **0.16.0** — lihat [CHANGELOG.md](CHANGELOG.md). Cek versi terpasang: `bun src/cli.ts version`.
 
 ## Mulai
 
@@ -15,6 +15,8 @@ bun run demo                      # demo tanpa API key → http://127.0.0.1:1879
 claude auth login --claudeai     # provider utama, pakai langganan Claude
 bun src/cli.ts login claude       # OAuth Claude Console via `ant auth login` (atau --key / env ANTHROPIC_API_KEY)
 bun src/cli.ts providers
+
+# ChatGPT, Claude, dan OpenCode Go juga bisa login dari dashboard: tombol "login" di samping pilihan model
 
 # jalankan di workspace proyek yang mau dikerjakan agen
 bun src/cli.ts serve -w <folder-proyek>              # dashboard http://127.0.0.1:18790
@@ -41,6 +43,18 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Dashboard** | KPI, goals (progres, budget, biaya, profile), aktivitas live (SSE), kanban, runs + transkrip (+ cache hit & biaya), follow-up, memori 3 lapis, alokasi context & pemakaian 24 jam. |
 
 Catatan asisten terpisah dari memori preferensi. Di chat, kamu bisa bilang “cari catatan Wi-Fi kantor”, “ubah isi catatan Wi-Fi kantor”, atau “hapus catatan Wi-Fi kantor”. Pencarian mencocokkan kata kunci di judul, isi, dan tag; catatan yang dihapus tidak muncul lagi.
+
+### Login provider dari dashboard
+
+Tombol **login** di samping pilihan model membuka status semua provider dan cara masuknya:
+
+| Provider | Caranya |
+|---|---|
+| ChatGPT | Buka tautan → setujui → browser pindah ke `http://127.0.0.1:1455/…`. Kalau dashboard dibuka dari komputer lain, halaman itu memang gagal dimuat: salin alamatnya dari address bar, tempel di dashboard. |
+| Claude (langganan) | Buka tautan → setujui → tempel kode yang ditampilkan. Butuh CLI `claude` terpasang di server. |
+| OpenCode Go, Claude Console | Isi API key. Key diuji dulu; yang ditolak tidak disimpan. |
+
+Login berlaku tanpa restart, termasuk untuk `pralite assistant`. Provider hanya dipakai kalau ada di `provider.order`. Key yang diatur lewat env (`OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`) tetap menang dan diubah di server. Login OAuth Claude Console (`ant`), Telegram, Discord, dan WhatsApp masih lewat CLI. Di jaringan yang tidak terenkripsi, buka dashboard lewat VPN/SSH tunnel sebelum mengisi API key.
 
 ### Memori retrieval dan instruksi terpin
 
@@ -162,7 +176,25 @@ pralite logout whatsapp                        # hapus sesi lokal
 - Teks saja untuk sekarang; voice note/gambar dibalas "kirim sebagai teks".
 - **Grup**: masukkan bot ke grup, lalu isi `whatsapp.allowGroups` dengan ID grupnya (`1203…@g.us`, daftar grup tempat bot berada tampil di kartu WhatsApp halaman sistem). Semua anggota grup bisa bertanya, tapi bot **hanya menjawab kalau di-@mention atau pesannya di-reply** (reply ke pesan anggota lain sambil tag bot → isi pesan yang dibalas ikut terbaca; mention anggota dibaca sebagai nama dan `@Nama` di balasan jadi mention), dan memakai profile `grup`: tanya-jawab + web, plus **reminder, todo, dan catatan milik grup itu sendiri** (reminder dikirim ke grup, tanpa follow-up berulang). Tiap grup terisolasi: grup tidak bisa melihat/mengubah item pribadi pemilik atau grup lain, dan `/today`, `/todo`, serta agenda asisten pribadi tidak menampilkan item grup. Prompt grup tanpa memori, knowledge base, atau info server pemilik. `/today` & `/todo` tidak berlaku di grup.
 - **Memori grup**: tiap grup punya memori sendiri (tool `group_memory`, maks 1.500 karakter) — fakta tahan lama tentang grup itu (nama tim, siapa pegang apa, keputusan) yang selalu ikut di prompt grup tersebut. Terpisah dari memori pribadi pemilik dan dari grup lain. Minta saja: "@bot inget ya, Budi pegang desain".
-- **Notif nyala/mati**: saat asisten nyala, mau berhenti, atau ketahuan sempat mati mendadak, `whatsapp.allowNumbers` dikabari (teks lengkap; matikan dengan `whatsapp.notifyLifecycle: false`). Grup ikut dapat kabar singkat ("🟢 Bot nyala lagi" / "🔴 Bot berhenti sebentar") kalau `whatsapp.notifyLifecycleGroups: true`. Notif mati mendadak baru terkirim saat bot nyala lagi.
+- **Atur mode per grup dari dashboard**: halaman **sistem** → kartu WhatsApp → daftar grup; tiap grup bisa dipilih *ikut config*, *aktif*, *observe*, atau *mati*. Berlaku langsung tanpa restart, disimpan di `~/.pralite/wa-groups.json` dan menimpa `allowGroups`/`observeGroups`/`autoGroups`. Di kartu yang sama, **Jatah harian** mengatur `groupDigestPerDay` dan `groupActivePerDay` tanpa restart (`~/.pralite/wa-limits.json`; kosongkan = ikut config). Tiap grup aktif juga punya kolom **tanya/hari** sendiri di daftar grup: kosong = ikut `groupActivePerDay`, 0 = tanpa batas.
+- **Mode observe (bot diam, merangkum lewat chat pribadi)**: grup di `whatsapp.observeGroups` — atau grup mana pun yang anggotanya ada nomor `allowNumbers` (otomatis, tanpa daftar ID; matikan dengan `whatsapp.autoGroups: false`) — dilayani dalam mode observe: bot **tidak pernah bicara di grup itu** (yang me-mention bot dibalas lewat chat pribadi — teks setelah mention dianggap permintaan, kosong = rangkuman; reminder/notif ke grup ditolak), hanya mencatat obrolan. Grup tanpa pemilik tetap ditolak.
+- **Catatan & rangkuman grup**: semua pesan di grup yang dilayani (aktif maupun observe) dicatat (tabel `group_log`, media jadi penanda `[gambar]`, pesan ditarik ikut terhapus, disimpan `whatsapp.groupLogDays` hari, default 30). Rangkuman dibuat **hanya saat diminta**, dengan model ringkasan (`models.summarize`):
+  - pemilik: tanya biasa di chat pribadi (Telegram/WhatsApp) — "ada apa di grup qzi-chiron?", "rangkum grup dari kemarin" (tool `group_digest`);
+  - anggota grup yang nomornya **tidak** di `allowNumbers`: boleh chat pribadi ke bot dalam **mode terbatas** — hanya rangkuman grup yang dia ikuti, tanpa tool lain/memori pemilik, maks `whatsapp.groupDigestPerDay` kali per hari (default 20; 0 = matikan; saat sisa ≤ 2 bot memberi tahu sisanya). Ikut beberapa grup → bot menanyakan grup yang mana.
+  - Tanpa rentang ("kemarin", "3 jam", "hari ini", "seminggu"), rangkuman dimulai sejak peminta terakhir bicara di grup itu atau rangkuman terakhirnya.
+  - Di grup aktif, obrolan sejak bot terakhir dipanggil (maks 15 pesan, 3 jam) ikut sebagai konteks saat bot di-mention.
+  - Di grup aktif, bot juga tahu nama & jumlah anggota grup ("disini ada siapa aja?") dan bisa tanya/rangkum isi obrolan grup itu sendiri lewat `group_digest` (hanya grup tempat ia ditanya).
+  - Grup aktif: balasan tidak men-tag penanya (sudah mengutip pesannya); kalau model memilih tidak menjawab, bot cuma memberi reaksi 👍; batas `whatsapp.groupActivePerDay` pertanyaan per grup per hari (default 150, pemilik tidak dihitung; 0 = tanpa batas). OTP/PIN/password/token yang ditempel di grup disensor sebelum dicatat atau dikirim ke model.
+  - Bot mencatat isi obrolan grup: beri tahu anggota grup bahwa ada bot di sana.
+  - **Tanya isi grup**: selain rangkuman, bisa tanya langsung ("kapan deploy?", "link figma yang dikirim Budi kemarin") — dijawab hanya dari catatan grup (pemilik lewat `group_digest` dengan `question`; anggota cukup chat pertanyaannya).
+  - **Media**: voice note tercatat sebagai `[voice note M:SS]` (belum ditranskrip), dokumen sebagai `[file: nama]`, gambar dideskripsikan singkat oleh model (`[gambar: …]`, maks `whatsapp.groupImagesPerDay` gambar per grup per hari, default 30; 0 = matikan).
+  - **Grup yang belum dilayani** tetap dicatat diam-diam (`whatsapp.logAllGroups`, default aktif): bot tidak membalas, tanpa deskripsi gambar & ringkasan harian, anggota belum bisa minta rangkumannya — tapi begitu grup dinyalakan (aktif/observe), riwayat beberapa hari terakhir sudah ada. Set mode "mati" di dashboard (atau `logAllGroups: false`) supaya tidak dicatat sama sekali.
+  - **Ringkasan harian**: tiap hari (≥ 1 jam lewat tengah malam) hari yang sudah lewat diringkas & disimpan (`group_day`, `whatsapp.groupSummaryDays`, default 180 hari; 0 = matikan) — rangkuman/tanya rentang panjang memakai ringkasan ini, jadi bisa melewati batas `groupLogDays`.
+  - **Kiriman otomatis (opt-in)**: anggota chat **otomatis on** → bot DM rangkuman saat ada yang menyebut/membalas dia, atau dia ketinggalan ≥ `whatsapp.groupAutoMin` pesan (default 15); **pantau kata1, kata2** → DM saat kata itu dibahas. Dikirim setelah obrolan reda `whatsapp.groupQuietMin` menit (default 45), maks `whatsapp.groupAutoPerDay` per orang per hari (default 2; 0 = matikan), tidak di jam tenang `whatsapp.groupQuietHours` (default `[22, 7]`). Pemilik (`allowNumbers`) otomatis dapat alert "ada yang nyebut kamu" ke chat notifikasinya.
+  - **Privasi anggota** (chat pribadi ke bot): **data aku** (apa yang disimpan), **jangan catat aku** (hapus pesan lama + berhenti mencatat), **catat aku lagi**, **hapus data aku**. Ketik **halo**/**bantuan** untuk daftar perintah.
+  - Saat bot dimasukkan ke grup baru, pemilik dikabari (beserta mode grupnya).
+  - Rangkuman/jawaban bot yang diteruskan atau ditempel ulang ke grup, serta notif nyala/mati bot, tidak ikut dirangkum.
+- **Notif nyala/mati**: saat asisten nyala, mau berhenti, atau ketahuan sempat mati mendadak, `whatsapp.allowNumbers` dikabari (teks lengkap; matikan dengan `whatsapp.notifyLifecycle: false`). Grup ikut dapat kabar singkat ("🟢 Bot nyala lagi") kalau `whatsapp.notifyLifecycleGroups: true` — hanya kalau bot sempat mati ≥ 2 menit (restart/deploy singkat tidak diumumkan). Notif mati mendadak baru terkirim saat bot nyala lagi.
 - **Gambar** (chat pribadi & grup): foto/gambar yang dikirim ikut dilihat model (Claude API, ChatGPT, Claude Code CLI; OpenCode Go hanya teks). Di grup, foto yang dikirim tanpa tag ikut terlampir kalau pengirimnya men-tag bot dalam ±3 menit (album lalu "@bot simpan ini"), dan reply ke foto sambil tag juga melampirkan foto itu. Gambar disimpan di `<dataDir>/media` (600) dan bisa ditempel ke catatan (`note_add`/`note_update` `images`) lalu dikirim ulang dengan `image_send`. Hemat token: hanya gambar dari 3 pesan user terakhir (maks 4) yang dikirim ke model; gambar lama cukup jadi penanda teks `[gambar terlampir: img_…]`. Maks 5 MB & 4 gambar per pesan.
 
 ### Akses per channel
@@ -256,6 +288,17 @@ Sekali sehari tiap proses membersihkan DB-nya sendiri: percakapan agen (isi lang
 Tool web dibatasi 40 panggilan per run, dan panggilan yang sama persis (kata kunci / URL yang sama) ditolak setelah 2 kali.
 
 Agen mendapat blok `# SISTEM PRALITE` di prompt: lokasi kode yang sedang berjalan, versi/branch, sifat workspace (folder proyek atau folder data saja), dan peringatan kalau kode di disk sudah berbeda dari yang dimuat proses (perlu restart). Dengan begitu agen tidak perlu menebak path.
+
+### Pencarian web: Brave dan Jina
+
+Tanpa pengaturan apa pun, `web_search` memakai Bing (gratis, tapi sering kosong untuk kata kunci tertentu). Supaya lebih bisa diandalkan, isi key di dashboard → **sistem** → **pencarian web**:
+
+| Layanan | Dipakai untuk | Biaya |
+|---|---|---|
+| [Brave Search](https://api-dashboard.search.brave.com/app/keys) | mesin cari utama | per pencarian, dari kredit Brave |
+| [Jina Reader](https://jina.ai/api-key/) | membaca halaman yang kosong / menolak bot; mesin cari cadangan | per token (pencarian minimal 10.000 token) |
+
+Urutannya Brave → Jina → Bing, dan yang tidak punya key dilewati. Key diuji sebelum disimpan di `~/.pralite/auth.json` dan berlaku tanpa restart. Kata kunci pencarian dan alamat halaman yang dibaca ulang dikirim ke layanan yang key-nya kamu isi. Untuk mengubah urutan, atur `tools.web.search` di config: `"brave"` atau `"jina"` (dicoba lebih dulu), `"bing"` atau `"searxng"` (hanya itu).
 
 ## Akses dari jaringan (token)
 

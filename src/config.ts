@@ -25,6 +25,8 @@ export interface Config {
     pin?: string;
     /** nama host tambahan yang diizinkan tanpa token (anti DNS rebinding) */
     allowedHosts: string[];
+    /** percaya header CF-Connecting-IP / X-Real-IP jika koneksi berasal dari loopback (Cloudflare Tunnel / Nginx lokal) */
+    trustProxy?: boolean;
   };
   /** bot Discord: token dari env DISCORD_BOT_TOKEN atau `pralite login discord` */
   discord: {
@@ -56,6 +58,36 @@ export interface Config {
      * Siapa pun di grup itu bisa bertanya, tapi bot hanya menjawab kalau di-@mention. Profile default: `grup`.
      */
     allowGroups: string[];
+    /**
+     * grup mode observe: bot diam total (mention diabaikan), hanya mencatat obrolan untuk rangkuman lewat chat pribadi.
+     * Menimpa allowGroups. ID grup `1203…@g.us` atau angkanya saja.
+     */
+    observeGroups?: string[];
+    /**
+     * grup yang ada nomor allowNumbers di dalamnya otomatis dilayani dalam mode observe, tanpa didaftarkan. Default aktif.
+     * Grup tanpa pemilik tetap ditolak.
+     */
+    autoGroups?: boolean;
+    /** catatan obrolan grup disimpan berapa hari (default 7) */
+    groupLogDays?: number;
+    /** batas rangkuman grup per hari untuk anggota grup yang nomornya tidak di allowNumbers (default 5; 0 = matikan) */
+    groupDigestPerDay?: number;
+    /** rangkuman otomatis (opt-in anggota): kirim kalau ada ≥ sekian pesan baru dari orang lain sejak dia terakhir nyimak (default 15) */
+    groupAutoMin?: number;
+    /** rangkuman otomatis baru dikirim setelah obrolan reda sekian menit (default 45) */
+    groupQuietMin?: number;
+    /** maks rangkuman otomatis per orang per hari (default 2; 0 = matikan fitur otomatis & alert) */
+    groupAutoPerDay?: number;
+    /** jam tenang [mulai, selesai] (jam lokal) — tidak ada kiriman otomatis (default [22, 7]) */
+    groupQuietHours?: [number, number];
+    /** rangkuman harian per grup disimpan sekian hari (default 90; 0 = tidak membuat rangkuman harian) */
+    groupSummaryDays?: number;
+    /** gambar di grup dideskripsikan model (supaya ikut terangkum); maks per grup per hari (default 30; 0 = matikan) */
+    groupImagesPerDay?: number;
+    /** catat juga grup yang belum dilayani (bot diam, tanpa deskripsi gambar/ringkasan harian) → riwayat sudah ada saat grup dinyalakan; pengaturan dashboard "mati" = tidak dicatat */
+    logAllGroups?: boolean;
+    /** batas pertanyaan ke bot per grup aktif per hari (pemilik tidak dihitung); 0 = tanpa batas */
+    groupActivePerDay?: number;
     /** notif lifecycle asisten ke allowNumbers (teks lengkap: nyala, mau berhenti, mati mendadak). Default aktif */
     notifyLifecycle?: boolean;
     /** notif singkat ke allowGroups saat bot nyala / mau berhenti (berguna kalau anggota grup mengandalkan bot). Default mati */
@@ -179,8 +211,8 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
   telegram: { allowUsers: [], allowChats: [], notifyLifecycle: true },
-  whatsapp: { allowNumbers: [], allowGroups: [], enabled: true },
-  assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 20, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19, nagEveryMin: 10, nagMax: 3 },
+  whatsapp: { allowNumbers: [], allowGroups: [], observeGroups: [], autoGroups: true, groupLogDays: 30, groupDigestPerDay: 20, groupAutoMin: 15, groupQuietMin: 45, groupAutoPerDay: 2, groupQuietHours: [22, 7], groupSummaryDays: 180, groupImagesPerDay: 30, logAllGroups: true, groupActivePerDay: 150, enabled: true },
+  assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 40, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19, nagEveryMin: 10, nagMax: 3 },
   pricing: DEFAULT_PRICING,
   provider: {
     order: ["claude-code", "claude"],

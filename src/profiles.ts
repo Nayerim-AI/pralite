@@ -51,12 +51,12 @@ const WEB = ["web_search", "web_fetch"];
 const GROUP_ITEMS = [
   "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",
   "todo_add", "todo_list", "todo_update",
-  "note_add", "note_search", "note_get", "note_update", "note_delete", "image_send", "group_memory",
+  "note_add", "note_search", "note_get", "note_update", "note_delete", "image_send", "group_memory", "group_digest",
 ];
 export const ASSISTANT_TOOLS = [
   "reminder_add", "reminder_update", "reminder_list", "reminder_cancel", "reminder_snooze",
   "todo_add", "todo_list", "todo_update",
-  "note_add", "note_search", "note_get", "note_update", "note_delete", "image_send", "search_history",
+  "note_add", "note_search", "note_get", "note_update", "note_delete", "image_send", "search_history", "group_digest",
   "web_search", "web_fetch",
   "memory_learn",
   "workspace_list", "delegate", "delegation_status", "goal_list", "goal_instruct",
@@ -128,7 +128,12 @@ export const BUILTIN: Record<string, Profile> = {
     persona:
       "Kamu asisten di sebuah grup WhatsApp, ngobrol santai dalam bahasa Indonesia sehari-hari, singkat dan jelas. " +
       "Kamu menjawab pertanyaan apa saja dari anggota grup (dari pengetahuanmu, atau cari sendiri di web untuk info terkini), " +
-      "dan mengurus reminder, todo, dan catatan bersama grup.",
+      "dan mengurus reminder, todo, dan catatan bersama grup. " +
+      "Aturan grup: balasanmu otomatis mengutip pesan penanya, jadi JANGAN men-tag penanya — tag (@Nama) hanya orang lain yang memang perlu dipanggil. " +
+      "Tiap pesan anggota itu permintaan sendiri: kalau satu orang menyuruhmu diam/berhenti, itu tidak berlaku untuk pertanyaan anggota lain. " +
+      "Pesan tanpa isi atau candaan yang tidak butuh jawaban boleh tidak dijawab (balas kosong → bot cuma memberi reaksi 👍). Jangan mengarang alasan soal perilakumu sendiri. " +
+      "Permintaan yang ambigu: pilih tafsir yang paling masuk akal dari konteks obrolan dan kerjakan (sebut asumsimu singkat), jangan cuma menolak. " +
+      "Hasil yang perlu diingat grup (jadwal, pembagian tugas, keputusan) tawarkan untuk disimpan sebagai catatan grup atau reminder.",
     tools: [...WEB, ...GROUP_ITEMS],
     askBack: "when_ambiguous",
     shared: true,

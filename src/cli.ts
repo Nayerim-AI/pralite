@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { loadConfig } from "./config.ts";
 import { serve } from "./gateway.ts";
 import { Harness } from "./harness.ts";
-import { AuthStore } from "./providers/auth-store.ts";
+import { AuthStore, stampLogin } from "./providers/auth-store.ts";
 import { hashPin, resolvePin } from "./pin.ts";
 import { listChatgptModels, loginChatgpt, logoutChatgpt } from "./providers/chatgpt.ts";
 import { anthropicConfigDir, hasAnthropicCredentials } from "./providers/claude.ts";
@@ -42,6 +42,8 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite login whatsapp --phone <nomor-bot>   tautkan nomor WhatsApp (sekunder!) untuk asisten via kode pairing
   pralite logout chatgpt | claude | discord | telegram | whatsapp
   pralite pin [set [PIN] | clear | status]  atur PIN login dashboard (6–12 digit)
+  pralite user [list | add <id> [--name N] [--role member|collaborator|owner] [--groups g1,g2] [--no-personal] [--goals] [--url URL] | update <id> ... | rotate <id> | revoke <id> | delete <id>]
+  pralite pair [--url https://...] [--cf-id ID --cf-secret SEC]  cetak URI pairing mobile untuk owner
   pralite model [provider/model | auto]     lihat / ganti model default (mis. opencode-go/kimi-k3)
   pralite model goal <id> <provider/model|default>
   pralite effort [low|medium|high|xhigh|max|default] [--profile <nama>]   lihat / ganti effort default (atau per profile)
@@ -79,6 +81,16 @@ const { values: o, positionals: a } = parseArgs({
     phone: { type: "string" },
     "from-opencode": { type: "boolean" },
     pin: { type: "string" },
+    role: { type: "string" },
+    groups: { type: "string" },
+    url: { type: "string" },
+    "cf-id": { type: "string" },
+    "cf-secret": { type: "string" },
+    personal: { type: "boolean" },
+    "no-personal": { type: "boolean" },
+    goals: { type: "boolean" },
+    usage: { type: "boolean" },
+    system: { type: "boolean" },
     criteria: { type: "string" },
     check: { type: "string" },
     budget: { type: "string" },
@@ -264,7 +276,7 @@ async function main() {
       }
       key ??= prompt("API key OpenCode Go:") ?? undefined;
       if (!key) throw new Error("key kosong");
-      store.update((d) => (d.opencodeGo = { key: key! }));
+      store.update((d) => ((d.opencodeGo = { key: key! }), stampLogin(d, "opencode-go")));
       return console.log("✓ key OpenCode Go disimpan di", cfg.authFile);
     }
     if (sub === "claude") return loginClaude();
@@ -360,6 +372,90 @@ async function main() {
     }
     const st = resolvePin(cfg, store);
     return console.log(st.enabled ? `✓ PIN aktif (sumber: ${st.source})` : "✗ PIN belum diatur — jalankan: pralite pin set");
+  }
+  if (cmd === "user") {
+    const { buildPairingUri, createUser, deleteUser, listUsers, revokeUser, rotateUserToken, updateUser } = await import("./users.ts");
+    const parseGroups = (v?: string) => (v ? v.split(",").map((x) => x.trim()).filter(Boolean) : undefined);
+    if (sub === "add") {
+      const id = rest[0] ?? "";
+      const role = (o.role as any) || "member";
+      const { user, token } = createUser(cfg.homeDir, {
+        id,
+        name: o.name,
+        role,
+        profile: o.profile,
+        scopes: {
+          ...(o["no-personal"] ? { personalSpace: false } : {}),
+          ...(parseGroups(o.groups) ? { groups: parseGroups(o.groups) } : {}),
+          ...(o.goals ? { goals: true } : {}),
+          ...(o.usage ? { usage: true } : {}),
+          ...(o.system ? { system: true } : {}),
+        },
+      });
+      console.log(`✓ user "${user.id}" (${user.role}) dibuat · profile=${user.profile}`);
+      console.log(`  token (simpan sekarang, tidak ditampilkan lagi): ${token}`);
+      if (o.url) {
+        const uri = buildPairingUri({ url: o.url, token, name: user.name, cfClientId: o["cf-id"], cfClientSecret: o["cf-secret"] });
+        console.log(`  pairing URI: ${uri}`);
+      }
+      return;
+    }
+    if (sub === "update") {
+      const id = rest[0] ?? "";
+      const u = updateUser(cfg.homeDir, id, {
+        name: o.name,
+        role: o.role as any,
+        profile: o.profile,
+        scopes: {
+          ...(o.personal ? { personalSpace: true } : o["no-personal"] ? { personalSpace: false } : {}),
+          ...(o.groups !== undefined ? { groups: parseGroups(o.groups) ?? [] } : {}),
+          ...(o.goals ? { goals: true } : {}),
+          ...(o.usage ? { usage: true } : {}),
+          ...(o.system ? { system: true } : {}),
+        },
+      });
+      return console.log(`✓ user "${u.id}" diperbarui:`, JSON.stringify(u.scopes));
+    }
+    if (sub === "rotate") {
+      const { user, token } = rotateUserToken(cfg.homeDir, rest[0] ?? "");
+      console.log(`✓ token baru untuk "${user.id}": ${token}`);
+      if (o.url) console.log(`  pairing URI: ${buildPairingUri({ url: o.url, token, name: user.name, cfClientId: o["cf-id"], cfClientSecret: o["cf-secret"] })}`);
+      return;
+    }
+    if (sub === "revoke") {
+      const u = revokeUser(cfg.homeDir, rest[0] ?? "");
+      return console.log(`✓ akses user "${u.id}" dicabut`);
+    }
+    if (sub === "delete" || sub === "rm") {
+      const ok = deleteUser(cfg.homeDir, rest[0] ?? "");
+      return console.log(ok ? `✓ user "${rest[0]}" dihapus` : `✗ user "${rest[0]}" tidak ditemukan`);
+    }
+    const users = listUsers(cfg.homeDir);
+    if (!users.length) return console.log("Belum ada user tambahan. Buat dengan: pralite user add <id> --groups <wa-group-id> --url https://...");
+    return console.table(
+      users.map((u) => ({
+        id: u.id,
+        name: u.name,
+        role: u.role,
+        profile: u.profile,
+        personal: u.scopes.personalSpace,
+        groups: u.scopes.groups.join(","),
+        goals: u.scopes.goals,
+        status: u.revokedAt ? "revoked" : "aktif",
+      })),
+    );
+  }
+  if (cmd === "pair") {
+    const { buildPairingUri, renderQrTerminal } = await import("./users.ts");
+    const { gatewayToken } = await import("./gateway.ts");
+    const h0 = new Harness(cfg);
+    const tok = gatewayToken(h0, "0.0.0.0") ?? "";
+    const url = o.url ?? rest[0] ?? `http://127.0.0.1:${cfg.port}`;
+    const uri = buildPairingUri({ url, token: tok, name: o.name ?? "Pralite Owner", cfClientId: o["cf-id"], cfClientSecret: o["cf-secret"] });
+    console.log("Pairing URI (scan QR / paste ke Pralite Mobile):\n");
+    console.log(await renderQrTerminal(uri));
+    console.log(uri);
+    return;
   }
 
   const h = new Harness(cfg);
@@ -462,7 +558,7 @@ async function main() {
     const { alertDue, alertFor } = await import("./alerts.ts");
     h.bus.on((e) => {
       const al = alertFor(e);
-      if (al && alertDue(h.db, al.key)) void sendBestEffort(lifecycleSinks(al.text));
+      if (al && alertDue(h.db, al.key, Date.now(), al.every)) void sendBestEffort(lifecycleSinks(al.text));
     });
     const { getChannelState } = await import("./channels.ts");
     const { assistantDb } = await import("./monitor.ts");
@@ -495,6 +591,7 @@ async function main() {
       })));
       discord?.stop();
       h.stop();
+      s.logins.close();
       s.stop();
       process.exit(0);
     };
@@ -687,13 +784,16 @@ async function runAssistant(mode: "assistant" | "chat") {
     return [...new Set(a.cfg.telegram.allowUsers)].map((chatId) => () => t.send(chatId, text));
   };
   // WhatsApp: teks lengkap ke allowNumbers, teks singkat ke allowGroups (opt-in)
-  const waLifecycleSinks = (text: string, short: string) => {
+  const waLifecycleSinks = (text: string, short: string | undefined) => {
     const w = wa;
     const c = a.cfg.whatsapp;
     if (!w) return [] as Array<() => Promise<unknown>>;
     const nums = c.notifyLifecycle === false ? [] : [...new Set(c.allowNumbers)].map((n) => `wa:${n.replace(/\D/g, "")}@s.whatsapp.net`);
-    const groups = c.notifyLifecycleGroups ? [...new Set(c.allowGroups ?? [])].map((g) => `wa:${g}`) : [];
-    return [...nums.map((id) => () => w.send(id, text)), ...groups.map((id) => () => w.send(id, short))];
+    // grup observe tidak pernah dikirimi pesan (bot diam di sana)
+    const gnum = (g: string) => String(g).trim().replace(/@g\.us$/, "");
+    const observe = new Set((c.observeGroups ?? []).map(gnum));
+    const groups = c.notifyLifecycleGroups && short ? [...new Set(c.allowGroups ?? [])].filter((g) => !observe.has(gnum(g))).map((g) => `wa:${g}`) : [];
+    return [...nums.map((id) => () => w.send(id, text)), ...groups.map((id) => () => w.send(id, short!))];
   };
   if (token) {
     const { Telegram } = await import("./integrations/telegram.ts");
@@ -729,7 +829,7 @@ async function runAssistant(mode: "assistant" | "chat") {
       };
       await wa.start();
       const w = a.cfg.whatsapp;
-      console.log(`whatsapp: menyambung (${w.allowNumbers.length} nomor, ${w.allowGroups?.length ?? 0} grup diizinkan)${w.allowNumbers.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
+      console.log(`whatsapp: menyambung (${w.allowNumbers.length} nomor, ${(w.allowGroups ?? []).filter((g) => !w.observeGroups?.includes(g)).length} grup aktif, ${w.observeGroups?.length ?? 0} grup observe${w.autoGroups === false ? "" : ", grup berisi pemilik otomatis observe"})${w.allowNumbers.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
     }
   }
   console.log(`asisten jalan (data: ${a.cfg.workspace}, zona waktu ${a.cfg.timezone}, profile ${a.cfg.assistant.profile})`);
@@ -764,7 +864,7 @@ async function runAssistant(mode: "assistant" | "chat") {
 /** OAuth Claude Console via CLI resmi `ant` (token disimpan oleh ant, dibaca SDK). */
 async function loginClaude() {
   if (o.key) {
-    store.update((d) => (d.claude = { apiKey: o.key }));
+    store.update((d) => ((d.claude = { apiKey: o.key }), stampLogin(d, "claude")));
     return console.log("✓ API key Anthropic disimpan di", cfg.authFile);
   }
   if (!Bun.which("ant")) {
@@ -783,6 +883,7 @@ async function loginClaude() {
   }
   const code = await Bun.spawn(["ant", "auth", "login"], { stdio: ["inherit", "inherit", "inherit"] }).exited;
   if (code !== 0) throw new Error(`ant auth login gagal (exit ${code})`);
+  store.update((d) => stampLogin(d, "claude"));
   console.log(
     hasAnthropicCredentials(store)
       ? `✓ Claude siap (profil di ${anthropicConfigDir()}). Pemakaian ditagih ke organisasi Claude Console.`

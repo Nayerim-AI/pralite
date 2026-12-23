@@ -23,21 +23,31 @@ export type ItemKind = "reminder" | "todo" | "note";
 export type ItemStatus = "pending" | "sending" | "sent" | "done" | "cancelled";
 
 /**
- * Lingkup daftar item: `{ chat }` = hanya milik chat bersama itu (grup), "private" = milik pemilik (tanpa item grup),
- * undefined = semua (dashboard, pengiriman).
+ * Lingkup daftar item:
+ * - `{ chat }` = hanya milik chat tertentu (grup WA `wa:...@g.us` atau ruang pribadi user `usr:<id>`)
+ * - `{ chats }` = beberapa chat tertentu sekaligus (mis. ruang pribadi user + grup yang diizinkan)
+ * - `"private"` = milik pemilik utama (tanpa item grup & tanpa item user non-owner)
+ * - `undefined` = semua (dashboard owner, pengiriman scheduler).
  */
-export type ItemScope = { chat: string } | "private" | undefined;
+export type ItemScope = { chat: string } | { chats: string[] } | "private" | undefined;
 /** chat bersama (grup WhatsApp): itemnya terpisah dari milik pemilik */
 export const isSharedChat = (chatId: string | null | undefined) => /^wa:[\d-]+@g\.us$/.test(chatId ?? "");
+/** ruang pribadi user non-owner (`usr:<id>`): itemnya terpisah dari milik pemilik & user lain */
+export const isUserSpaceChat = (chatId: string | null | undefined) => /^usr:[a-z0-9][a-z0-9_-]{1,31}$/.test(chatId ?? "");
 function scopeSql(s: ItemScope): [string, string[]] {
   if (!s) return ["", []];
-  if (s === "private") return [" AND (chat_id IS NULL OR chat_id NOT LIKE 'wa:%@g.us')", []];
+  if (s === "private") return [" AND (chat_id IS NULL OR (chat_id NOT LIKE 'wa:%@g.us' AND chat_id NOT LIKE 'usr:%'))", []];
+  if ("chats" in s) {
+    if (!s.chats.length) return [" AND 1=0", []];
+    return [` AND chat_id IN (${s.chats.map(() => "?").join(",")})`, [...s.chats]];
+  }
   return [" AND chat_id = ?", [s.chat]];
 }
 /** item boleh diakses dari lingkup ini? */
 export function inScope(it: { chat_id: string | null }, s: ItemScope): boolean {
   if (!s) return true;
-  if (s === "private") return !isSharedChat(it.chat_id);
+  if (s === "private") return !isSharedChat(it.chat_id) && !isUserSpaceChat(it.chat_id);
+  if ("chats" in s) return it.chat_id != null && s.chats.includes(it.chat_id);
   return it.chat_id === s.chat;
 }
 

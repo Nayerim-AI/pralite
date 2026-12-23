@@ -8,6 +8,7 @@
  *   harus sama dengan host dashboard.
  * - Anti DNS rebinding: tanpa autentikasi, header Host harus loopback / host yang diizinkan.
  */
+import { setGroupSetting, setWaLimits, type GroupSetting } from "./wa-groups.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 import type { BeadStatus } from "./beads.ts";
@@ -17,13 +18,19 @@ import type { Harness } from "./harness.ts";
 import { renderLoginPage } from "./login-page.ts";
 import { VERSION } from "./version.ts";
 import {
-  assistantDb, assistantItems, assistantModelInfo, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, delegationsReport, itemAction, outboxList, overview, setAssistantModel, systemEvents, systemInfo,
+  assistantDb, assistantItems, assistantModelInfo, chatLabel, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, delegationsReport, ForbiddenError, itemAction, outboxList, overview, setAssistantModel, systemEvents, systemInfo,
 } from "./monitor.ts";
+import {
+  allowedChatIds, buildPairingUri, createUser, deleteUser, listUsers, MASTER_OWNER_ACTOR, renderQrSvg, revokeUser, rotateUserToken, updateUser, verifyUserToken, type AuthActor,
+} from "./users.ts";
+import { handleOtaAsset, handleOtaManifest, readLocalOtaStatus, syncOtaFromGithub, pickMobileRelease } from "./mobile-ota.ts";
 import { beadSteps, changedFiles, fileDiff, goalHasil, readWorkspaceFile } from "./notebook.ts";
 import { checkPin, hashPin, LoginRateLimiter, resolvePin, sameText, signSessionCookie, verifySessionCookie } from "./pin.ts";
 import { updateProfileDelegate, updateProfileModels } from "./profiles.ts";
 import { routingReport, setChannelProfile } from "./assistant/routing.ts";
 import { AuthStore } from "./providers/auth-store.ts";
+import { clearWebKey, parseWebKeyId, saveWebKey, webKeysReport } from "./web-keys.ts";
+import { ProviderLogins } from "./providers/login.ts";
 import { runCalls, runMessages, usageReport, usageRuns } from "./usage.ts";
 import { parsePick, pickToString } from "./providers/index.ts";
 import {
@@ -112,6 +119,57 @@ function gatewaySecret(h: Harness, token?: string): string {
 }
 
 const STARTED_AT = Date.now();
+
+interface MobileLatestCache {
+  at: number;
+  data: {
+    version: string;
+    tag: string;
+    apkUrl: string | null;
+    apkName: string | null;
+    apkSize: number | null;
+    releaseUrl: string;
+    notes: string;
+    publishedAt: string | null;
+  } | null;
+}
+let mobileLatestCache: MobileLatestCache | null = null;
+
+async function fetchMobileLatest(forceRefresh = false): Promise<MobileLatestCache["data"]> {
+  if (!forceRefresh && mobileLatestCache && Date.now() - mobileLatestCache.at < 5 * 60_000) {
+    return mobileLatestCache.data;
+  }
+  const repo = process.env.PRALITE_MOBILE_REPO?.trim() || "Nayerim-AI/pralite";
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": `pralite/${VERSION}`,
+  };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=15`, {
+    headers,
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
+  const releases = (await res.json()) as any[];
+  const hit = pickMobileRelease(releases);
+  if (!hit) {
+    mobileLatestCache = { at: Date.now(), data: null };
+    return null;
+  }
+  const { rel, apk, version } = hit;
+  const data: NonNullable<MobileLatestCache["data"]> = {
+    version,
+    tag: String(rel.tag_name),
+    apkUrl: apk?.browser_download_url ?? null,
+    apkName: apk?.name ?? null,
+    apkSize: typeof apk?.size === "number" ? apk.size : null,
+    releaseUrl: String(rel.html_url ?? ""),
+    notes: String(rel.body ?? ""),
+    publishedAt: rel.published_at ?? null,
+  };
+  mobileLatestCache = { at: Date.now(), data };
+  return data;
+}
 /**
  * /healthz tanpa login, untuk monitor (uptime-kuma, cron, systemd timer). Tidak berisi rahasia/isi kerja:
  * cuma "proses ini hidup" + umur heartbeat proses asisten.
@@ -137,26 +195,28 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
   const token = gatewayToken(h, hostname);
   const store = new AuthStore(h.cfg.authFile);
   const limiter = new LoginRateLimiter();
+  const logins = new ProviderLogins(h.cfg, store, { onChange: (provider, action) => h.bus.emit(`provider.${action}`, {}, { provider }) });
   const allowedHosts = new Set([hostname, ...h.cfg.gateway.allowedHosts].map((x) => x.toLowerCase()));
   let cachedSecret: string | undefined = token;
   const secret = () => (cachedSecret ??= gatewaySecret(h, token));
   const pinState = () => resolvePin(h.cfg, store);
 
-  const authed = (req: Request) => {
+  const resolveActor = (req: Request): AuthActor | null => {
     const pin = pinState();
-    if (!token && !pin.enabled) return true;
-    if (token) {
-      const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-      if (bearer && sameText(bearer, token)) return true;
-      // cookie berisi sesi bertanda tangan, bukan token mentah (token tidak ikut terkirim di tiap request HTTP)
-      if (verifySessionCookie(cookie(req, SESSION_COOKIE), secret(), TOKEN_SESSION)) return true;
+    const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim();
+    if (bearer) {
+      if (token && sameText(bearer, token)) return MASTER_OWNER_ACTOR;
+      const userActor = verifyUserToken(h.cfg.homeDir, bearer);
+      if (userActor) return userActor;
+      // Bearer token diberikan tapi tidak cocok → tolak walau di loopback tanpa master token
+      return null;
     }
-    if (pin.enabled) {
-      const sc = cookie(req, SESSION_COOKIE);
-      if (verifySessionCookie(sc, secret(), pin.version)) return true;
-    }
-    return false;
+    if (token && verifySessionCookie(cookie(req, SESSION_COOKIE), secret(), TOKEN_SESSION)) return MASTER_OWNER_ACTOR;
+    if (pin.enabled && verifySessionCookie(cookie(req, SESSION_COOKIE), secret(), pin.version)) return MASTER_OWNER_ACTOR;
+    if (!token && !pin.enabled) return MASTER_OWNER_ACTOR;
+    return null;
   };
+  const authed = (req: Request) => resolveActor(req) !== null;
   const hostOk = (req: Request) => {
     if (token || pinState().enabled) return true; // dengan token/PIN, DNS rebinding tidak punya kredensial
     const host = (req.headers.get("host") ?? "").replace(/:\d+$/, "").toLowerCase();
@@ -194,16 +254,122 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" } });
   };
 
-  const api = async (req: Request, url: URL): Promise<Response> => {
+  const api = async (req: Request, url: URL, actor: AuthActor): Promise<Response> => {
     const p = url.pathname;
     const m = req.method;
     const body = ["POST", "PATCH", "PUT", "DELETE"].includes(m) ? await req.json().catch(() => ({})) : {};
     let r: RegExpMatchArray | null;
 
-    if (p === "/api/state") return json(h.state());
-    if (p === "/api/events") return sse();
+    const isOwner = actor.role === "owner";
+    const requireOwner = () => { if (!isOwner) throw new ForbiddenError("hanya pemilik yang dapat mengakses fitur ini"); };
+    const requireGoals = () => { if (!isOwner && !actor.scopes.goals) throw new ForbiddenError("akses goals tidak diizinkan"); };
+    const requireUsage = () => { if (!isOwner && !actor.scopes.usage) throw new ForbiddenError("akses laporan pemakaian tidak diizinkan"); };
+    const requireSystem = () => { if (!isOwner && !actor.scopes.system) throw new ForbiddenError("akses sistem tidak diizinkan"); };
+
+    if (p === "/api/me" && m === "GET") {
+      const adb = assistantDb(h);
+      const groups = actor.scopes.groups.map((id) => ({
+        id,
+        name: adb ? chatLabel(adb, id, h.cfg.homeDir).name : id,
+      }));
+      return json({
+        id: actor.id,
+        name: actor.name,
+        role: actor.role,
+        profile: actor.profile,
+        scopes: { ...actor.scopes, groups },
+      });
+    }
+
+    if (p === "/api/mobile/latest" && m === "GET") {
+      try {
+        const latest = await fetchMobileLatest(url.searchParams.has("refresh"));
+        return json({ latest });
+      } catch (e: any) {
+        return json({ latest: mobileLatestCache?.data ?? null, error: e?.message ?? String(e) });
+      }
+    }
+    if (p === "/api/mobile/ota/manifest" && m === "GET") {
+      return handleOtaManifest(req, h.cfg.homeDir, secret());
+    }
+    if (p === "/api/mobile/ota/status" && m === "GET") {
+      const rv = url.searchParams.get("rv") ?? "1.0.0";
+      return json({ runtimeVersion: rv, ota: readLocalOtaStatus(h.cfg.homeDir, rv) });
+    }
+    if (p === "/api/mobile/ota/sync" && m === "POST") {
+      requireOwner();
+      const rv = String(body.runtimeVersion ?? "1.0.0");
+      const res = await syncOtaFromGithub(h.cfg.homeDir, rv, true);
+      return json({ ...res, ota: readLocalOtaStatus(h.cfg.homeDir, rv) });
+    }
+
+    if (p === "/api/pair" && m === "POST") {
+      requireOwner();
+      const pairUrl = String(body.url ?? "").trim() || `${req.headers.get("x-forwarded-proto") ?? "http"}://${req.headers.get("host") ?? `${hostname}:${server.port}`}`;
+      const pairToken = token ?? gatewayToken(h, "0.0.0.0") ?? "";
+      const uri = buildPairingUri({
+        url: pairUrl,
+        token: pairToken,
+        name: body.name ? String(body.name) : "Pralite Owner",
+        cfClientId: body.cfClientId ? String(body.cfClientId) : undefined,
+        cfClientSecret: body.cfClientSecret ? String(body.cfClientSecret) : undefined,
+      });
+      const qrSvg = await renderQrSvg(uri);
+      return json({ uri, qrSvg, url: pairUrl, hasToken: !!pairToken });
+    }
+
+    // ---- manajemen user multi-akun (khusus owner)
+    const sanitizeUser = (u: ReturnType<typeof listUsers>[number]) => ({
+      id: u.id, name: u.name, role: u.role, profile: u.profile, scopes: u.scopes, createdAt: u.createdAt, revokedAt: u.revokedAt ?? null,
+    });
+    if (p === "/api/users" && m === "GET") {
+      requireOwner();
+      return json({ users: listUsers(h.cfg.homeDir).map(sanitizeUser) });
+    }
+    if (p === "/api/users" && m === "POST") {
+      requireOwner();
+      const created = createUser(h.cfg.homeDir, {
+        id: String(body.id ?? ""),
+        name: body.name ? String(body.name) : undefined,
+        role: body.role,
+        profile: body.profile ? String(body.profile) : undefined,
+        scopes: body.scopes,
+      });
+      const pairUrl = typeof body.url === "string" && body.url.trim() ? body.url.trim() : undefined;
+      const pairingUri = pairUrl
+        ? buildPairingUri({ url: pairUrl, token: created.token, name: created.user.name, cfClientId: body.cfClientId, cfClientSecret: body.cfClientSecret })
+        : undefined;
+      const qrSvg = pairingUri ? await renderQrSvg(pairingUri) : undefined;
+      return json({ user: sanitizeUser(created.user), token: created.token, ...(pairingUri ? { pairingUri, qrSvg } : {}) }, 201);
+    }
+    if ((r = p.match(/^\/api\/users\/([a-z0-9_-]+)$/)) && m === "PATCH") {
+      requireOwner();
+      return json({ user: sanitizeUser(updateUser(h.cfg.homeDir, r[1], body)) });
+    }
+    if ((r = p.match(/^\/api\/users\/([a-z0-9_-]+)$/)) && m === "DELETE") {
+      requireOwner();
+      return json({ ok: deleteUser(h.cfg.homeDir, r[1]) });
+    }
+    if ((r = p.match(/^\/api\/users\/([a-z0-9_-]+)\/rotate$/)) && m === "POST") {
+      requireOwner();
+      const rot = rotateUserToken(h.cfg.homeDir, r[1]);
+      const pairUrl = typeof body.url === "string" && body.url.trim() ? body.url.trim() : undefined;
+      const pairingUri = pairUrl
+        ? buildPairingUri({ url: pairUrl, token: rot.token, name: rot.user.name, cfClientId: body.cfClientId, cfClientSecret: body.cfClientSecret })
+        : undefined;
+      const qrSvg = pairingUri ? await renderQrSvg(pairingUri) : undefined;
+      return json({ user: sanitizeUser(rot.user), token: rot.token, ...(pairingUri ? { pairingUri, qrSvg } : {}) });
+    }
+    if ((r = p.match(/^\/api\/users\/([a-z0-9_-]+)\/revoke$/)) && m === "POST") {
+      requireOwner();
+      return json({ user: sanitizeUser(revokeUser(h.cfg.homeDir, r[1])) });
+    }
+
+    if (p === "/api/state") { requireGoals(); return json(h.state()); }
+    if (p === "/api/events") { requireGoals(); return sse(); }
 
     if (p === "/api/goals" && m === "POST") {
+      requireGoals();
       if (!body.title) return json({ error: "title wajib" }, 400);
       const g = h.goals.create({
         title: body.title, criteria: body.criteria, check_cmd: body.check_cmd || undefined, profile: body.profile || undefined,
@@ -213,7 +379,8 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       void h.goals.start(g.id);
       return json(g, 201);
     }
-    if (p === "/api/models")
+    if (p === "/api/models") {
+      requireSystem();
       return json({
         current: h.state().model,
         effort: h.state().effort,
@@ -221,12 +388,42 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         providers: await h.provider.models(url.searchParams.has("refresh")),
         profiles: h.state().profiles,
       });
+    }
+    // key Brave Search / Jina Reader; nilainya tidak pernah dikirim balik ke browser
+    if (p === "/api/web/keys" && m === "GET") { requireOwner(); return json(webKeysReport(h.cfg)); }
+    if (p === "/api/web/keys" && m === "POST") {
+      requireOwner();
+      const id = parseWebKeyId(String(body.id ?? ""));
+      let warning: string | undefined;
+      if (body.op === "save") ({ warning } = await saveWebKey(h.cfg, store, id, String(body.key ?? "")));
+      else if (body.op === "clear") clearWebKey(store, id);
+      else return json({ error: "op harus save | clear" }, 400);
+      h.bus.emit("web.key", {}, { service: id, action: body.op });
+      return json({ ...webKeysReport(h.cfg), warning });
+    }
+    // login provider dari dashboard (setara `pralite login …`); key/token tidak pernah dikirim balik ke browser
+    if (p === "/api/providers/login" && m === "GET") { requireOwner(); return json({ providers: await logins.status() }); }
+    if ((r = p.match(/^\/api\/providers\/([\w-]+)\/login$/))) {
+      requireOwner();
+      const provider = ProviderLogins.parse(r[1]);
+      if (m === "GET") return json({ session: logins.session(provider) });
+      if (m === "POST") {
+        if (body.op === "start") return json({ session: await logins.start(provider) });
+        if (body.op === "finish") return json({ session: await logins.finish(provider, String(body.id ?? ""), String(body.value ?? "")) });
+        if (body.op === "cancel") return (logins.cancel(provider), json({ session: null }));
+        if (body.op === "key") return json(await logins.saveKey(provider, String(body.key ?? "")));
+        if (body.op === "logout") return (await logins.logout(provider), json({ ok: true }));
+        return json({ error: "op harus start | finish | cancel | key | logout" }, 400);
+      }
+    }
     if (p === "/api/model" && m === "POST") {
+      requireOwner();
       if (body.model != null && typeof body.model !== "string") return json({ error: "model harus string atau null" }, 400);
       h.setModel(parsePick(body.model));
       return json({ model: h.state().model });
     }
     if (p === "/api/effort" && m === "POST") {
+      requireOwner();
       if (body.effort != null && typeof body.effort !== "string") return json({ error: "effort harus string atau null" }, 400);
       try {
         h.setEffort(body.effort ?? null);
@@ -236,22 +433,48 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       return json({ effort: h.state().effort });
     }
     if (p === "/api/assistant/model" && m === "POST") {
+      requireOwner();
       if (body.model != null && typeof body.model !== "string") return json({ error: "model harus string atau null" }, 400);
       return json(setAssistantModel(h, body.model ?? null));
     }
-    if (p === "/api/usage") return json(h.usageSince(Date.now() - Number(url.searchParams.get("days") ?? 1) * 864e5));
-    if (p === "/api/usage/report") return json(usageReport(h, { days: Number(url.searchParams.get("days") ?? 7), source: url.searchParams.get("source") }));
-    if (p === "/api/usage/runs")
+    if (p === "/api/usage") { requireUsage(); return json(h.usageSince(Date.now() - Number(url.searchParams.get("days") ?? 1) * 864e5)); }
+    if (p === "/api/usage/report") { requireUsage(); return json(usageReport(h, { days: Number(url.searchParams.get("days") ?? 7), source: url.searchParams.get("source") })); }
+    if (p === "/api/usage/runs") {
+      requireUsage();
       return json(usageRuns(h, { days: Number(url.searchParams.get("days") ?? 7), source: url.searchParams.get("source"), model: url.searchParams.get("model"), limit: Number(url.searchParams.get("limit") ?? 100) }));
+    }
     if ((r = p.match(/^\/api\/usage\/runs\/([^/]+)\/([\w-]+)$/))) {
+      requireUsage();
       const src = decodeURIComponent(r[1]);
       return json({ calls: runCalls(h, src, r[2]), messages: runMessages(h, src, r[2]) });
     }
-    if (p === "/api/channels") return json(channelsReport(h, { host: hostname, port: server.port }));
-    if ((r = p.match(/^\/api\/channels\/sessions\/([\w-]+)$/))) return json(sessionTranscript(h, r[1]));
-    if (p === "/api/profiles") return json(h.state().profiles);
-    if (p === "/api/assistant/routing") return json(routingReport(h.cfg));
+    if (p === "/api/channels") { requireSystem(); return json(channelsReport(h, { host: hostname, port: server.port })); }
+    if (p === "/api/whatsapp/group" && m === "POST") {
+      requireOwner();
+      const mode = body.mode == null || body.mode === "" ? null : String(body.mode);
+      try {
+        setGroupSetting(h.cfg.homeDir, String(body.id ?? ""), mode as GroupSetting | null);
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
+      h.bus.emit("whatsapp.group_mode", {}, { group: body.id, mode });
+      return json(channelsReport(h, { host: hostname, port: server.port }));
+    }
+    if (p === "/api/whatsapp/limits" && m === "POST") {
+      requireOwner();
+      try {
+        setWaLimits(h.cfg.homeDir, body ?? {});
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
+      h.bus.emit("whatsapp.limits", {}, body ?? {});
+      return json(channelsReport(h, { host: hostname, port: server.port }));
+    }
+    if ((r = p.match(/^\/api\/channels\/sessions\/([\w-]+)$/))) { requireSystem(); return json(sessionTranscript(h, r[1])); }
+    if (p === "/api/profiles") { requireSystem(); return json(h.state().profiles); }
+    if (p === "/api/assistant/routing") { requireOwner(); return json(routingReport(h.cfg)); }
     if (p === "/api/assistant/routing/channel" && m === "POST") {
+      requireOwner();
       if (body.profile != null && typeof body.profile !== "string") return json({ error: "profile harus string atau null" }, 400);
       try {
         setChannelProfile(h.cfg, String(body.channel ?? ""), body.profile || null);
@@ -262,6 +485,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       return json(routingReport(h.cfg));
     }
     if ((r = p.match(/^\/api\/profiles\/([\w-]+)\/delegate$/)) && m === "POST") {
+      requireOwner();
       const list = (v: unknown, k: string) => {
         if (v == null) return null;
         if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw new Error(`${k} harus array string atau null`);
@@ -277,6 +501,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       return json(routingReport(h.cfg));
     }
     if ((r = p.match(/^\/api\/profiles\/([\w-]+)\/model$/)) && m === "POST") {
+      requireOwner();
       const patch: Record<string, string | null> = {};
       if ("effort" in body) {
         if (body.effort != null && typeof body.effort !== "string") return json({ error: "effort harus string atau null" }, 400);
@@ -304,28 +529,72 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
 
     // ---- pantauan: beranda, chat asisten, item asisten, sistem
     const sp = url.searchParams;
-    if (p === "/api/overview") return json(overview(h, { host: hostname, port: server.port }));
+    if (p === "/api/overview") {
+      if (isOwner) return json(overview(h, { host: hostname, port: server.port }));
+      const items = assistantItems(h, actor);
+      const chats = chatSessions(h, { limit: 20 }, actor);
+      return json({
+        now: Date.now(),
+        version: VERSION,
+        workspace: actor.scopes.goals ? h.cfg.workspace : "",
+        assistant: null,
+        channels: [],
+        providers: [],
+        model: null,
+        assistantModel: null,
+        usage: actor.scopes.usage ? (() => { try { return usageReport(h, { days: 1 }).totals; } catch { return null; } })() : null,
+        goals: actor.scopes.goals
+          ? (() => {
+              const st = h.state();
+              const attention = st.goals.filter((g: any) => ["waiting", "needs_review", "failed", "budget_exhausted"].includes(g.status));
+              return {
+                total: st.goals.length,
+                active: st.goals.filter((g: any) => g.status === "active").length,
+                running: st.runs.filter((x: any) => x.status === "running").length,
+                attention: attention.slice(0, 6).map((g: any) => ({ id: g.id, title: g.title, status: g.status, last_error: g.last_error })),
+                attentionCount: attention.length,
+                recent: st.goals.slice(0, 6).map((g: any) => ({ id: g.id, title: g.title, status: g.status, progress: g.progress, used_cost_usd: g.used_cost_usd })),
+              };
+            })()
+          : { total: 0, active: 0, running: 0, attention: [], attentionCount: 0, recent: [] },
+        followups: [],
+        reminders: items.reminders.slice(0, 8),
+        counts: { todos: items.todos.length, notes: items.notes.length, chatToday: chats.sessions.length, msgsToday: 0, errors24h: 0, sessionsOpen: chats.sessions.filter((s: any) => s.open).length },
+        errors: [],
+        timeline: [],
+      });
+    }
     if (p === "/api/whatsnew") {
       const { whatsNew } = await import("./whatsnew.ts");
       return json(whatsNew({ since: sp.get("since"), limit: Math.min(Number(sp.get("limit") ?? 3) || 3, 20) }));
     }
     if (p === "/api/chat/pulse") return json(chatPulse(h));
-    if (p === "/api/chat/sessions") return json(chatSessions(h, { channel: sp.get("channel"), chat: sp.get("chat"), days: Number(sp.get("days") ?? 0) || undefined, limit: Number(sp.get("limit") ?? 200) }));
-    if (p === "/api/chat/search") return json(chatSearch(h, sp.get("q") ?? ""));
-    if (p === "/api/chat/send" && m === "POST") return json(chatSend(h, body), 201);
-    if (p === "/api/chat/outbox") return json(outboxList(h));
-    if ((r = p.match(/^\/api\/chat\/sessions\/([\w-]+)$/))) return json(chatTranscript(h, r[1]));
-    if (p === "/api/assistant/items" && m === "GET") return json(assistantItems(h));
-    if (p === "/api/assistant/items" && m === "POST") return json(itemAction(h, body));
-    if (p === "/api/assistant/delegations") return json(delegationsReport(h));
+    if (p === "/api/chat/sessions") return json(chatSessions(h, { channel: sp.get("channel"), chat: sp.get("chat"), days: Number(sp.get("days") ?? 0) || undefined, limit: Number(sp.get("limit") ?? 200) }, actor));
+    if (p === "/api/chat/search") return json(chatSearch(h, sp.get("q") ?? "", 40, actor));
+    if (p === "/api/chat/send" && m === "POST") return json(chatSend(h, body, undefined, actor), 201);
+    if (p === "/api/chat/outbox") {
+      const allowed = allowedChatIds(actor);
+      const list = outboxList(h);
+      return json(allowed === null ? list : list.filter((x: any) => allowed.includes(x.chat_id)));
+    }
+    if ((r = p.match(/^\/api\/chat\/sessions\/([\w-]+)$/))) return json(chatTranscript(h, r[1], actor));
+    if (p === "/api/assistant/items" && m === "GET") return json(assistantItems(h, actor, sp.get("chat")));
+    if (p === "/api/assistant/items" && m === "POST") return json(itemAction(h, body, actor));
+    if (p === "/api/assistant/delegations") { requireOwner(); return json(delegationsReport(h)); }
     if (p === "/api/memory" && m === "GET") {
+      if (!isOwner) {
+        if (!actor.scopes.personalSpace) throw new ForbiddenError("akses memori tidak diizinkan");
+        const mem = h.memory.forUser(actor.id, actor.profile);
+        return json({ profile: actor.profile, usage: mem.usage(), entries: { user: mem.entries("user") } });
+      }
       const mem = h.memory.forProfile(sp.get("profile") || h.cfg.goal.defaultProfile, sp.get("project") !== "0");
       const targets = sp.get("project") === "0" ? (["user", "profile"] as const) : (["user", "profile", "project"] as const);
       return json({ profile: sp.get("profile") || h.cfg.goal.defaultProfile, usage: mem.usage(), entries: Object.fromEntries(targets.map((t) => [t, mem.entries(t)])) });
     }
-    if (p === "/api/system/events") return json(systemEvents(h, { level: sp.get("level"), source: sp.get("source"), limit: Number(sp.get("limit") ?? 300) }));
-    if (p === "/api/system/info") return json(systemInfo(h));
+    if (p === "/api/system/events") { requireSystem(); return json(systemEvents(h, { level: sp.get("level"), source: sp.get("source"), limit: Number(sp.get("limit") ?? 300) })); }
+    if (p === "/api/system/info") { requireSystem(); return json(systemInfo(h)); }
     if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(model|instruct|steps|profile)$/)) && m === "POST") {
+      requireGoals();
       const [, id, act] = r;
       if (!h.goals.get(id)) return json({ error: "goal tidak ada" }, 404);
       if (act === "model") {
@@ -341,13 +610,14 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       if (act === "instruct") return json(h.goals.instruct(id, text));
       return json(h.goals.insertStep(id, text, body.after || undefined), 201);
     }
-    if ((r = p.match(/^\/api\/beads\/([\w.-]+)\/steps$/))) return json(beadSteps(h, r[1]));
-    if ((r = p.match(/^\/api\/goals\/([\w-]+)\/hasil$/))) return json(goalHasil(h, r[1]));
-    if (p === "/api/file") return json(readWorkspaceFile(h, url.searchParams.get("path") ?? ""));
-    if (p === "/api/files") return json(changedFiles(h));
-    if (p === "/api/files/diff") return json({ diff: fileDiff(h, url.searchParams.get("path") ?? "") });
+    if ((r = p.match(/^\/api\/beads\/([\w.-]+)\/steps$/))) { requireGoals(); return json(beadSteps(h, r[1])); }
+    if ((r = p.match(/^\/api\/goals\/([\w-]+)\/hasil$/))) { requireGoals(); return json(goalHasil(h, r[1])); }
+    if (p === "/api/file") { requireGoals(); return json(readWorkspaceFile(h, url.searchParams.get("path") ?? "")); }
+    if (p === "/api/files") { requireGoals(); return json(changedFiles(h)); }
+    if (p === "/api/files/diff") { requireGoals(); return json({ diff: fileDiff(h, url.searchParams.get("path") ?? "") }); }
 
-    // ---- workspace inspector & code editor APIs
+    // ---- workspace inspector & code editor APIs (khusus owner)
+    if (p.startsWith("/api/fs/") || p.startsWith("/api/git/")) requireOwner();
     if (p === "/api/fs/info" && m === "GET") return json(workspaceInfo(h));
     if (p === "/api/fs/list" && m === "GET") return json(listWorkspaceDir(h, sp.get("path") ?? "", sp.get("hidden") === "1"));
     if (p === "/api/fs/search" && m === "GET") {
@@ -405,6 +675,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if (p === "/api/git/commit/diff" && m === "GET") return json(gitCommitFileDiff(h, sp.get("sha") ?? "", sp.get("path") ?? ""));
     if (p === "/api/git/commit/file" && m === "GET") return json(gitCommitFileContent(h, sp.get("sha") ?? "", sp.get("path") ?? ""));
     if ((r = p.match(/^\/api\/goals\/([\w-]+)\/(pause|resume|budget|cancel)$/)) && m === "POST") {
+      requireGoals();
       const [, id, act] = r;
       if (!h.goals.get(id)) return json({ error: "goal tidak ada" }, 404);
       if (act === "cancel") return json(h.goals.cancel(id, body.reason ? String(body.reason) : undefined));
@@ -414,27 +685,32 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       return json(h.goals.get(id));
     }
 
-    if (p === "/api/beads" && m === "POST") return json(h.beads.create(body), 201);
+    if (p === "/api/beads" && m === "POST") { requireGoals(); return json(h.beads.create(body), 201); }
     if ((r = p.match(/^\/api\/beads\/([\w.-]+)$/)) && m === "PATCH") {
+      requireGoals();
       const b = body.status === "closed" ? h.beads.close(r[1], body.reason ?? "ditutup dari dashboard") : h.beads.update(r[1], { status: body.status as BeadStatus, priority: body.priority, note: body.note });
       h.watcher.wakeGoals();
       return json(b);
     }
 
     if ((r = p.match(/^\/api\/runs\/([\w-]+)\/messages$/))) {
+      requireGoals();
       const rows = h.db.query("SELECT id, role, body, compacted, summary_of, created_at FROM messages WHERE run_id=? ORDER BY id").all(r[1]) as any[];
       return json(rows.map((x) => ({ ...x, body: JSON.parse(x.body) })));
     }
     if ((r = p.match(/^\/api\/runs\/([\w-]+)\/stop$/)) && m === "POST") {
+      requireGoals();
       h.aborts.get(r[1])?.abort("stopped by user");
       return json({ ok: true });
     }
 
     if (p === "/api/followups" && m === "POST") {
+      requireGoals();
       const f = h.followups.schedule({ dueAt: parseWhen(body.when ?? "15m", h.cfg.timezone), note: body.note, goalId: body.goal_id || null, beadId: body.bead_id || null, by: "user" });
       return json(f, 201);
     }
     if ((r = p.match(/^\/api\/followups\/([\w-]+)\/(cancel|fire)$/)) && m === "POST") {
+      requireGoals();
       if (r[2] === "cancel") h.followups.cancel(r[1]);
       else {
         h.followups.dueNow(r[1]);
@@ -444,11 +720,18 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     }
 
     if (p === "/api/memory" && m === "POST") {
+      if (!isOwner) {
+        if (!actor.scopes.personalSpace) throw new ForbiddenError("akses memori tidak diizinkan");
+        const mem = h.memory.forUser(actor.id, actor.profile);
+        if (body.op === "remove") return json(mem.remove("user", body.old));
+        return json(mem.add("user", body.text));
+      }
       const mem = h.memory.forProfile(body.profile || h.cfg.goal.defaultProfile);
       if (body.op === "remove") return json(mem.remove(body.target, body.old));
       return json(mem.add(body.target, body.text));
     }
 
+    if (p.startsWith("/api/auth/") || p.startsWith("/api/look")) requireOwner();
     if (p === "/api/auth/pin" && m === "GET") {
       const pin = pinState();
       return json({ enabled: pin.enabled, source: pin.source, editable: pin.source === null || pin.source === "store", tokenEnabled: !!token });
@@ -522,7 +805,11 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       if (!hostOk(req)) return new Response("host tidak diizinkan", { status: 403 });
       const pin = pinState();
       const authRequired = !!token || pin.enabled;
-      const clientIp = srv.requestIP(req)?.address ?? "local";
+      const rawIp = srv.requestIP(req)?.address ?? "local";
+      const forwardedIp = h.cfg.gateway.trustProxy && isLoopback(rawIp)
+        ? (req.headers.get("cf-connecting-ip") ?? req.headers.get("x-real-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0])?.trim()
+        : undefined;
+      const clientIp = forwardedIp || rawIp;
 
       // login sekali lewat ?token=
       const qt = url.searchParams.get("token");
@@ -596,7 +883,12 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
       }
 
-      if (!authed(req)) {
+      const actor = resolveActor(req);
+      // Asset OTA memakai URL bertanda tangan HMAC (FileDownloader expo-updates tidak mengirim header Authorization)
+      if (url.pathname.startsWith("/api/mobile/ota/assets/") && req.method === "GET") {
+        return handleOtaAsset(url, h.cfg.homeDir, secret(), actor !== null);
+      }
+      if (!actor) {
         if (url.pathname.startsWith("/api/")) return json({ error: "butuh autentikasi" }, 401);
         if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) {
           return new Response(null, { status: 302, headers: { location: "/login", "cache-control": "no-store" } });
@@ -610,8 +902,9 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       if (url.pathname.startsWith("/api/")) {
         if (!csrfOk(req)) return json({ error: "request ditolak (CSRF)" }, 403);
         try {
-          return await api(req, url);
+          return await api(req, url, actor);
         } catch (e: any) {
+          if (e instanceof ForbiddenError || e?.status === 403) return json({ error: e?.message ?? "akses ditolak" }, 403);
           return json({ error: e?.message ?? String(e) }, 400);
         }
       }
@@ -628,5 +921,5 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       return new Response(Bun.file(f), { headers });
     },
   });
-  return Object.assign(server, { token, pinEnabled: () => pinState().enabled });
+  return Object.assign(server, { token, pinEnabled: () => pinState().enabled, logins });
 }
