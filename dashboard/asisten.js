@@ -1,8 +1,8 @@
-// Pralite — halaman Asisten: reminder, todo, catatan (tabel items DB asisten), delegasi ke proyek,
+// Pralite — halaman Asisten: reminder, todo, catatan (tabel items DB asisten), cron (skrip terjadwal), delegasi ke proyek,
 // memori asisten (USER + PROFILE asisten), dan akses (channel → profile, batas delegasi). Semua bisa diubah dari sini.
 import { $, ago, api, CH_ICON, CH_LABEL, esc, get, md, modelOptions, stamp, toLocalInput, usd, when } from "./util.js";
 
-const TABS = [["reminder", "reminder"], ["todo", "todo"], ["catatan", "catatan"], ["delegasi", "delegasi"], ["memori", "memori"], ["akses", "akses"]];
+const TABS = [["reminder", "reminder"], ["todo", "todo"], ["catatan", "catatan"], ["cron", "cron"], ["delegasi", "delegasi"], ["memori", "memori"], ["akses", "akses"]];
 const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review", cancelled: "dibatalkan" };
 const DLG_ST = { pending_confirm: "menunggu konfirmasi", created: "jalan", rejected: "dibatalkan", finished: "selesai" };
 const SRC_CH_LABEL = {
@@ -90,7 +90,7 @@ function sourceBadge(it) {
 }
 
 export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
-  const A = { tab: localStorage.getItem("pralite.asst.tab") || "reminder", data: null, dels: null, mem: null, profile: null, noteQ: "", showDone: false, srcCh: "", srcChat: "" };
+  const A = { tab: localStorage.getItem("pralite.asst.tab") || "reminder", data: null, dels: null, mem: null, profile: null, noteQ: "", showDone: false, srcCh: "", srcChat: "", crons: null, cronEdit: null, cronLog: null };
   let timer = null;
   const dlg = document.getElementById("itemDlg");
   const form = document.getElementById("itemForm");
@@ -101,6 +101,7 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
       A.data = data;
       A.profile = conn.assistant?.profile ?? A.profile ?? "asisten";
       A.alive = conn.assistant?.alive;
+      if (A.tab === "cron") A.crons = await get("/api/assistant/crons");
       if (A.tab === "delegasi") A.dels = await get("/api/assistant/delegations");
       if (A.tab === "akses") A.routing = await get("/api/assistant/routing");
       if (A.tab === "memori") A.mem = await get(`/api/memory?profile=${encodeURIComponent(A.profile)}&project=0`);
@@ -253,6 +254,54 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
       <div class="notes">${list.map((n) => `<article class="note-card"><div class="note-h"><b>${esc(n.title)}</b>${itemActions(n)}</div><div class="it-meta">${sourceBadge(n)}</div>${n.body ? md(n.body) : ""}<div class="muted small">${n.tags ? `#${esc(n.tags)} · ` : ""}${esc(stamp(n.created_at))}</div></article>`).join("") || `<p class="muted small">tidak ada catatan</p>`}</div>`;
   }
 
+  /** cron 5 kolom ↔ pilihan sederhana di form (hari + jam); jadwal lain diketik apa adanya */
+  function cronPreset(expr) {
+    const m = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5)$/.exec(expr ?? "");
+    return m ? { kind: m[3] === "*" ? "daily" : "weekdays", time: `${m[2].padStart(2, "0")}:${m[1].padStart(2, "0")}` } : { kind: expr ? "cron" : "daily", time: "08:00" };
+  }
+
+  function cronForm(c) {
+    const r = A.crons;
+    const p = cronPreset(c?.schedule);
+    const scripts = c && !r.scripts.includes(c.script) ? [c.script, ...r.scripts] : r.scripts;
+    const kinds = [["daily", "tiap hari"], ["weekdays", "Senin–Jumat"], ["cron", "jadwal cron…"]];
+    const targets = new Map((A.data?.targets ?? []).map((t) => [t.chat_id, srcOptionText(t)]));
+    for (const x of r.crons) if (x.chat_id) targets.set(x.chat_id, srcOptionText(x.source));
+    return `<form class="add-form" data-cron-form="${esc(c?.id ?? "")}">
+        <input name="title" placeholder="nama, mis. laporan harian" aria-label="nama cron" required value="${esc(c?.name ?? "")}" />
+        <select name="script" aria-label="skrip" title="skrip di ${esc(r.scripts_dir)}" required>${scripts.map((f) => `<option ${f === c?.script ? "selected" : ""}>${esc(f)}</option>`).join("")}</select>
+        <select name="kind" data-cron-kind aria-label="jadwal">${kinds.map(([k, l]) => `<option value="${k}" ${p.kind === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <input name="time" type="time" aria-label="jam" value="${p.time}" class="${p.kind === "cron" ? "hidden" : ""}" />
+        <input name="expr" aria-label="jadwal cron" placeholder="menit jam tanggal bulan hari" value="${esc(p.kind === "cron" ? c.schedule : "")}" class="${p.kind === "cron" ? "" : "hidden"}" />
+        <input name="chat_id" list="cronTargets" aria-label="tujuan hasil" placeholder="tujuan: pribadi (default)" title="kosong = chat default; pilih dari daftar, atau dc:<id channel/thread Discord>" value="${esc(c?.chat_id ?? "")}" />
+        <datalist id="cronTargets">${[...targets].map(([id, l]) => `<option value="${esc(id)}">${esc(l)}</option>`).join("")}</datalist>
+        <button class="primary" type="submit">${c ? "simpan" : "+ cron"}</button>
+        ${c ? `<button type="button" data-cron-cancel>batal</button>` : ""}
+      </form>`;
+  }
+
+  function cronTab() {
+    const r = A.crons;
+    if (!r) return `<p class="muted">memuat…</p>`;
+    const ST = { ok: ["ok", "sukses"], failed: ["err", "gagal"], running: ["warn", "jalan…"] };
+    const rows = r.crons.map((c) => {
+      const last = c.runs[0];
+      const st = last && ST[last.status];
+      const open = A.cronLog === c.id;
+      return `<li class="it">
+        <span class="it-when ${c.enabled ? "" : "muted"}">${c.run_req ? "diminta jalan…" : c.enabled && c.next_at ? esc(when(c.next_at)) : "dijeda"}</span>
+        <span class="it-t"><b>${esc(c.name)}</b><span class="it-meta">${sourceBadge({ kind: "reminder", source: c.source })}<span class="tag" title="${esc(c.schedule)}">🔁 ${esc(c.schedule_label)}</span><span class="tag">${esc(c.script)}</span>${st ? `<span class="tag ${st[0]}">${st[1]} ${esc(stamp(last.started_at))}</span>` : ""}</span>
+          ${last?.error && !open ? `<span class="it-b err-t">${esc(last.error.slice(0, 200))}</span>` : ""}
+          ${open ? c.runs.map((x) => `<span class="it-b"><span class="muted small">${esc(stamp(x.started_at))} · ${ST[x.status][1]}${x.manual ? " · manual" : ""}</span></span><pre class="cron-out">${esc([x.error, x.output].filter(Boolean).join("\n\n") || "(tanpa output)")}</pre>`).join("") || `<span class="it-b muted">belum pernah jalan</span>` : ""}</span>
+        <span class="it-a"><button data-cron-op="run" data-id="${esc(c.id)}" title="jalankan sekarang dan kirim hasilnya" ${c.run_req || last?.status === "running" ? "disabled" : ""}>▶ jalankan</button><button data-cron-op="${c.enabled ? "pause" : "resume"}" data-id="${esc(c.id)}">${c.enabled ? "jeda" : "nyalakan"}</button><button data-cron-log="${esc(c.id)}" aria-expanded="${open}">riwayat</button><button data-cron-edit="${esc(c.id)}">ubah</button><button class="link" data-cron-op="delete" data-id="${esc(c.id)}" title="hapus">✗</button></span>
+      </li>`;
+    }).join("");
+    const edit = r.crons.find((c) => c.id === A.cronEdit);
+    return `${r.scripts.length || edit ? cronForm(edit) : `<p class="muted small">Belum ada skrip. Taruh file <code>.sh</code>, <code>.py</code>, atau <code>.ts</code> di <code>${esc(r.scripts_dir)}</code> di server, lalu pilih di sini.</p>`}
+      <ul class="items">${rows || `<li class="muted small">belum ada cron</li>`}</ul>
+      <p class="muted small">Skrip dijalankan proses asisten tanpa LLM; yang dicetaknya dikirim ke tujuan, tanpa output = tanpa pesan. Kalau gagal kamu dikabari. Jam mengikuti ${esc(r.timezone)}.</p>`;
+  }
+
   function delegasiTab() {
     const list = A.dels ?? [];
     if (!list.length) return `<p class="muted">Belum ada delegasi. Minta asisten di Telegram, mis. “tolong benerin bug login di proyek X”.</p>`;
@@ -316,7 +365,7 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
     if (!A.data) { root.innerHTML = tabs() + `<p class="muted">memuat…</p>`; renderModel(); return; }
     if (!A.data.found) { root.innerHTML = tabs() + `<p class="muted">DB asisten belum ada — jalankan <code>pralite assistant</code> sekali.</p>`; renderModel(); return; }
     const focus = document.activeElement?.id === "noteQ";
-    const body = { reminder: reminderTab, todo: todoTab, catatan: noteTab, delegasi: delegasiTab, memori: memoriTab, akses: aksesTab }[A.tab]();
+    const body = { reminder: reminderTab, todo: todoTab, catatan: noteTab, cron: cronTab, delegasi: delegasiTab, memori: memoriTab, akses: aksesTab }[A.tab]();
     root.innerHTML = tabs() + `<div class="asst-body">${body}</div>`;
     renderModel();
     if (focus) { const q = $("#noteQ", root); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
@@ -378,6 +427,19 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
       return act({ op: d.iop, id: d.id, minutes: d.min ? Number(d.min) : undefined });
     }
     if (d.edit) return openEdit(d.edit);
+    if (d.cronOp) {
+      if (d.cronOp === "delete" && !confirm("Hapus cron ini beserta riwayatnya? File skripnya tetap ada.")) return;
+      const body = d.cronOp === "pause" || d.cronOp === "resume" ? { op: "update", id: d.id, enabled: d.cronOp === "resume" } : { op: d.cronOp, id: d.id };
+      try {
+        await api("/api/assistant/crons", body);
+        // proses asisten mengambilnya beberapa detik lagi
+        if (d.cronOp === "run") for (const ms of [5_000, 15_000]) setTimeout(() => A.tab === "cron" && !A.cronEdit && load(), ms);
+      } catch (e) { toast(e); }
+      return load();
+    }
+    if (d.cronLog) { A.cronLog = A.cronLog === d.cronLog ? null : d.cronLog; return render(); }
+    if (d.cronEdit) { A.cronEdit = d.cronEdit; render(); return $("[data-cron-form] input[name=title]", root)?.focus(); }
+    if (t.hasAttribute("data-cron-cancel")) { A.cronEdit = null; return render(); }
     if (t.hasAttribute("data-showdone")) { A.showDone = !A.showDone; return render(); }
     if (d.goalOpen) return openGoal(d.goalOpen);
     if (d.achReset) {
@@ -406,7 +468,13 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
     }
     const v = Object.fromEntries(new FormData(f));
     try {
-      if (f.dataset.add) {
+      if (f.dataset.cronForm !== undefined) {
+        const [hh, mm] = (v.time || "08:00").split(":").map(Number);
+        const schedule = v.kind === "cron" ? v.expr : `${mm} ${hh} * * ${v.kind === "weekdays" ? "1-5" : "*"}`;
+        const id = f.dataset.cronForm;
+        await api("/api/assistant/crons", { op: id ? "update" : "create", id: id || undefined, name: v.title, script: v.script, schedule, chat_id: v.chat_id });
+        A.cronEdit = null;
+      } else if (f.dataset.add) {
         const body = { op: "create", kind: f.dataset.add, title: v.title, body: v.body || undefined, chat_id: v.chat_id || undefined };
         if (f.dataset.add === "reminder") { body.due_at = new Date(v.due).getTime(); body.repeat = v.repeat || undefined; body.alerts = v.alerts || undefined; }
         await api("/api/assistant/items", body);
@@ -419,6 +487,12 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
   });
   root.addEventListener("input", (ev) => { if (ev.target.id === "noteQ") { A.noteQ = ev.target.value; render(); } });
   root.addEventListener("change", async (ev) => {
+    if (ev.target.hasAttribute?.("data-cron-kind")) {
+      const el = ev.target.form.elements;
+      el.time.classList.toggle("hidden", ev.target.value === "cron");
+      el.expr.classList.toggle("hidden", ev.target.value !== "cron");
+      return;
+    }
     if (ev.target.hasAttribute?.("data-src-chat")) { A.srcChat = ev.target.value; return render(); }
     if (ev.target.dataset?.ach) {
       try { A.routing = await api("/api/assistant/routing/channel", { channel: ev.target.dataset.ach, profile: ev.target.value }); render(); } catch (e) { toast(e); }
@@ -436,7 +510,7 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
       load();
       clearInterval(timer);
       // jangan render ulang saat user sedang mengetik di form
-      timer = setInterval(() => { const a = document.activeElement; if (!dlg.open && !(root.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName))) load(); }, 20_000);
+      timer = setInterval(() => { const a = document.activeElement; if (!dlg.open && !A.cronEdit && !(root.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName))) load(); }, 20_000);
     },
     hide() { clearInterval(timer); },
     onModels: renderModel,

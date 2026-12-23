@@ -408,10 +408,17 @@ export async function runShell(command: string, cwd: string, timeoutMs: number, 
   // kontainer diberi nama supaya bisa dihentikan (membunuh klien docker tidak menghentikan kontainernya)
   const container = argv[0] === "docker" ? `pralite-sh-${crypto.randomUUID().slice(0, 8)}` : undefined;
   if (container) argv = ["docker", "run", "--name", container, ...argv.slice(2)];
+  const r = await runArgv(argv, cwd, timeoutMs, { signal, container });
+  return { code: r.code, out: (r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : "") + (r.timedOut ? `\n[harness] dihentikan: melewati batas waktu ${Math.round(timeoutMs / 1000)} detik` : "")).trim() };
+}
+
+/** jalankan satu program dengan batas waktu; env rahasia Pralite dibuang, output dibatasi */
+export async function runArgv(argv: string[], cwd: string, timeoutMs: number, opts: { signal?: AbortSignal; container?: string; env?: Record<string, string> } = {}) {
+  const { signal, container } = opts;
   // grup proses sendiri: timeout/abort membunuh SELURUH turunan (sh -c "npm run dev &" dkk.), bukan hanya sh-nya
   const group = process.platform !== "win32" && argv[0] !== "bwrap" && !container && !!Bun.which("setsid");
   if (group) argv = ["setsid", ...argv];
-  const p = Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: scrubEnv() });
+  const p = Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...scrubEnv(), ...opts.env } });
   let killed = false;
   const kill = () => {
     if (killed) return;
@@ -423,9 +430,9 @@ export async function runShell(command: string, cwd: string, timeoutMs: number, 
   const t = setTimeout(kill, timeoutMs);
   signal?.addEventListener("abort", kill, { once: true });
   try {
-    const [out, err] = await Promise.all([readCapped(p.stdout, SHELL_OUTPUT_MAX), readCapped(p.stderr, SHELL_OUTPUT_MAX)]);
+    const [stdout, stderr] = await Promise.all([readCapped(p.stdout, SHELL_OUTPUT_MAX), readCapped(p.stderr, SHELL_OUTPUT_MAX)]);
     const code = await p.exited;
-    return { code, out: (out + (err ? `\n[stderr]\n${err}` : "") + (killed && !signal?.aborted ? `\n[harness] dihentikan: melewati batas waktu ${Math.round(timeoutMs / 1000)} detik` : "")).trim() };
+    return { code, stdout, stderr, timedOut: killed && !signal?.aborted };
   } finally {
     clearTimeout(t);
     signal?.removeEventListener("abort", kill);

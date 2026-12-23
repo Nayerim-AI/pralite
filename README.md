@@ -37,7 +37,7 @@ bun src/cli.ts goal add "Buat CLI todo" -w <folder> --criteria "bun test lulus" 
 | **Biaya & pemakaian** | Tiap panggilan LLM dicatat di tabel `llm_calls` (waktu, run, tujuan: utama/kompaksi/ringkasan sesi, provider, model asli, token `input / cacheRead / cacheWrite / output`, biaya, latensi). Alias Claude Code (`sonnet`/`opus`/`haiku`) dipetakan ke tabel harga `pricing`; provider langganan (`claude-code`, `chatgpt`) dicatat sebagai **setara harga API**, dipisah dari biaya yang benar-benar ditagih. Laporan menggabungkan workspace ini, asisten (Telegram), dan workspace terdaftar: `pralite usage --days 7 [--source S] [--runs 20]`, `/usage 7` di Telegram, tombol **pemakaian** di dashboard (grafik harian per model, hemat dari cache, riwayat run + transkrip). Budget goal dihitung dalam token berbobot (+ `budget_usd` opsional). |
 | **Pantauan** | Halaman **beranda** (status, biaya hari ini, chat terbaru, agenda, error, timeline), **chat** (semua sesi Telegram/terminal/dashboard: transkrip, pencarian, live, kirim pesan lewat outbox asisten), **asisten** (reminder/todo/catatan/delegasi/memori), **sistem** (koneksi, proses, log event, config). |
 | **Koneksi** | Halaman **sistem** di dashboard: status Telegram/Discord/terminal (ditulis tiap proses ke DB-nya, jadi proses `pralite assistant` yang terpisah ikut terlihat), heartbeat asisten, daftar sesi chat + transkrip & biayanya, delegasi ke proyek. Tautan langsung: `/#/pemakaian`, `/#/sistem`, `/#/chat/<sesi>`. |
-| **Asisten** | Proses terpisah `pralite assistant` (Telegram): reminder (dikirim tanpa LLM, tidak dobel, berulang, snooze, tanda "terlambat"), todo someday + rekap mingguan, catatan, `search_history`, sesi auto-reset harian/diam lama/`/new`, delegasi ke worker di proyek lain. |
+| **Asisten** | Proses terpisah `pralite assistant` (Telegram): reminder (dikirim tanpa LLM, tidak dobel, berulang, snooze, tanda "terlambat"), todo someday + rekap mingguan, catatan, `search_history`, sesi auto-reset harian/diam lama/`/new`, cron (skrip terjadwal), delegasi ke worker di proyek lain. |
 | **Keamanan shell** | Kredensial (token provider/bot) tidak diwariskan ke shell agen. Opsional `tools.sandbox: "bwrap" \| "docker"`: hanya workspace yang bisa ditulis, `~/.pralite`, `~/.ssh`, kredensial Anthropic/OpenCode disembunyikan, jaringan bisa diputus. |
 | **Notifikasi lifecycle** | Ala gateway Hermes: `serve` & `assistant` mengirim notif saat nyala, mau berhenti (SIGINT/SIGTERM), dan terdeteksi mati mendadak saat nyala lagi — lengkap dengan waktu, versi, host/PID, lama berjalan, dan durasi mati; berhenti bersih vs mati mendadak dibedakan dari state `lifecycle:*` di kv DB proses. Telegram ke semua `telegram.allowUsers` (flag `telegram.notifyLifecycle`, default aktif), Discord ke `discord.channelId` (mengikuti `discord.notify`). |
 | **Dashboard** | KPI, goals (progres, budget, biaya, profile), aktivitas live (SSE), kanban, runs + transkrip (+ cache hit & biaya), follow-up, memori 3 lapis, alokasi context & pemakaian 24 jam. |
@@ -196,6 +196,21 @@ pralite logout whatsapp                        # hapus sesi lokal
   - Rangkuman/jawaban bot yang diteruskan atau ditempel ulang ke grup, serta notif nyala/mati bot, tidak ikut dirangkum.
 - **Notif nyala/mati**: saat asisten nyala, mau berhenti, atau ketahuan sempat mati mendadak, `whatsapp.allowNumbers` dikabari (teks lengkap; matikan dengan `whatsapp.notifyLifecycle: false`). Grup ikut dapat kabar singkat ("🟢 Bot nyala lagi") kalau `whatsapp.notifyLifecycleGroups: true` — hanya kalau bot sempat mati ≥ 2 menit (restart/deploy singkat tidak diumumkan). Notif mati mendadak baru terkirim saat bot nyala lagi.
 - **Gambar** (chat pribadi & grup): foto/gambar yang dikirim ikut dilihat model (Claude API, ChatGPT, Claude Code CLI; OpenCode Go hanya teks). Di grup, foto yang dikirim tanpa tag ikut terlampir kalau pengirimnya men-tag bot dalam ±3 menit (album lalu "@bot simpan ini"), dan reply ke foto sambil tag juga melampirkan foto itu. Gambar disimpan di `<dataDir>/media` (600) dan bisa ditempel ke catatan (`note_add`/`note_update` `images`) lalu dikirim ulang dengan `image_send`. Hemat token: hanya gambar dari 3 pesan user terakhir (maks 4) yang dikirim ke model; gambar lama cukup jadi penanda teks `[gambar terlampir: img_…]`. Maks 5 MB & 4 gambar per pesan.
+
+### Cron (skrip terjadwal)
+
+Skrip di `~/.pralite/scripts` dijalankan proses asisten sesuai jadwal; yang dicetaknya (stdout) dikirim ke chat, tanpa LLM:
+
+```sh
+pralite cron add "Laporan harian" --script laporan.sh --schedule "0 20 * * *" --to dc:<id channel/thread>
+pralite cron                       # daftar; run | pause | resume | rm | log <nama>
+```
+
+- Bisa juga diatur dari dashboard → *asisten* → *cron* (hanya memilih skrip yang sudah ada di folder itu).
+- Jadwal = cron 5 kolom di zona waktu `timezone`, bukan zona server. `--to` kosong = chat default (Telegram pertama di `allowUsers`).
+- `.sh` dijalankan dengan bash, `.py` python3, `.ts`/`.js` bun, selain itu harus bisa dieksekusi sendiri. Env: `PRALITE_CRON_AT` (jadwalnya, ISO dengan offset) dan `PRALITE_CRON_NAME`; variabel rahasia seperti `*_TOKEN` tidak diteruskan.
+- Tanpa output = tanpa pesan. Kode keluar bukan 0 atau lebih dari 10 menit = gagal, dan kamu dikabari (paling sering sekali per 6 jam per cron).
+- Mesin mati saat jadwal lewat → dijalankan sekali begitu hidup lagi.
 
 ### Akses per channel
 
