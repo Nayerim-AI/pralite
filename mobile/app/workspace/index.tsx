@@ -11,8 +11,10 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SplitView } from "@/components/layout";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
+import { useLayout } from "@/hooks/useLayout";
 import { useActiveServer } from "@/store/servers";
 import { colors, radii, spacing } from "@/theme/tokens";
 
@@ -22,6 +24,7 @@ export default function WorkspaceScreen() {
   const api = useApi();
   const server = useActiveServer();
   const insets = useSafeAreaInsets();
+  const { split } = useLayout();
   const [tab, setTab] = useState<TabKey>("files");
   const [dirPath, setDirPath] = useState("");
   const [preview, setPreview] = useState<{ title: string; content: string } | null>(null);
@@ -73,7 +76,23 @@ export default function WorkspaceScreen() {
 
   const parentPath = dirPath.includes("/") ? dirPath.split("/").slice(0, -1).join("/") : "";
 
-  return (
+  const previewBody = (
+    <>
+      <View style={styles.previewHeader}>
+        <Text style={styles.previewTitle} numberOfLines={1}>
+          {preview?.title}
+        </Text>
+        <ActionButton label="Tutup" compact onPress={() => setPreview(null)} />
+      </View>
+      <ScrollView contentContainerStyle={styles.previewBody}>
+        <ScrollView horizontal>
+          <Text style={styles.codeText}>{preview?.content}</Text>
+        </ScrollView>
+      </ScrollView>
+    </>
+  );
+
+  const list = (
     <View style={styles.screen}>
       <View style={styles.segment}>
         <Pressable onPress={() => setTab("files")} style={[styles.segBtn, tab === "files" && styles.segActive]}>
@@ -146,22 +165,25 @@ export default function WorkspaceScreen() {
         )}
       </ScrollView>
 
-      <Modal visible={!!preview} animationType="slide" onRequestClose={() => setPreview(null)}>
+      <Modal visible={!!preview && !split} animationType="slide" onRequestClose={() => setPreview(null)}>
         <View style={[styles.previewScreen, { paddingTop: Math.max(44, insets.top + 8), paddingBottom: insets.bottom }]}>
-          <View style={styles.previewHeader}>
-            <Text style={styles.previewTitle} numberOfLines={1}>
-              {preview?.title}
-            </Text>
-            <ActionButton label="Tutup" compact onPress={() => setPreview(null)} />
-          </View>
-          <ScrollView contentContainerStyle={styles.previewBody}>
-            <ScrollView horizontal>
-              <Text style={styles.codeText}>{preview?.content}</Text>
-            </ScrollView>
-          </ScrollView>
+          {previewBody}
         </View>
       </Modal>
     </View>
+  );
+
+  return (
+    <SplitView
+      list={list}
+      detail={
+        preview ? (
+          <View style={[styles.previewPane, { paddingBottom: insets.bottom }]}>{previewBody}</View>
+        ) : (
+          <EmptyState title="Pilih file" description="Isi file atau perubahannya terbuka di sini." />
+        )
+      }
+    />
   );
 }
 
@@ -195,6 +217,7 @@ const styles = StyleSheet.create({
   entryName: { color: colors.text, fontSize: 13, flex: 1 },
   dim: { color: colors.textDim, fontSize: 11 },
   previewScreen: { flex: 1, backgroundColor: colors.bg, paddingTop: 44 },
+  previewPane: { flex: 1, paddingTop: spacing.lg },
   previewHeader: {
     flexDirection: "row",
     alignItems: "center",

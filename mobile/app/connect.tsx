@@ -14,7 +14,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PraliteApiClient } from "@/api/client";
 import { ActionButton, Badge, Card, ErrorBanner, SectionLabel } from "@/components/ui";
 import { parsePairingPayload, useServersStore } from "@/store/servers";
-import { colors, radii, spacing } from "@/theme/tokens";
+import { colors, contentWidth, radii, spacing } from "@/theme/tokens";
 
 export default function ConnectScreen() {
   const router = useRouter();
@@ -328,6 +328,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg,
   },
   content: {
+    ...contentWidth.reading,
     padding: spacing.lg,
     paddingBottom: 48,
   },

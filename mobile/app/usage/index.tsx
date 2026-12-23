@@ -2,10 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { fmtTokens, fmtUsd } from "@/components/format";
+import { Column, Columns } from "@/components/layout";
 import { Badge, Card, EmptyState, ErrorBanner, SectionLabel } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
 import { useActiveServer } from "@/store/servers";
-import { colors, radii, spacing } from "@/theme/tokens";
+import { colors, contentWidth, radii, spacing } from "@/theme/tokens";
 
 const PERIODS = [1, 7, 14, 30];
 
@@ -68,53 +69,59 @@ export default function UsageScreen() {
         </View>
       </Card>
 
-      <SectionLabel>Biaya Harian</SectionLabel>
-      {byDay.length === 0 ? (
-        <EmptyState title="Belum ada data harian" />
-      ) : (
-        <Card>
-          <View style={styles.chart}>
-            {byDay.slice(-14).map((d) => {
-              const pct = Math.max(4, Math.round(((d.cost_usd || 0) / maxDayCost) * 100));
-              return (
-                <View key={d.day} style={styles.barRow}>
-                  <Text style={styles.barDay}>{d.day.slice(5)}</Text>
-                  <View style={styles.barTrack}>
-                    <View style={[styles.barFill, { width: `${pct}%` }]} />
-                  </View>
-                  <Text style={styles.barVal}>{fmtUsd(d.cost_usd)}</Text>
-                </View>
-              );
-            })}
-          </View>
-        </Card>
-      )}
+      <Columns>
+        <Column>
+          <SectionLabel>Biaya Harian</SectionLabel>
+          {byDay.length === 0 ? (
+            <EmptyState title="Belum ada data harian" />
+          ) : (
+            <Card>
+              <View style={styles.chart}>
+                {byDay.slice(-14).map((d) => {
+                  const pct = Math.max(4, Math.round(((d.cost_usd || 0) / maxDayCost) * 100));
+                  return (
+                    <View key={d.day} style={styles.barRow}>
+                      <Text style={styles.barDay}>{d.day.slice(5)}</Text>
+                      <View style={styles.barTrack}>
+                        <View style={[styles.barFill, { width: `${pct}%` }]} />
+                      </View>
+                      <Text style={styles.barVal}>{fmtUsd(d.cost_usd)}</Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </Card>
+          )}
+        </Column>
 
-      <SectionLabel>Per Model</SectionLabel>
-      {(data?.byModel ?? []).length === 0 ? (
-        <EmptyState title="Belum ada pemakaian model" />
-      ) : (
-        (data?.byModel ?? []).map((m) => (
-          <Card key={m.model}>
-            <View style={styles.rowBetween}>
-              <Text style={styles.title} numberOfLines={1}>
-                {m.model}
-              </Text>
-              <Text style={styles.cost}>{fmtUsd(m.cost_usd)}</Text>
-            </View>
-            <Text style={styles.dim}>
-              {m.calls} panggilan · {fmtTokens(m.tokens)} token
-            </Text>
-          </Card>
-        ))
-      )}
+        <Column>
+          <SectionLabel>Per Model</SectionLabel>
+          {(data?.byModel ?? []).length === 0 ? (
+            <EmptyState title="Belum ada pemakaian model" />
+          ) : (
+            (data?.byModel ?? []).map((m) => (
+              <Card key={m.model}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.title} numberOfLines={1}>
+                    {m.model}
+                  </Text>
+                  <Text style={styles.cost}>{fmtUsd(m.cost_usd)}</Text>
+                </View>
+                <Text style={styles.dim}>
+                  {m.calls} panggilan · {fmtTokens(m.tokens)} token
+                </Text>
+              </Card>
+            ))
+          )}
+        </Column>
+      </Columns>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: spacing.lg, gap: spacing.sm, paddingBottom: 32 },
+  content: { ...contentWidth.page, padding: spacing.lg, gap: spacing.sm, paddingBottom: 32 },
   periodRow: { flexDirection: "row", gap: spacing.xs },
   chip: {
     paddingHorizontal: spacing.md,

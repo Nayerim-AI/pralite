@@ -2,9 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ChatConversation, type ChatTarget } from "@/components/ChatConversation";
 import { CHANNEL_LABEL, fmtAgo, fmtUsd } from "@/components/format";
+import { SplitView } from "@/components/layout";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
+import { useLayout, useSelection } from "@/hooks/useLayout";
 import { useMe } from "@/hooks/useMe";
 import { useActiveServer } from "@/store/servers";
 import { colors, radii, spacing } from "@/theme/tokens";
@@ -31,6 +34,13 @@ export default function ChatScreen() {
   const [spaceChatId, setSpaceChatId] = useState<string>("");
   const [queryText, setQueryText] = useState("");
   const trimmedQ = queryText.trim();
+
+  const { split } = useLayout();
+  const [selected, select] = useSelection<ChatTarget>();
+  const openChat = (target: ChatTarget) =>
+    split ? select(target) : router.push({ pathname: "/chat/[sessionId]", params: { ...target } });
+  const activeStyle = (sessionId: string) =>
+    split && selected?.sessionId === sessionId ? styles.activeCard : undefined;
 
   const memberSpaces = !isOwner && me
     ? [
@@ -65,7 +75,7 @@ export default function ChatScreen() {
   const isRefreshing = sessionsQuery.isRefetching || searchQuery.isRefetching;
   const err = trimmedQ.length >= 2 ? searchQuery.error : sessionsQuery.error;
 
-  return (
+  const list = (
     <View style={styles.screen}>
       <View style={styles.topControls}>
         <TextInput
@@ -80,12 +90,7 @@ export default function ChatScreen() {
           label="+ Baru"
           tone="primary"
           compact
-          onPress={() =>
-            router.push({
-              pathname: "/chat/[sessionId]",
-              params: { sessionId: "new", chatId: defaultNewChatId },
-            })
-          }
+          onPress={() => openChat({ sessionId: "new", chatId: defaultNewChatId })}
         />
       </View>
 
@@ -129,15 +134,8 @@ export default function ChatScreen() {
             />
           }
           renderItem={({ item }) => (
-            <Pressable
-              onPress={() =>
-                router.push({
-                  pathname: "/chat/[sessionId]",
-                  params: { sessionId: item.session_id },
-                })
-              }
-            >
-              <Card>
+            <Pressable onPress={() => openChat({ sessionId: item.session_id, title: item.chat?.name })}>
+              <Card style={activeStyle(item.session_id)}>
                 <View style={styles.rowBetween}>
                   <Badge label={item.chat?.name ?? item.channel ?? "chat"} tone="info" />
                   <Text style={styles.dim}>{fmtAgo(item.at)}</Text>
@@ -168,15 +166,8 @@ export default function ChatScreen() {
             />
           }
           renderItem={({ item }) => (
-            <Pressable
-              onPress={() =>
-                router.push({
-                  pathname: "/chat/[sessionId]",
-                  params: { sessionId: item.id, chatId: item.chat_id, title: item.chat.name },
-                })
-              }
-            >
-              <Card>
+            <Pressable onPress={() => openChat({ sessionId: item.id, chatId: item.chat_id, title: item.chat.name })}>
+              <Card style={activeStyle(item.id)}>
                 <View style={styles.rowBetween}>
                   <View style={styles.rowGap}>
                     <Badge
@@ -219,6 +210,24 @@ export default function ChatScreen() {
       )}
     </View>
   );
+
+  return (
+    <SplitView
+      list={list}
+      detail={
+        selected ? (
+          <ChatConversation
+            key={`${selected.sessionId}/${selected.chatId}`}
+            {...selected}
+            embedded
+            onOpened={select}
+          />
+        ) : (
+          <EmptyState title="Pilih percakapan" description="Percakapan yang dipilih di kiri terbuka di sini." />
+        )
+      }
+    />
+  );
 }
 
 const styles = StyleSheet.create({
@@ -241,7 +250,7 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 13,
   },
-  chipsWrap: { maxHeight: 48, flexGrow: 0 },
+  chipsWrap: { maxHeight: 48, flexGrow: 0, flexShrink: 0 },
   chips: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, gap: spacing.xs, alignItems: "center" },
   chip: {
     paddingHorizontal: spacing.md,
@@ -259,6 +268,7 @@ const styles = StyleSheet.create({
   chipTextActive: { color: colors.accent },
   list: { padding: spacing.lg, paddingTop: spacing.xs, gap: spacing.sm },
   rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
+  activeCard: { borderColor: colors.accent },
   rowGap: { flexDirection: "row", alignItems: "center", gap: spacing.sm, flex: 1 },
   name: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },
   preview: { color: colors.textMuted, fontSize: 13, lineHeight: 19 },

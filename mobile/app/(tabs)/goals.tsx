@@ -3,7 +3,6 @@ import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
   FlatList,
-  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -12,10 +11,12 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fmtTokens, fmtUsd, GOAL_STATUS_LABEL } from "@/components/format";
+import { GoalDetail } from "@/components/GoalDetail";
+import { Sheet, SplitView } from "@/components/layout";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner, type Tone } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
+import { useLayout, useSelection } from "@/hooks/useLayout";
 import { useActiveServer } from "@/store/servers";
 import { colors, radii, spacing } from "@/theme/tokens";
 
@@ -32,8 +33,12 @@ export default function GoalsScreen() {
   const api = useApi();
   const server = useActiveServer();
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
+
+  const { split } = useLayout();
+  const [selectedId, select] = useSelection<string>();
+  const openGoal = (goalId: string) =>
+    split ? select(goalId) : router.push({ pathname: "/goal/[goalId]", params: { goalId } });
 
   const [filter, setFilter] = useState<FilterKey>("all");
   const [modalOpen, setModalOpen] = useState(false);
@@ -69,7 +74,7 @@ export default function GoalsScreen() {
       setCriteria("");
       setCheckCmd("");
       void queryClient.invalidateQueries({ queryKey: ["state", server?.id] });
-      router.push({ pathname: "/goal/[goalId]", params: { goalId: created.id } });
+      openGoal(created.id);
     },
     onError: (e) => setFormErr(e instanceof Error ? e.message : "Gagal membuat goal"),
   });
@@ -82,7 +87,7 @@ export default function GoalsScreen() {
     return true;
   });
 
-  return (
+  const list = (
     <View style={styles.screen}>
       <ScrollView
         horizontal
@@ -132,10 +137,8 @@ export default function GoalsScreen() {
           const closed = item.progress?.closed ?? 0;
           const pct = total > 0 ? Math.min(100, Math.round((closed / total) * 100)) : 0;
           return (
-            <Pressable
-              onPress={() => router.push({ pathname: "/goal/[goalId]", params: { goalId: item.id } })}
-            >
-              <Card>
+            <Pressable onPress={() => openGoal(item.id)}>
+              <Card style={split && selectedId === item.id ? styles.activeCard : undefined}>
                 <View style={styles.rowBetween}>
                   <Text style={styles.title} numberOfLines={2}>
                     {item.title}
@@ -200,75 +203,83 @@ export default function GoalsScreen() {
         <Text style={styles.fabText}>+</Text>
       </Pressable>
 
-      <Modal visible={modalOpen} transparent animationType="slide" onRequestClose={() => setModalOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.md) }]}>
-            <Text style={styles.modalTitle}>Goal Baru</Text>
-            <TextInput
-              style={styles.input}
-              value={title}
-              onChangeText={setTitle}
-              placeholder="Judul goal (mis. Tambah endpoint export CSV)"
-              placeholderTextColor={colors.textDim}
-            />
-            <TextInput
-              style={[styles.input, { minHeight: 72, textAlignVertical: "top" }]}
-              value={criteria}
-              onChangeText={setCriteria}
-              placeholder="Kriteria selesai (opsional)"
-              placeholderTextColor={colors.textDim}
-              multiline
-            />
-            <TextInput
-              style={styles.input}
-              value={checkCmd}
-              onChangeText={setCheckCmd}
-              placeholder="Perintah cek, mis. bun test (opsional)"
-              placeholderTextColor={colors.textDim}
-              autoCapitalize="none"
-            />
-            {workerProfiles.length > 0 ? (
-              <View style={{ gap: 6 }}>
-                <Text style={styles.dim}>Profile Worker</Text>
-                <View style={styles.presetRow}>
-                  {workerProfiles.map((p) => (
-                    <Pressable
-                      key={p.name}
-                      onPress={() => setProfile(profile === p.name ? "" : p.name)}
-                      style={[styles.chip, profile === p.name && styles.chipActive]}
-                    >
-                      <Text style={[styles.chipText, profile === p.name && styles.chipTextActive]}>{p.name}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-            ) : null}
-            {formErr ? <ErrorBanner message={formErr} /> : null}
-            <View style={styles.modalActions}>
-              <ActionButton label="Batal" onPress={() => setModalOpen(false)} />
-              <ActionButton
-                label="Mulai Goal"
-                tone="primary"
-                loading={createMut.isPending}
-                onPress={() => {
-                  if (!title.trim()) {
-                    setFormErr("Judul goal wajib diisi.");
-                    return;
-                  }
-                  createMut.mutate();
-                }}
-              />
+      <Sheet visible={modalOpen} title="Goal Baru" onClose={() => setModalOpen(false)}>
+        <TextInput
+          style={styles.input}
+          value={title}
+          onChangeText={setTitle}
+          placeholder="Judul goal (mis. Tambah endpoint export CSV)"
+          placeholderTextColor={colors.textDim}
+        />
+        <TextInput
+          style={[styles.input, { minHeight: 72, textAlignVertical: "top" }]}
+          value={criteria}
+          onChangeText={setCriteria}
+          placeholder="Kriteria selesai (opsional)"
+          placeholderTextColor={colors.textDim}
+          multiline
+        />
+        <TextInput
+          style={styles.input}
+          value={checkCmd}
+          onChangeText={setCheckCmd}
+          placeholder="Perintah cek, mis. bun test (opsional)"
+          placeholderTextColor={colors.textDim}
+          autoCapitalize="none"
+        />
+        {workerProfiles.length > 0 ? (
+          <View style={{ gap: 6 }}>
+            <Text style={styles.dim}>Profile Worker</Text>
+            <View style={styles.presetRow}>
+              {workerProfiles.map((p) => (
+                <Pressable
+                  key={p.name}
+                  onPress={() => setProfile(profile === p.name ? "" : p.name)}
+                  style={[styles.chip, profile === p.name && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, profile === p.name && styles.chipTextActive]}>{p.name}</Text>
+                </Pressable>
+              ))}
             </View>
           </View>
+        ) : null}
+        {formErr ? <ErrorBanner message={formErr} /> : null}
+        <View style={styles.modalActions}>
+          <ActionButton label="Batal" onPress={() => setModalOpen(false)} />
+          <ActionButton
+            label="Mulai Goal"
+            tone="primary"
+            loading={createMut.isPending}
+            onPress={() => {
+              if (!title.trim()) {
+                setFormErr("Judul goal wajib diisi.");
+                return;
+              }
+              createMut.mutate();
+            }}
+          />
         </View>
-      </Modal>
+      </Sheet>
     </View>
+  );
+
+  return (
+    <SplitView
+      list={list}
+      detail={
+        selectedId ? (
+          <GoalDetail key={selectedId} goalId={selectedId} embedded />
+        ) : (
+          <EmptyState title="Pilih goal" description="Hasil, proses, dan riwayat goal yang dipilih terbuka di sini." />
+        )
+      }
+    />
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  chipsWrap: { maxHeight: 48, flexGrow: 0 },
+  chipsWrap: { maxHeight: 48, flexGrow: 0, flexShrink: 0 },
   chips: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, gap: spacing.xs, alignItems: "center" },
   chip: {
     paddingHorizontal: spacing.md,
@@ -282,6 +293,7 @@ const styles = StyleSheet.create({
   chipText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
   chipTextActive: { color: colors.accent },
   list: { padding: spacing.lg, paddingTop: spacing.xs, gap: spacing.sm, paddingBottom: 92 },
+  activeCard: { borderColor: colors.accent },
   rowBetween: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: spacing.sm },
   title: { color: colors.text, fontSize: 15, fontWeight: "600", flex: 1 },
   progressWrap: { gap: 4 },
@@ -309,17 +321,6 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   fabText: { color: colors.accentText, fontSize: 28, fontWeight: "700", lineHeight: 30 },
-  modalBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.65)", justifyContent: "flex-end" },
-  modalCard: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
-    borderTopWidth: 1,
-    borderColor: colors.borderStrong,
-    padding: spacing.xl,
-    gap: spacing.md,
-  },
-  modalTitle: { color: colors.text, fontSize: 17, fontWeight: "700" },
   input: {
     backgroundColor: colors.bg,
     borderWidth: 1,
