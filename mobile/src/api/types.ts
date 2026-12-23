@@ -215,7 +215,7 @@ export interface OverviewResponse {
     }[];
   };
   followups: FollowupRecord[];
-  reminders: { id: string; title: string; due_at: number; repeat?: string | null; status: string }[];
+  reminders: { id: string; title: string; due_at: number; repeat?: string | null; status: string; chat_id?: string | null; source?: ItemSource }[];
   counts: {
     todos: number;
     notes: number;
@@ -295,6 +295,23 @@ export interface ChatPulseResponse {
   pending?: number;
 }
 
+export interface ItemSource {
+  platform: "telegram" | "whatsapp" | "discord" | "dashboard" | "mobile" | "cli";
+  platform_label: string;
+  channel: string;
+  scope_type: "group" | "private" | "channel" | "default";
+  name: string;
+  username: string | null;
+  chat_id: string | null;
+  delivery?: {
+    platform: string;
+    platform_label: string;
+    channel: string;
+    name: string;
+    chat_id: string;
+  } | null;
+}
+
 export interface AssistantItem {
   id: string;
   kind: "reminder" | "todo" | "note";
@@ -303,6 +320,8 @@ export interface AssistantItem {
   tags?: string | null;
   progress?: string | null;
   status: string;
+  chat_id?: string | null;
+  source?: ItemSource;
   due_at?: number | null;
   sent_at?: number | null;
   repeat?: string | null;
@@ -320,6 +339,7 @@ export interface AssistantItemsResponse {
   todos: AssistantItem[];
   todosDone: AssistantItem[];
   notes: AssistantItem[];
+  targets?: ItemSource[];
 }
 
 export interface ChatSearchHit {

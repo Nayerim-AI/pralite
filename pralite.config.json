@@ -1,0 +1,5 @@
+{
+  "provider": {
+    "order": ["opencode-go", "claude-code", "claude"]
+  }
+}

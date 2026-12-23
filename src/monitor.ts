@@ -48,6 +48,126 @@ const channelOf = (s: { channel?: string | null; chat_id: string }) =>
 /** chat_id yang boleh menerima pesan dari dashboard/mobile: Telegram (angka), terminal, dashboard, user mobile, thread/DM Discord, WhatsApp */
 export const CHAT_ID_RE = /^(-?\d+|cli|web|usr:[a-z0-9][a-z0-9_-]{1,31}|dc:\d+|wa:\d+@(s\.whatsapp\.net|lid)|wa:[\d-]+@g\.us)$/;
 
+function parseKvChat(db: DB, chatId: string): { name?: string | null; username?: string | null; type?: string | null } | null {
+  try {
+    const v = JSON.parse(kvGet(db, `chat:${chatId}`) ?? "null");
+    return v && typeof v === "object" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** peta gid WhatsApp (`123@g.us`) → nama grup dari `wa:gname:*` dan status `channel:whatsapp` */
+function waGroupSubjects(db: DB): Map<string, string> {
+  const map = new Map<string, string>();
+  try {
+    const wa = JSON.parse(kvGet(db, "channel:whatsapp") ?? "null");
+    if (Array.isArray(wa?.groups)) {
+      for (const g of wa.groups) {
+        if (typeof g?.id === "string" && typeof g?.subject === "string" && g.subject.trim()) map.set(g.id, g.subject.trim());
+      }
+    }
+  } catch {}
+  try {
+    for (const r of db.query("SELECT k, v FROM kv WHERE k LIKE 'wa:gname:%'").all() as { k: string; v: string }[]) {
+      const sub = String(r.v ?? "").trim();
+      if (sub) map.set(r.k.slice("wa:gname:".length), sub);
+    }
+  } catch {}
+  return map;
+}
+
+const stripGroupSuffix = (name: string) => name.replace(/\s*\(grup\)\s*$/i, "").trim();
+const isGenericWaGroupName = (name: string) => /^grup(?:\s+whatsapp)?\s+[\d-]+$/i.test(name.trim());
+
+/** informasi lengkap asal platform & grup/chat sebuah item (reminder, todo, catatan) */
+export interface ItemSource {
+  platform: "telegram" | "whatsapp" | "discord" | "dashboard" | "mobile" | "cli";
+  platform_label: string;
+  channel: string;
+  scope_type: "group" | "private" | "channel" | "default";
+  name: string;
+  username: string | null;
+  chat_id: string | null;
+  delivery?: {
+    platform: string;
+    platform_label: string;
+    channel: string;
+    name: string;
+    chat_id: string;
+  } | null;
+}
+
+export function itemSource(
+  db: DB,
+  chatId: string | null | undefined,
+  h: Harness,
+  opts: { waGroups?: Map<string, string>; includeDefaultDelivery?: boolean } = {},
+): ItemSource {
+  const waGroups = opts.waGroups;
+  if (!chatId) {
+    let delivery: ItemSource["delivery"] = null;
+    if (opts.includeDefaultDelivery !== false) {
+      const tgUser = h.cfg.telegram?.allowUsers?.[0]?.trim();
+      const waNum = h.cfg.whatsapp?.allowNumbers?.map((n) => n.replace(/\D/g, "")).find(Boolean);
+      const defId = tgUser || (waNum ? `wa:${waNum}@s.whatsapp.net` : null);
+      if (defId) {
+        const d = itemSource(db, defId, h, { waGroups, includeDefaultDelivery: false });
+        delivery = { platform: d.platform, platform_label: d.platform_label, channel: d.channel, name: d.name, chat_id: defId };
+      }
+    }
+    return { platform: "dashboard", platform_label: "Dashboard", channel: "dashboard", scope_type: "default", name: "Pribadi", username: null, chat_id: null, delivery };
+  }
+  if (chatId === "cli") return { platform: "cli", platform_label: "Terminal", channel: "cli", scope_type: "private", name: "Terminal", username: null, chat_id: "cli" };
+  if (chatId === "web") return { platform: "dashboard", platform_label: "Dashboard", channel: "dashboard", scope_type: "private", name: "Chat dashboard", username: null, chat_id: "web" };
+  const uid = parseUserChatId(chatId);
+  if (uid) {
+    const u = getUser(h.cfg.homeDir, uid);
+    return { platform: "mobile", platform_label: "Mobile", channel: "mobile", scope_type: "private", name: u?.name ?? uid, username: uid, chat_id: chatId };
+  }
+  if (chatId.startsWith("wa:")) {
+    const jid = chatId.slice(3);
+    const kv = parseKvChat(db, chatId);
+    if (jid.endsWith("@g.us")) {
+      const rawKvName = kv?.name ? stripGroupSuffix(kv.name) : "";
+      const kvValid = rawKvName && !isGenericWaGroupName(rawKvName) ? rawKvName : "";
+      const subject = (kvGet(db, `wa:gname:${jid}`) ?? "").trim() || waGroups?.get(jid)?.trim() || kvValid || jid.split("@")[0];
+      return { platform: "whatsapp", platform_label: "WhatsApp", channel: "whatsapp_group", scope_type: "group", name: subject, username: null, chat_id: chatId };
+    }
+    const user = jid.split("@")[0];
+    const phone = jid.endsWith("@s.whatsapp.net") ? `+${user}` : user;
+    const contact = kv?.name?.trim() || "";
+    return {
+      platform: "whatsapp",
+      platform_label: "WhatsApp",
+      channel: "whatsapp",
+      scope_type: "private",
+      name: contact || phone,
+      username: contact && jid.endsWith("@s.whatsapp.net") ? phone : null,
+      chat_id: chatId,
+    };
+  }
+  if (chatId.startsWith("dc:")) {
+    const kv = parseKvChat(db, chatId);
+    const rawName = kv?.name?.trim() || chatId.slice(3);
+    const isCh = rawName.startsWith("#");
+    return { platform: "discord", platform_label: "Discord", channel: "discord", scope_type: isCh ? "channel" : "private", name: rawName, username: null, chat_id: chatId };
+  }
+  const kv = parseKvChat(db, chatId);
+  const isChannel = kv?.type === "channel";
+  const isGroup = kv?.type === "group" || kv?.type === "supergroup" || chatId.startsWith("-");
+  const name = kv?.name?.trim() || (kv?.username ? `@${kv.username}` : chatId);
+  return {
+    platform: "telegram",
+    platform_label: "Telegram",
+    channel: "telegram",
+    scope_type: isChannel ? "channel" : isGroup ? "group" : "private",
+    name,
+    username: kv?.username ?? null,
+    chat_id: chatId,
+  };
+}
+
 /** label chat: nama Telegram (disimpan bot), terminal, dashboard, atau user mobile */
 export function chatLabel(db: DB, chatId: string, homeDir?: string): { name: string; username: string | null } {
   if (chatId === "cli") return { name: "terminal", username: null };
@@ -58,20 +178,24 @@ export function chatLabel(db: DB, chatId: string, homeDir?: string): { name: str
     return { name: u?.name ?? uid, username: uid };
   }
   if (chatId.startsWith("dc:") || chatId.startsWith("wa:")) {
-    try {
-      const v = JSON.parse(kvGet(db, `chat:${chatId}`) ?? "null");
+    const v = parseKvChat(db, chatId);
+    if (chatId.startsWith("wa:") && chatId.endsWith("@g.us")) {
+      const gid = chatId.slice(3);
+      const sub = (kvGet(db, `wa:gname:${gid}`) ?? "").trim() || waGroupSubjects(db).get(gid) || "";
+      if (v?.name && !isGenericWaGroupName(stripGroupSuffix(v.name))) return { name: v.name, username: null };
+      if (sub) return { name: `${sub} (grup)`, username: null };
       if (v?.name) return { name: v.name, username: null };
-    } catch {}
+      return { name: `grup WhatsApp ${gid.split("@")[0]}`, username: null };
+    }
+    if (v?.name) return { name: v.name, username: null };
     if (chatId.startsWith("wa:")) {
       const user = chatId.slice(3).split("@")[0];
-      return { name: chatId.endsWith("@g.us") ? `grup WhatsApp ${user}` : chatId.endsWith("@lid") ? `WhatsApp ${user}` : `WhatsApp +${user}`, username: null };
+      return { name: chatId.endsWith("@lid") ? `WhatsApp ${user}` : `WhatsApp +${user}`, username: null };
     }
     return { name: `Discord ${chatId.slice(3)}`, username: null };
   }
-  try {
-    const v = JSON.parse(kvGet(db, `chat:${chatId}`) ?? "null");
-    if (v?.name || v?.username) return { name: v.name ?? `@${v.username}`, username: v.username ?? null };
-  } catch {}
+  const v = parseKvChat(db, chatId);
+  if (v?.name || v?.username) return { name: v.name ?? `@${v.username}`, username: v.username ?? null };
   return { name: `chat ${chatId}`, username: null };
 }
 
@@ -340,9 +464,9 @@ export function outboxList(h: Harness, limit = 30) {
 
 export function assistantItems(h: Harness, actor?: AuthActor, chatFilter?: string | null) {
   const db = assistantDb(h);
-  if (!db || !hasTable(db, "items")) return { found: !!db, reminders: [], sent: [], todos: [], todosDone: [], notes: [] };
+  if (!db || !hasTable(db, "items")) return { found: !!db, reminders: [], sent: [], todos: [], todosDone: [], notes: [], targets: [] };
   const allowed = actor ? allowedChatIds(actor) : null;
-  if (allowed !== null && !allowed.length) return { found: true, reminders: [], sent: [], todos: [], todosDone: [], notes: [] };
+  if (allowed !== null && !allowed.length) return { found: true, reminders: [], sent: [], todos: [], todosDone: [], notes: [], targets: [] };
   let scopeClause = "";
   let scopeArgs: string[] = [];
   if (chatFilter) {
@@ -358,9 +482,21 @@ export function assistantItems(h: Harness, actor?: AuthActor, chatFilter?: strin
     scopeArgs = [...allowed];
   }
   const q = (sql: string) => db.query(sql).all(...scopeArgs) as any[];
+  const waGroups = waGroupSubjects(db);
+  const srcCache = new Map<string, ItemSource>();
+  const sourceOf = (chatId: string | null | undefined) => {
+    const key = chatId ?? "";
+    let s = srcCache.get(key);
+    if (!s) {
+      s = itemSource(db, chatId, h, { waGroups, includeDefaultDelivery: allowed === null });
+      srcCache.set(key, s);
+    }
+    return s;
+  };
+  const withSource = (r: any) => ({ ...r, source: sourceOf(r.chat_id) });
   // label manusia + alert berikutnya dihitung di server supaya dashboard tidak perlu parser RRULE
   const label = (r: any) => {
-    const out: any = { ...r, repeat_label: r.repeat ? describeRepeat(r.repeat) : "", alerts_label: "" };
+    const out: any = { ...r, source: sourceOf(r.chat_id), repeat_label: r.repeat ? describeRepeat(r.repeat) : "", alerts_label: "" };
     try { out.alerts_label = parseAlerts(r.alerts).list.map((o) => `${describeOffset(o)} sebelum`).join(", "); } catch {}
     try {
       if (r.due_at != null && r.alerts != null) {
@@ -371,14 +507,41 @@ export function assistantItems(h: Harness, actor?: AuthActor, chatFilter?: strin
     } catch {}
     return out;
   };
-  return {
-    found: true,
-    reminders: q(`SELECT * FROM items WHERE kind='reminder' AND status IN ('pending','sending')${scopeClause} ORDER BY due_at`).map(label),
-    sent: q(`SELECT * FROM items WHERE kind='reminder' AND status IN ('sent','done','cancelled')${scopeClause} ORDER BY updated_at DESC LIMIT 40`).map(label),
-    todos: q(`SELECT * FROM items WHERE kind='todo' AND status='pending'${scopeClause} ORDER BY created_at DESC`),
-    todosDone: q(`SELECT * FROM items WHERE kind='todo' AND status IN ('done','cancelled')${scopeClause} ORDER BY updated_at DESC LIMIT 40`),
-    notes: q(`SELECT * FROM items WHERE kind='note' AND status <> 'cancelled'${scopeClause} ORDER BY created_at DESC LIMIT 300`),
+  const reminders = q(`SELECT * FROM items WHERE kind='reminder' AND status IN ('pending','sending')${scopeClause} ORDER BY due_at`).map(label);
+  const sent = q(`SELECT * FROM items WHERE kind='reminder' AND status IN ('sent','done','cancelled')${scopeClause} ORDER BY updated_at DESC LIMIT 40`).map(label);
+  const todos = q(`SELECT * FROM items WHERE kind='todo' AND status='pending'${scopeClause} ORDER BY created_at DESC`).map(withSource);
+  const todosDone = q(`SELECT * FROM items WHERE kind='todo' AND status IN ('done','cancelled')${scopeClause} ORDER BY updated_at DESC LIMIT 40`).map(withSource);
+  const notes = q(`SELECT * FROM items WHERE kind='note' AND status <> 'cancelled'${scopeClause} ORDER BY created_at DESC LIMIT 300`).map(withSource);
+
+  // daftar ruang/tujuan yang dikenal (untuk dropdown target buat item di dashboard) — tetap patuh isolasi RBAC
+  const targetIds = new Set<string>();
+  const addTarget = (id: string | null | undefined) => {
+    if (!id || !CHAT_ID_RE.test(id)) return;
+    if (allowed !== null && !allowed.includes(id)) return;
+    targetIds.add(id);
   };
+  for (const it of [...reminders, ...sent, ...todos, ...todosDone, ...notes]) addTarget(it.chat_id);
+  if (allowed !== null) {
+    for (const id of allowed) addTarget(id);
+  } else {
+    for (const u of h.cfg.telegram?.allowUsers ?? []) addTarget(String(u).trim());
+    for (const c of h.cfg.telegram?.allowChats ?? []) addTarget(String(c).trim());
+    for (const n of h.cfg.whatsapp?.allowNumbers ?? []) {
+      const digits = String(n).replace(/\D/g, "");
+      if (digits) addTarget(`wa:${digits}@s.whatsapp.net`);
+    }
+    for (const gid of waGroups.keys()) addTarget(`wa:${gid}`);
+    if (hasTable(db, "chat_sessions")) {
+      try {
+        for (const r of db.query("SELECT DISTINCT chat_id FROM chat_sessions ORDER BY last_at DESC LIMIT 40").all() as { chat_id: string }[]) addTarget(r.chat_id);
+      } catch {}
+    }
+  }
+  const targets = [...targetIds]
+    .map((id) => sourceOf(id))
+    .sort((a, b) => a.platform_label.localeCompare(b.platform_label) || (a.scope_type === "group" ? 1 : 0) - (b.scope_type === "group" ? 1 : 0) || a.name.localeCompare(b.name));
+
+  return { found: true, reminders, sent, todos, todosDone, notes, targets };
 }
 
 /** aksi item dari dashboard: create | update | done | cancel | snooze | reopen */
@@ -627,7 +790,11 @@ export function overview(h: Harness, listen: { host?: string; port?: number } = 
   let reminders: any[] = [], todos = 0, notes = 0, chatToday = 0, msgsToday = 0;
   let recentMsgs: any[] = [];
   if (db && hasTable(db, "items")) {
-    reminders = db.query("SELECT id, title, due_at, repeat, status FROM items WHERE kind='reminder' AND status IN ('pending','sending') ORDER BY due_at LIMIT 8").all() as any[];
+    const waGroups = waGroupSubjects(db);
+    reminders = (db.query("SELECT id, title, due_at, repeat, status, chat_id FROM items WHERE kind='reminder' AND status IN ('pending','sending') ORDER BY due_at LIMIT 8").all() as any[]).map((r) => ({
+      ...r,
+      source: itemSource(db, r.chat_id, h, { waGroups }),
+    }));
     const c = db.query("SELECT SUM(kind='todo' AND status='pending') t, SUM(kind='note' AND status<>'cancelled') n FROM items").get() as any;
     todos = c?.t ?? 0;
     notes = c?.n ?? 0;

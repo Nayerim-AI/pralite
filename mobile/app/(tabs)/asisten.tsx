@@ -14,12 +14,21 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fmtUsd, fmtWhen, GOAL_STATUS_LABEL } from "@/components/format";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner } from "@/components/ui";
+import type { ItemSource } from "@/api/types";
 import { useApi } from "@/hooks/useApi";
 import { useMe } from "@/hooks/useMe";
 import { useActiveServer } from "@/store/servers";
 import { colors, radii, spacing } from "@/theme/tokens";
 
 type TabKey = "reminder" | "todo" | "catatan" | "memori" | "delegasi";
+
+function formatItemSource(s?: ItemSource): string | null {
+  if (!s) return null;
+  if (s.scope_type === "group") return `${s.platform_label} · Grup: ${s.name}`;
+  if (s.scope_type === "channel") return `${s.platform_label} · ${s.name}`;
+  if (s.scope_type === "default") return s.delivery ? `Dashboard → ${s.delivery.platform_label}` : "Dashboard · Pribadi";
+  return `${s.platform_label} · ${s.name}`;
+}
 
 const DUE_PRESETS = [
   { label: "+15 mnt", getMs: () => Date.now() + 15 * 60_000 },
@@ -252,7 +261,12 @@ export default function AsistenScreen() {
                     <Text style={styles.title}>{r.title}</Text>
                     <Badge label={fmtWhen(r.due_at)} tone={late ? "danger" : "accent"} />
                   </View>
-                  {r.repeat_label ? <Badge label={`Ulang: ${r.repeat_label}`} tone="info" /> : null}
+                  <View style={styles.metaRow}>
+                    {formatItemSource(r.source) ? (
+                      <Badge label={formatItemSource(r.source)!} tone={r.source?.scope_type === "group" ? "accent" : "info"} />
+                    ) : null}
+                    {r.repeat_label ? <Badge label={`Ulang: ${r.repeat_label}`} tone="info" /> : null}
+                  </View>
                   {r.body ? <Text style={styles.body}>{r.body}</Text> : null}
                   <View style={styles.actions}>
                     <ActionButton
@@ -302,7 +316,12 @@ export default function AsistenScreen() {
                       onPress={() => itemMut.mutate({ op: "done", id: t.id })}
                     />
                   </View>
-                  {t.progress ? <Badge label={t.progress} tone="info" /> : null}
+                  <View style={styles.metaRow}>
+                    {formatItemSource(t.source) ? (
+                      <Badge label={formatItemSource(t.source)!} tone={t.source?.scope_type === "group" ? "accent" : "info"} />
+                    ) : null}
+                    {t.progress ? <Badge label={t.progress} tone="info" /> : null}
+                  </View>
                   {t.body ? <Text style={styles.body}>{t.body}</Text> : null}
                   <View style={styles.actions}>
                     <ActionButton
@@ -362,6 +381,11 @@ export default function AsistenScreen() {
                       onPress={() => itemMut.mutate({ op: "cancel", id: n.id })}
                     />
                   </View>
+                  {formatItemSource(n.source) ? (
+                    <View style={styles.metaRow}>
+                      <Badge label={formatItemSource(n.source)!} tone={n.source?.scope_type === "group" ? "accent" : "info"} />
+                    </View>
+                  ) : null}
                   {n.body ? <Text style={styles.body}>{n.body}</Text> : null}
                   {n.tags ? <Text style={styles.dim}>#{n.tags}</Text> : null}
                 </Card>

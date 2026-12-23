@@ -5,8 +5,92 @@ import { $, ago, api, CH_ICON, CH_LABEL, esc, get, md, modelOptions, stamp, toLo
 const TABS = [["reminder", "reminder"], ["todo", "todo"], ["catatan", "catatan"], ["delegasi", "delegasi"], ["memori", "memori"], ["akses", "akses"]];
 const GOAL_ST = { active: "berjalan", waiting: "menunggu", paused: "dijeda", done: "selesai", failed: "gagal", budget_exhausted: "budget habis", needs_review: "perlu review", cancelled: "dibatalkan" };
 const DLG_ST = { pending_confirm: "menunggu konfirmasi", created: "jalan", rejected: "dibatalkan", finished: "selesai" };
+const SRC_CH_LABEL = {
+  whatsapp_group: "WA grup",
+  whatsapp: "WA pribadi",
+  telegram_group: "TG grup",
+  telegram: "Telegram",
+  discord: "Discord",
+  mobile: "Mobile",
+  dashboard: "Dashboard",
+  cli: "Terminal",
+};
+const DEFAULT_CHAT_KEY = "__default__";
+
+function srcOf(it) {
+  if (it?.source) return it.source;
+  const cid = it?.chat_id ?? null;
+  if (!cid) return { platform: "dashboard", platform_label: "Dashboard", channel: "dashboard", scope_type: "default", name: "Pribadi", username: null, chat_id: null, delivery: null };
+  if (cid === "cli") return { platform: "cli", platform_label: "Terminal", channel: "cli", scope_type: "private", name: "Terminal", username: null, chat_id: cid };
+  if (cid === "web") return { platform: "dashboard", platform_label: "Dashboard", channel: "dashboard", scope_type: "private", name: "Chat dashboard", username: null, chat_id: cid };
+  if (cid.startsWith("usr:")) return { platform: "mobile", platform_label: "Mobile", channel: "mobile", scope_type: "private", name: cid.slice(4), username: cid.slice(4), chat_id: cid };
+  if (cid.startsWith("dc:")) return { platform: "discord", platform_label: "Discord", channel: "discord", scope_type: "private", name: cid.slice(3), username: null, chat_id: cid };
+  if (cid.startsWith("wa:")) {
+    const grp = cid.endsWith("@g.us");
+    return { platform: "whatsapp", platform_label: "WhatsApp", channel: grp ? "whatsapp_group" : "whatsapp", scope_type: grp ? "group" : "private", name: cid.slice(3).split("@")[0], username: null, chat_id: cid };
+  }
+  const grp = cid.startsWith("-");
+  return { platform: "telegram", platform_label: "Telegram", channel: "telegram", scope_type: grp ? "group" : "private", name: cid, username: null, chat_id: cid };
+}
+
+function srcChannelKey(s) {
+  if (s.platform === "telegram" && (s.scope_type === "group" || s.scope_type === "channel")) return "telegram_group";
+  return s.channel || s.platform || "dashboard";
+}
+
+function srcChatKey(s) {
+  return s.chat_id ?? DEFAULT_CHAT_KEY;
+}
+
+function srcScopeLabel(s) {
+  if (s.scope_type === "group") return "Grup";
+  if (s.scope_type === "channel") return "Channel";
+  if (s.scope_type === "default") return "Pribadi (default)";
+  return "Pribadi";
+}
+
+function srcOptionText(s) {
+  const ic = CH_ICON[srcChannelKey(s)] ?? CH_ICON[s.platform] ?? "•";
+  if (s.scope_type === "group") return `${ic} ${s.platform_label} · Grup: ${s.name}`;
+  if (s.scope_type === "channel") return `${ic} ${s.platform_label} · ${s.name}`;
+  if (s.scope_type === "default") return `${ic} Dashboard · Pribadi${s.delivery ? ` (→ ${s.delivery.platform_label})` : ""}`;
+  if (s.platform === "dashboard" || s.platform === "cli") return `${ic} ${s.platform_label} · ${s.name}`;
+  return `${ic} ${s.platform_label} · Pribadi: ${s.name}`;
+}
+
+function srcTooltip(it) {
+  const s = srcOf(it);
+  const parts = [`Platform: ${s.platform_label}`, `Ruang: ${srcScopeLabel(s)}`, `Nama: ${s.name}`];
+  if (s.username) parts.push(s.platform === "telegram" ? `Username: @${s.username}` : `Info: ${s.username}`);
+  if (s.chat_id) parts.push(`ID chat: ${s.chat_id}`);
+  else if (it.kind === "reminder" && s.delivery) parts.push(`Dikirim ke: ${s.delivery.platform_label} (${s.delivery.name}, ID: ${s.delivery.chat_id})`);
+  else parts.push("Dibuat dari dashboard (tanpa chat spesifik)");
+  return parts.join(" · ");
+}
+
+function sourceBadge(it) {
+  const s = srcOf(it);
+  const ic = CH_ICON[srcChannelKey(s)] ?? CH_ICON[s.platform] ?? "•";
+  let detailHtml = "";
+  if (s.scope_type === "group") {
+    detailHtml = `<span class="src-sep">·</span><span class="src-kind">Grup</span> <strong class="src-name">${esc(s.name)}</strong>`;
+  } else if (s.scope_type === "channel") {
+    detailHtml = `<span class="src-sep">·</span><strong class="src-name">${esc(s.name)}</strong>`;
+  } else if (s.scope_type === "default") {
+    const del = it.kind === "reminder" && s.delivery
+      ? ` <span class="src-sep">→</span> <span class="src-del">${CH_ICON[s.delivery.channel] ?? CH_ICON[s.delivery.platform] ?? ""} ${esc(s.delivery.platform_label)}${s.delivery.name ? ` (${esc(s.delivery.name)})` : ""}</span>`
+      : "";
+    detailHtml = `<span class="src-sep">·</span><span class="src-kind">Pribadi</span>${del}`;
+  } else if (s.platform === "dashboard" || s.platform === "cli") {
+    detailHtml = s.name && s.name.toLowerCase() !== s.platform_label.toLowerCase() ? `<span class="src-sep">·</span><span class="src-name">${esc(s.name)}</span>` : "";
+  } else {
+    detailHtml = `<span class="src-sep">·</span><span class="src-kind">Pribadi</span> <span class="src-name">${esc(s.name)}</span>`;
+  }
+  return `<span class="tag src-tag src-${esc(s.platform)}${s.scope_type === "group" ? " is-group" : ""}" title="${esc(srcTooltip(it))}"><span class="src-ic" aria-hidden="true">${ic}</span><span class="src-plat">${esc(s.platform_label)}</span>${detailHtml}</span>`;
+}
+
 export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
-  const A = { tab: localStorage.getItem("pralite.asst.tab") || "reminder", data: null, dels: null, mem: null, profile: null, noteQ: "", showDone: false };
+  const A = { tab: localStorage.getItem("pralite.asst.tab") || "reminder", data: null, dels: null, mem: null, profile: null, noteQ: "", showDone: false, srcCh: "", srcChat: "" };
   let timer = null;
   const dlg = document.getElementById("itemDlg");
   const form = document.getElementById("itemForm");
@@ -56,12 +140,70 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
     return `<span class="it-a">${b.join("")}</span>`;
   }
 
+  function filterItems(list) {
+    return list.filter((it) => {
+      const s = srcOf(it);
+      if (A.srcCh && srcChannelKey(s) !== A.srcCh) return false;
+      if (A.srcChat && srcChatKey(s) !== A.srcChat) return false;
+      return true;
+    });
+  }
+
+  function filterBar(allItems) {
+    const chCounts = new Map();
+    const chatCounts = new Map();
+    const chatSources = new Map();
+    for (const it of allItems) {
+      const s = srcOf(it);
+      const ck = srcChannelKey(s);
+      chCounts.set(ck, (chCounts.get(ck) ?? 0) + 1);
+      if (!A.srcCh || ck === A.srcCh) {
+        const key = srcChatKey(s);
+        chatCounts.set(key, (chatCounts.get(key) ?? 0) + 1);
+        if (!chatSources.has(key)) chatSources.set(key, s);
+      }
+    }
+    if (A.srcCh && !chCounts.has(A.srcCh)) chCounts.set(A.srcCh, 0);
+    if (A.srcChat && !chatCounts.has(A.srcChat)) {
+      chatCounts.set(A.srcChat, 0);
+      const t = (A.data?.targets ?? []).find((x) => srcChatKey(x) === A.srcChat);
+      if (t) chatSources.set(A.srcChat, t);
+    }
+    const chOrder = ["whatsapp_group", "whatsapp", "telegram_group", "telegram", "discord", "mobile", "dashboard", "cli"];
+    const chKeys = [...chCounts.keys()].sort((a, b) => (chOrder.indexOf(a) + 1 || 99) - (chOrder.indexOf(b) + 1 || 99));
+    const chatEntries = [...chatSources.entries()].sort(([, a], [, b]) =>
+      a.platform_label.localeCompare(b.platform_label)
+      || (a.scope_type === "group" ? 0 : 1) - (b.scope_type === "group" ? 0 : 1)
+      || a.name.localeCompare(b.name),
+    );
+    const active = !!(A.srcCh || A.srcChat);
+    if (!allItems.length && !active) return "";
+    const seg = chKeys.length > 1 || A.srcCh
+      ? `<div class="seg asst-ch-seg" role="group" aria-label="saring platform"><button type="button" data-src-ch="" aria-pressed="${!A.srcCh}">semua <span class="muted">${allItems.length}</span></button>${chKeys.map((k) => `<button type="button" data-src-ch="${esc(k)}" aria-pressed="${A.srcCh === k}">${CH_ICON[k] ?? "•"} ${esc(SRC_CH_LABEL[k] ?? CH_LABEL[k] ?? k)} <span class="muted">${chCounts.get(k) ?? 0}</span></button>`).join("")}</div>`
+      : "";
+    const sel = chatEntries.length > 1 || A.srcChat
+      ? `<select class="asst-chat-sel" data-src-chat aria-label="saring grup atau chat"><option value="">semua grup / chat (${chatEntries.reduce((n, [k]) => n + (chatCounts.get(k) ?? 0), 0)})</option>${chatEntries.map(([k, s]) => `<option value="${esc(k)}" ${A.srcChat === k ? "selected" : ""}>${esc(srcOptionText(s))} (${chatCounts.get(k) ?? 0})</option>`).join("")}</select>`
+      : "";
+    if (!seg && !sel) return "";
+    return `<div class="asst-filters">${seg}${sel}${active ? `<button type="button" class="link small" data-src-reset>reset filter</button>` : ""}</div>`;
+  }
+
+  function targetSelectHtml() {
+    const targets = A.data?.targets ?? [];
+    if (!targets.length) return "";
+    return `<select name="chat_id" class="add-target" aria-label="tujuan platform atau grup" title="tujuan platform &amp; grup/chat">${`<option value="">tujuan: pribadi (default)</option>`}${targets.map((t) => `<option value="${esc(t.chat_id)}">${esc(srcOptionText(t))}</option>`).join("")}</select>`;
+  }
+
   function reminderTab() {
     const d = A.data;
+    const allRem = [...d.reminders, ...d.sent];
+    const active = filterItems(d.reminders);
+    const sent = filterItems(d.sent);
+    const filtered = !!(A.srcCh || A.srcChat);
     const soon = Date.now() + 864e5;
     const rows = (list) => list.map((it) => `<li class="it ${it.due_at < Date.now() ? "late" : it.due_at < soon ? "soon" : ""}">
         <span class="it-when">${esc(when(it.due_at))}</span>
-        <span class="it-t"><b>${esc(it.title)}</b>${it.repeat ? ` <span class="tag" title="${esc(it.repeat)}">🔁 ${esc(it.repeat_label || it.repeat)}</span>` : ""}${it.alerts ? ` <span class="tag" title="${esc(it.alerts)}${it.next_alert ? ` · alert berikutnya ${esc(when(it.next_alert))}` : ""}">⚠️ ${esc(it.alerts_label || it.alerts)}</span>` : ""}${it.attempts ? ` <span class="tag warn">gagal kirim ${it.attempts}×</span>` : ""}${it.body ? `<span class="it-b">${esc(it.body)}</span>` : ""}${it.upcoming?.length > 1 ? `<span class="it-b muted small">berikutnya: ${it.upcoming.slice(1).map((e) => `${esc(when(e.at))}${e.kind === "alert" ? " ⚠️" : ""}`).join(" · ")}</span>` : ""}</span>
+        <span class="it-t"><b>${esc(it.title)}</b><span class="it-meta">${sourceBadge(it)}${it.repeat ? `<span class="tag" title="${esc(it.repeat)}">🔁 ${esc(it.repeat_label || it.repeat)}</span>` : ""}${it.alerts ? `<span class="tag" title="${esc(it.alerts)}${it.next_alert ? ` · alert berikutnya ${esc(when(it.next_alert))}` : ""}">⚠️ ${esc(it.alerts_label || it.alerts)}</span>` : ""}${it.attempts ? `<span class="tag warn">gagal kirim ${it.attempts}×</span>` : ""}</span>${it.body ? `<span class="it-b">${esc(it.body)}</span>` : ""}${it.upcoming?.length > 1 ? `<span class="it-b muted small">berikutnya: ${it.upcoming.slice(1).map((e) => `${esc(when(e.at))}${e.kind === "alert" ? " ⚠️" : ""}`).join(" · ")}</span>` : ""}</span>
         ${itemActions(it)}
       </li>`).join("");
     return `<form class="add-form" data-add="reminder">
@@ -69,36 +211,46 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
         <input name="due" type="datetime-local" required value="${toLocalInput(Date.now() + 3600_000).slice(0, 14)}00" />
         <input name="repeat" list="repeatOpts" placeholder="ulang (opsional, RRULE)" />
         <input name="alerts" list="alertOpts" placeholder="alert sebelum (opsional)" />
+        ${targetSelectHtml()}
         <button class="primary" type="submit">+ reminder</button>
       </form>
-      <div class="lbl">AKAN DATANG (${d.reminders.length})</div>
-      <ul class="items">${rows(d.reminders) || `<li class="muted small">tidak ada reminder aktif</li>`}</ul>
-      <div class="lbl">RIWAYAT</div>
-      <ul class="items done">${d.sent.map((it) => `<li class="it"><span class="it-when muted">${esc(stamp(it.sent_at ?? it.updated_at))}</span><span class="it-t">${esc(it.title)} <span class="muted small">${it.status === "sent" ? "terkirim" : it.status === "done" ? "selesai" : "dibatalkan"}</span></span>${itemActions(it)}</li>`).join("") || `<li class="muted small">kosong</li>`}</ul>
-      <p class="muted small">Waktu memakai zona waktu browser ini. Reminder dikirim proses asisten ke Telegram (tanpa LLM).</p>`;
+      ${filterBar(allRem)}
+      <div class="lbl">AKAN DATANG (${filtered ? `${active.length}/${d.reminders.length}` : d.reminders.length})</div>
+      <ul class="items">${rows(active) || `<li class="muted small">${filtered ? "tidak ada reminder aktif yang cocok dengan filter" : "tidak ada reminder aktif"}</li>`}</ul>
+      <div class="lbl">RIWAYAT${filtered ? ` (${sent.length}/${d.sent.length})` : ""}</div>
+      <ul class="items done">${sent.map((it) => `<li class="it"><span class="it-when muted">${esc(stamp(it.sent_at ?? it.updated_at))}</span><span class="it-t"><span>${esc(it.title)} <span class="muted small">${it.status === "sent" ? "terkirim" : it.status === "done" ? "selesai" : "dibatalkan"}</span></span><span class="it-meta">${sourceBadge(it)}</span></span>${itemActions(it)}</li>`).join("") || `<li class="muted small">kosong</li>`}</ul>
+      <p class="muted small">Waktu memakai zona waktu browser ini. Reminder dikirim proses asisten ke platform &amp; chat/grup asalnya (Telegram, WhatsApp, Discord, dll.) tanpa LLM.</p>`;
   }
 
   function todoTab() {
     const d = A.data;
+    const allTodos = [...d.todos, ...d.todosDone];
+    const open = filterItems(d.todos);
+    const done = filterItems(d.todosDone);
+    const filtered = !!(A.srcCh || A.srcChat);
     return `<form class="add-form" data-add="todo">
         <input name="title" placeholder="hal yang mau dikerjakan kapan-kapan" required />
+        ${targetSelectHtml()}
         <button class="primary" type="submit">+ todo</button>
       </form>
-      <ul class="items">${d.todos.map((it) => `<li class="it"><span class="it-t"><b>${esc(it.title)}</b>${it.progress ? ` <span class="tag">${esc(it.progress)}</span>` : ""}${it.body ? `<span class="it-b">${esc(it.body)}</span>` : ""}<span class="it-b muted">dibuat ${esc(stamp(it.created_at))}</span></span>${itemActions(it)}</li>`).join("") || `<li class="muted small">todo kosong 🎉</li>`}</ul>
-      <button class="link" data-showdone>${A.showDone ? "▾" : "▸"} selesai / dibatalkan (${d.todosDone.length})</button>
-      ${A.showDone ? `<ul class="items done">${d.todosDone.map((it) => `<li class="it"><span class="it-t">${esc(it.title)} <span class="muted small">${it.status === "done" ? "selesai" : "dibatalkan"} ${esc(stamp(it.updated_at))}</span></span>${itemActions(it)}</li>`).join("")}</ul>` : ""}`;
+      ${filterBar(allTodos)}
+      <ul class="items">${open.map((it) => `<li class="it"><span class="it-t"><b>${esc(it.title)}</b><span class="it-meta">${sourceBadge(it)}${it.progress ? `<span class="tag">${esc(it.progress)}</span>` : ""}</span>${it.body ? `<span class="it-b">${esc(it.body)}</span>` : ""}<span class="it-b muted">dibuat ${esc(stamp(it.created_at))}</span></span>${itemActions(it)}</li>`).join("") || `<li class="muted small">${filtered ? "tidak ada todo yang cocok dengan filter" : "todo kosong 🎉"}</li>`}</ul>
+      <button class="link" data-showdone>${A.showDone ? "▾" : "▸"} selesai / dibatalkan (${filtered ? `${done.length}/${d.todosDone.length}` : d.todosDone.length})</button>
+      ${A.showDone ? `<ul class="items done">${done.map((it) => `<li class="it"><span class="it-t"><span>${esc(it.title)} <span class="muted small">${it.status === "done" ? "selesai" : "dibatalkan"} ${esc(stamp(it.updated_at))}</span></span><span class="it-meta">${sourceBadge(it)}</span></span>${itemActions(it)}</li>`).join("")}</ul>` : ""}`;
   }
 
   function noteTab() {
     const q = A.noteQ.toLowerCase();
-    const list = A.data.notes.filter((n) => !q || `${n.title} ${n.body ?? ""} ${n.tags ?? ""}`.toLowerCase().includes(q));
+    const list = filterItems(A.data.notes).filter((n) => !q || `${n.title} ${n.body ?? ""} ${n.tags ?? ""}`.toLowerCase().includes(q));
     return `<form class="add-form note" data-add="note">
         <input name="title" placeholder="judul catatan" required />
+        ${targetSelectHtml()}
         <textarea name="body" rows="2" placeholder="isi (opsional)"></textarea>
         <button class="primary" type="submit">+ catatan</button>
       </form>
+      ${filterBar(A.data.notes)}
       <input class="note-q" id="noteQ" type="search" placeholder="saring catatan…" value="${esc(A.noteQ)}" />
-      <div class="notes">${list.map((n) => `<article class="note-card"><div class="note-h"><b>${esc(n.title)}</b>${itemActions(n)}</div>${n.body ? md(n.body) : ""}<div class="muted small">${n.tags ? `#${esc(n.tags)} · ` : ""}${esc(stamp(n.created_at))}</div></article>`).join("") || `<p class="muted small">tidak ada catatan</p>`}</div>`;
+      <div class="notes">${list.map((n) => `<article class="note-card"><div class="note-h"><b>${esc(n.title)}</b>${itemActions(n)}</div><div class="it-meta">${sourceBadge(n)}</div>${n.body ? md(n.body) : ""}<div class="muted small">${n.tags ? `#${esc(n.tags)} · ` : ""}${esc(stamp(n.created_at))}</div></article>`).join("") || `<p class="muted small">tidak ada catatan</p>`}</div>`;
   }
 
   function delegasiTab() {
@@ -177,6 +329,16 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
     form.reset();
     $("#itemErr").classList.add("hidden");
     $("#itemDlgTitle").textContent = `ubah ${it.kind === "note" ? "catatan" : it.kind}`;
+    const metaEl = $("#itemMeta");
+    if (metaEl) {
+      const s = srcOf(it);
+      const rows = [
+        `<div><span class="muted">Asal:</span> ${sourceBadge(it)}</div>`,
+        `<div class="muted">${s.chat_id ? `ID chat: <code>${esc(s.chat_id)}</code>` : s.delivery ? `Tujuan kirim default: ${esc(s.delivery.platform_label)} · ${esc(s.delivery.name)} (<code>${esc(s.delivery.chat_id)}</code>)` : "Ruang: pribadi (default)"} · ID item: <code>${esc(it.id)}</code>${it.created_at ? ` · dibuat ${esc(stamp(it.created_at))}` : ""}</div>`,
+      ];
+      metaEl.innerHTML = rows.join("");
+      metaEl.classList.remove("hidden");
+    }
     form.elements.id.value = it.id;
     form.elements.kind.value = it.kind;
     form.elements.title.value = it.title;
@@ -209,6 +371,8 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
     if (!t) return;
     const d = t.dataset;
     if (d.atab) { A.tab = d.atab; localStorage.setItem("pralite.asst.tab", d.atab); history.replaceState(null, "", `#/asisten/${d.atab}`); render(); return load(); }
+    if (d.srcCh !== undefined) { A.srcCh = d.srcCh; A.srcChat = ""; return render(); }
+    if (t.hasAttribute("data-src-reset")) { A.srcCh = ""; A.srcChat = ""; return render(); }
     if (d.iop) {
       if (d.iop === "cancel" && !confirm("Yakin? Item ini dibatalkan/dihapus.")) return;
       return act({ op: d.iop, id: d.id, minutes: d.min ? Number(d.min) : undefined });
@@ -243,7 +407,7 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
     const v = Object.fromEntries(new FormData(f));
     try {
       if (f.dataset.add) {
-        const body = { op: "create", kind: f.dataset.add, title: v.title, body: v.body || undefined };
+        const body = { op: "create", kind: f.dataset.add, title: v.title, body: v.body || undefined, chat_id: v.chat_id || undefined };
         if (f.dataset.add === "reminder") { body.due_at = new Date(v.due).getTime(); body.repeat = v.repeat || undefined; body.alerts = v.alerts || undefined; }
         await api("/api/assistant/items", body);
       } else if (f.dataset.amem) {
@@ -255,6 +419,7 @@ export function createAsistenPage(root, { toast, openGoal, modelCtl }) {
   });
   root.addEventListener("input", (ev) => { if (ev.target.id === "noteQ") { A.noteQ = ev.target.value; render(); } });
   root.addEventListener("change", async (ev) => {
+    if (ev.target.hasAttribute?.("data-src-chat")) { A.srcChat = ev.target.value; return render(); }
     if (ev.target.dataset?.ach) {
       try { A.routing = await api("/api/assistant/routing/channel", { channel: ev.target.dataset.ach, profile: ev.target.value }); render(); } catch (e) { toast(e); }
       return;

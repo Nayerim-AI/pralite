@@ -97,6 +97,22 @@ export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspecto
       return `<li class="tl ${x.error ? "err" : ""}"><time>${esc(stamp(x.at))}</time><span class="tl-b"><span class="tl-ic">${x.error ? "✗" : "·"}</span><span>${x.goal_id ? `<a href="#/goal/${esc(x.goal_id)}">${esc(evText(x))}</a>` : esc(evText(x))} <span class="muted small">${esc(x.sourceLabel ?? "")}</span></span></span></li>`;
     }).join("");
 
+    const remSrc = (r) => {
+      const s = r.source;
+      if (!s) return "";
+      const chKey = s.platform === "telegram" && (s.scope_type === "group" || s.scope_type === "channel") ? "telegram_group" : (s.channel || s.platform);
+      const ic = CH_ICON[chKey] ?? CH_ICON[s.platform] ?? "•";
+      const txt = s.scope_type === "group"
+        ? `${s.platform_label} · Grup ${s.name}`
+        : s.scope_type === "channel"
+          ? `${s.platform_label} · ${s.name}`
+          : s.scope_type === "default" && s.delivery
+            ? `${s.delivery.platform_label} · Pribadi`
+            : `${s.platform_label} · ${s.name}`;
+      const tip = `${s.platform_label} (${s.scope_type === "group" ? "Grup" : s.scope_type === "channel" ? "Channel" : "Pribadi"}: ${s.name})${s.chat_id ? ` · ${s.chat_id}` : ""}`;
+      return ` <span class="tag src-tag src-${esc(s.platform)} mini-src" title="${esc(tip)}">${ic} ${esc(txt)}</span>`;
+    };
+
     el.innerHTML = `<div class="pg-h"><h1>beranda</h1><span class="muted small">${esc(o.workspace)} · v${esc(o.version)} · diperbarui ${new Date(o.now).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span></div>
       <div class="health">${health}</div>
       <div class="u-tiles home-tiles">${tiles.map(([l, v, s, href, cls]) => `<a class="u-tile ${cls ?? ""}" href="${href}"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></a>`).join("")}</div>
@@ -107,7 +123,7 @@ export function createPages({ toast, usage, openGoal, modelCtl, onToggleInspecto
         </section>
         <section class="card">
           <div class="card-h"><b>Agenda</b><a class="right small" href="#/asisten/reminder">kelola →</a></div>
-          ${o.reminders.length ? `<ul class="mini">${o.reminders.map((r) => `<li><span class="when ${r.due_at < Date.now() ? "late" : ""}">${esc(when(r.due_at))}</span><span class="mini-t">${esc(r.title)}${r.repeat ? " 🔁" : ""}</span></li>`).join("")}</ul>` : `<p class="muted small">tidak ada reminder aktif</p>`}
+          ${o.reminders.length ? `<ul class="mini">${o.reminders.map((r) => `<li><span class="when ${r.due_at < Date.now() ? "late" : ""}">${esc(when(r.due_at))}</span><span class="mini-t">${esc(r.title)}${r.repeat ? " 🔁" : ""}${remSrc(r)}</span></li>`).join("")}</ul>` : `<p class="muted small">tidak ada reminder aktif</p>`}
           ${o.followups.length ? `<div class="lbl">FOLLOW-UP AGEN</div><ul class="mini">${o.followups.map((f) => `<li><span class="when">${esc(when(f.due_at))}</span><span class="mini-t">${esc(f.note.slice(0, 90))}</span></li>`).join("")}</ul>` : ""}
         </section>
         <section class="card">
