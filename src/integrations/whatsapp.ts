@@ -1245,6 +1245,12 @@ export class WhatsApp {
     // grup observe: bot tidak pernah bicara di sana (apa pun sumbernya: reminder, notif lifecycle, dashboard)
     if (group && waGroupMode(this.a.cfg.whatsapp, jid, this.groupInfo.get(jid)?.members, this.groupSettings()) === "observe")
       return Promise.reject(new Error("grup ini mode observe — bot tidak mengirim pesan ke grup"));
+    // pesan grup dari luar handleGroup (mis. reminder, notif) → otomatis ubah "@Nama" jadi mention WA sungguhan
+    if (group && mentions === undefined && text.includes("@")) {
+      const r = this.withMentions(jid, text);
+      text = r.text;
+      if (r.mentions.length) mentions = r.mentions;
+    }
     // grup: angka hanya terbaca kalau me-reply pesan ini (pesan tanpa tag/reply diabaikan bot)
     const b = waButtons(buttons, group ? "Reply pesan ini dengan angka:" : undefined);
     const body = waFormat(text) + b.text;

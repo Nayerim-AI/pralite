@@ -599,8 +599,16 @@ test("memori grup: per grup, masuk ke prompt grup itu saja, ditolak di chat prib
   expect(pB).not.toContain("Deadline");
   expect(a.system("wa:628111@s.whatsapp.net")).not.toContain("Deadline");
   await expect((async () => run("wa:628111@s.whatsapp.net", { action: "add", text: "x" }))()).rejects.toThrow(/hanya tersedia di chat grup/);
-  await expect((async () => run(G, { action: "add", text: "y".repeat(2000) }))()).rejects.toThrow(/penuh/);
+  await expect((async () => run(G, { action: "add", text: "y".repeat(3000) }))()).rejects.toThrow(/penuh/);
   await expect((async () => run(G, { action: "add", text: "token = abcdefghijkl" }))()).rejects.toThrow(/kredensial/);
+  // list + dedupe case-insensitive + langsung perbarui system prompt sesi aktif
+  await a.chat(G, "halo");
+  await run(G, { action: "add", text: "Adam minta dipanggil Yang Mulia" });
+  await run(G, { action: "add", text: "adam minta dipanggil yang mulia" });
+  const listed = JSON.parse(await run(G, { action: "list" })) as { entries: string[] };
+  expect(listed.entries.filter((e) => /yang mulia/i.test(e))).toHaveLength(1);
+  const ses = a.h.db.query("SELECT system FROM chat_sessions WHERE chat_id=? AND closed_at IS NULL").get(G) as { system: string };
+  expect(ses.system).toContain("Adam minta dipanggil Yang Mulia");
 });
 
 describe("grup observe & rangkuman", () => {
@@ -1189,6 +1197,13 @@ describe("grup observe & rangkuman", () => {
     await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, { message: { reactionMessage: { text: "👍" } } }));
     expect(errs).toHaveLength(1);
     expect(errs[0].error).toContain("stub=2");
+
+    // reminder grup yang berisi @Nama otomatis diubah ke mention WA sungguhan saat dikirim
+    await w.handle(gmsg({ lid: "155142875799770", pn: "6287808276266", name: "Herlina Risma" }, "siap"));
+    a.items.addReminder({ title: "Ingetin @Herlina Risma bawa powerbank", dueAt: Date.now() - 1000, tz: "Asia/Jakarta", chatId: `wa:${G}` });
+    await a.tick();
+    expect(sent.at(-1)?.text).toContain("@155142875799770");
+    expect(sent.at(-1)?.mentions).toContain("155142875799770@lid");
   });
 });
 

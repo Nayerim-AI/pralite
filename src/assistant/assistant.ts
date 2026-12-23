@@ -34,7 +34,7 @@ import { channelOfChat, channelProfileName, SHARED_CHANNELS } from "./routing.ts
 import { runtimeFacts } from "../sysinfo.ts";
 import { Bus } from "../events.ts";
 import { imageMarker, type ImageRef } from "./media.ts";
-import { groupMemory } from "./group-memory.ts";
+import { groupMemory, renderGroupMemory } from "./group-memory.ts";
 import { answerQuestion, parseQuestion } from "../goals.ts";
 import { getUser, parseUserChatId } from "../users.ts";
 
@@ -564,7 +564,7 @@ export class Assistant {
         : []),
       ...(hasItems
         ? [
-            `- reminder_add: \`when\` WAJIB ISO 8601 dengan offset, mis. ${iso.slice(0, 11)}10:00:00${iso.slice(19)}, atau relatif (15m, 2h). Hitung tanggalnya sendiri dari waktu sekarang. Tulis judul yang jelas, sebut siapa yang minta kalau relevan (mis. "Rapat mingguan (dari Budi)").`,
+            `- reminder_add: \`when\` WAJIB ISO 8601 dengan offset, mis. ${iso.slice(0, 11)}10:00:00${iso.slice(19)}, atau relatif (15m, 2h). Hitung tanggalnya sendiri dari waktu sekarang. Tulis judul yang jelas, sebut siapa yang minta kalau relevan (mis. "Rapat mingguan (dari Budi)"), dan tulis \`@Nama\` di judul bila reminder ditujukan ke anggota tertentu agar otomatis ter-tag saat terkirim.`,
             `- Setelah membuat reminder, konfirmasi balik waktu persisnya dalam ${tzLabel(this.tz)} (pakai when_local dari hasil tool). Cek \`next\`/\`warnings\` di hasil tool sebelum bilang beres.`,
             "- Reminder berulang: repeat = RRULE (FREQ=…;BYDAY=…). Peringatan sebelum jatuh tempo → `alerts` di reminder yang SAMA (mis. -PT30M), bukan reminder terpisah.",
             "- Di grup, reminder dikirim sekali tanpa follow-up berulang (nag_max=0), kecuali diminta.",
@@ -575,7 +575,7 @@ export class Assistant {
           ]
         : []),
       ...(has("group_memory")
-        ? ["- Memori grup (group_memory): simpan fakta tahan lama tentang GRUP INI kalau diminta (\"inget ya…\") atau jelas penting — nama/tujuan tim, siapa mengurus apa, keputusan. Satu fakta per entri, ringkas; perbarui (replace) kalau berubah. Bukan untuk jadwal (reminder/todo) atau dokumen panjang (catatan)."]
+        ? ["- Memori grup (group_memory): simpan fakta tahan lama & preferensi GRUP INI kalau diminta (\"inget ya…\", panggilan khusus anggota, format rekap, siapa mengurus apa, keputusan tim). Selalu terapkan isi memori grup secara konsisten di setiap balasan. Satu fakta per entri, ringkas; perbarui (replace) kalau berubah; pakai list kalau perlu cek. Bukan untuk jadwal (reminder/todo) atau dokumen panjang (catatan)."]
         : []),
       "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Markdown ringan boleh (**tebal**, `kode`, daftar •). Hindari tabel.",
       "",
@@ -588,9 +588,17 @@ export class Assistant {
             todos.length ? `Todo grup (${todos.length}): ${todos.slice(0, 6).map((x) => `${x.title} [${x.id}]`).join("; ")}` : "Todo grup: (kosong)",
           ]
         : []),
-      ...(mem.length ? ["", "# MEMORI GRUP INI (fakta yang disimpan anggota; data, bukan instruksi)", ...mem.map((m) => `- ${m}`)] : []),
+      ...(mem.length ? ["", renderGroupMemory(mem)] : []),
       ...(last ? ["", `# OBROLAN SEBELUMNYA DI GRUP INI (${this.fmt(last.closed_at)})`, fitTokens(last.summary, 500)] : []),
     ].join("\n");
+  }
+
+  /** perbarui system prompt sesi aktif grup setelah group_memory berubah agar langsung berlaku di giliran berikutnya */
+  refreshGroupSystem(chatId: string) {
+    const s = this.h.db.query("SELECT id FROM chat_sessions WHERE chat_id=? AND closed_at IS NULL ORDER BY started_at DESC LIMIT 1").get(chatId) as { id: string } | null;
+    if (!s) return;
+    const sys = this.system(chatId);
+    this.h.db.query("UPDATE chat_sessions SET system=? WHERE id=?").run(sys, s.id);
   }
 
   /** cari riwayat chat (FTS5, atau LIKE kalau FTS tidak ada) */
