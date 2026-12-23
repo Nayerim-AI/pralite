@@ -102,6 +102,8 @@ export interface LayoutSpec {
   options?: Record<string, LayoutOptionDef>;
   preview?: string;
   recipe?: string;
+  /** mods this layout turns on by itself (added before the user's own enabledMods) */
+  mods?: string[];
 }
 
 export interface ModSpec {
@@ -658,6 +660,43 @@ export const BUILTIN_THEMES: ThemeSpec[] = [
       working: "#2cc8ff",
       blocked: "#ffc845",
       blue: "#2cc8ff",
+    },
+  },
+  {
+    // From Code Garden by jparkerweb (Apache-2.0): https://github.com/jparkerweb/herdr-layout--code-garden
+    id: "code-garden",
+    title: "Code Garden",
+    author: "jparkerweb",
+    kind: "community",
+    source: "builtin",
+    description: "Hutan gelap yang hangat: hijau daun, langit pixel, dan status berwarna kebun (biru tumbuh, oranye haus, pink mekar).",
+    tags: ["dark", "green", "cozy", "pixel"],
+    updated: "2026-12-09",
+    background: "#18221d",
+    foreground: "#e6ecd9",
+    selection: "#3a5641",
+    cursor: "#a9e07e",
+    ansi: [
+      "#26342c", "#ec7a6f", "#8fcf6a", "#f2cc6b", "#6eb3e6", "#e49ad6", "#6fd0b4", "#c9d4bf",
+      "#4c5e52", "#f6988c", "#b5e08a", "#f7dc8f", "#93c9ef", "#f0b9e6", "#97e2cb", "#f1f5e9",
+    ],
+    colors: {
+      accent: "#8fcf6a",
+      accent_foreground: "#122016",
+      canvas: "#0f1712",
+      chrome: "#131d17",
+      surface: "#1d2a22",
+      popover: "#1d2a22",
+      raised: "#26372c",
+      hover: "#26372c",
+      selected: "#2c4633",
+      border: "#ffffff12",
+      input: "#ffffff26",
+      muted: "#b3c2ab",
+      dim: "#7d8f7f",
+      working: "#7cc4f0",
+      blocked: "#f5a35c",
+      done: "#f29cc8",
     },
   },
 ];
@@ -1396,6 +1435,39 @@ export const BUILTIN_LAYOUTS: LayoutSpec[] = [
     },
     recipe: "Adaptasi terinspirasi anthonymq/pokemon-herdr (Apache-2.0): sasis Kanto MK-I merah delima, kartu partner LCD krem #d6ecb6, sprite makhluk piksel prosedural berevolusi, sistem XP/level trainer, dan tangkap makhluk liar di rumput tinggi.",
   },
+  {
+    // Port of Code Garden by jparkerweb (Apache-2.0): https://github.com/jparkerweb/herdr-layout--code-garden
+    id: "code-garden",
+    title: "Code Garden",
+    author: "jparkerweb",
+    kind: "community",
+    source: "builtin",
+    description: "Kebun pixel yang nyaman untuk agenmu: tiap goal jadi tanaman pot berwajah yang bergoyang saat bekerja, layu minta disiram saat butuh kamu, dan mekar saat selesai — di bawah langit pixel siang/malam.",
+    tags: ["dark", "pixel", "cozy", "garden", "animated"],
+    updated: "2026-12-09",
+    theme: "code-garden",
+    look: {
+      monoFont: '"JetBrains Mono", "Cascadia Code", ui-monospace, monospace',
+      uiFont: 'ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif',
+      fontSize: 13,
+      radius: 8,
+      gap: 0,
+      surface: "flat",
+      backdrop: "linear-gradient(180deg, #0f1712 0%, #142219 100%)",
+    },
+    structure: {
+      sidebar: "left",
+      inspector: "right",
+      rail: true,
+      statusBar: true,
+      density: "comfortable",
+    },
+    mods: ["garden-sky", "garden-plants", "garden-bed"],
+    recipe:
+      "Port dari layout Herdr *Code Garden* (jparkerweb, Apache-2.0). Sprite tanaman, langit, dan 70 adegan kebun dijalankan apa adanya lewat pengganti DOM untuk API builder Herdr (dashboard/garden/). " +
+      "Mood tanaman mengikuti status goal: berjalan → tumbuh, waiting/needs_review/failed/budget habis → haus, selesai → mekar (10 menit) lalu istirahat, diam lama → tidur. " +
+      "Tanaman tumbuh dari Benih sampai Dewasa mengikuti progres bead. Klik pot untuk memilih satu dari 16 tanaman.",
+  },
 ];
 
 export const BUILTIN_MODS: ModSpec[] = [
@@ -1580,5 +1652,44 @@ export const BUILTIN_MODS: ModSpec[] = [
     tags: ["pokedex", "crimson", "retro", "chassis"],
     updated: "2026-12-09",
     recipe: "Menerapkan bingkai perangkat keras Kanto MK-I (#b81933) & tombol mekanis tanpa mengganti layout.",
+  },
+  {
+    id: "garden-sky",
+    title: "Garden Sky",
+    author: "jparkerweb",
+    kind: "community",
+    source: "builtin",
+    description: "Langit pixel di atas sidebar yang mengikuti jam (fajar, siang, senja, malam berbintang) dengan 70 adegan kebun kecil, plus rumput di bawah sidebar.",
+    slot: "sidebar",
+    tags: ["pixel", "animated", "garden"],
+    updated: "2026-12-09",
+    widget: "garden-sky",
+    recipe: "Dari Code Garden (garden-chrome, Apache-2.0). Satu adegan diputar acak tiap 2–4 menit; klik strip adegan untuk memutar sekarang.",
+  },
+  {
+    id: "garden-plants",
+    title: "Garden Plants",
+    author: "jparkerweb",
+    kind: "community",
+    source: "builtin",
+    description: "Daftar sesi jadi kebun: satu tanaman pot per goal, dikelompokkan Butuh kamu · Tumbuh · Mekar · Istirahat. Klik pot untuk ganti tanaman.",
+    slot: "sidebar",
+    tags: ["pixel", "animated", "garden", "sessions"],
+    updated: "2026-12-09",
+    widget: "garden-plants",
+    recipe: "Dari Code Garden (garden-agents, Apache-2.0). Pilihan tanaman disimpan per browser (localStorage).",
+  },
+  {
+    id: "garden-bed",
+    title: "Garden Bed",
+    author: "jparkerweb",
+    kind: "community",
+    source: "builtin",
+    description: "Bedeng kebun di status bar: satu tunas kecil per goal sesuai warna statusnya, plus hitungan tanaman.",
+    slot: "footer",
+    tags: ["pixel", "garden", "footer"],
+    updated: "2026-12-09",
+    widget: "garden-bed",
+    recipe: "Dari Code Garden (garden-status, Apache-2.0).",
   },
 ];

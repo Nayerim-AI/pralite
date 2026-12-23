@@ -904,6 +904,8 @@ describe("delegasi asisten → worker", () => {
     (tg as any).loop = async () => {};
     tg.start();
     expect(a.notifier).toBe(tg);
+    await Bun.sleep(20);
+    expect(calls.filter((u) => /MyCommands$/.test(u)).map((u) => u.split("/").pop())).toEqual(["setMyCommands", "deleteMyCommands", "deleteMyCommands", "deleteMyCommands"]);
     await a.out("cli", "kabar delegasi");
     await tg.sendFile("cli", __filename);
     expect(local).toEqual(["cli|kabar delegasi"]);

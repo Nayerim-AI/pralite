@@ -110,6 +110,9 @@ code { color: var(--text); }
   border-bottom: 1px solid var(--line);
   background: var(--chrome);
   min-width: 0;
+  /* tidak muat sebaris → turun ke baris kedua, bukan saling menimpa */
+  flex-wrap: wrap;
+  row-gap: 6px;
 }
 .brand { color: var(--accent); }
 #ws { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -914,6 +917,11 @@ html[data-page]:not([data-page="goal"]) #modelCtl { margin-left: auto; }
 html[data-page]:not([data-page="goal"]) #modHeaderSlot:not(:empty) ~ #modelCtl { margin-left: 0; }
 .model-ctl { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 #globalModel { max-width: 210px; min-width: 0; text-overflow: ellipsis; }
+@media (max-width: 1600px) {
+  .top { column-gap: 8px; }
+  #ws { display: none; } /* path-nya tetap ada di panel & halaman sistem */
+  #globalModel, #globalEffort { max-width: 130px; text-overflow: ellipsis; }
+}
 html[data-page="chat"] .page { overflow: hidden; }
 
 .page { min-height: 0; overflow: auto; background: var(--bg); }
@@ -1155,7 +1163,6 @@ html[data-page="chat"]:not([data-inspector="hidden"]):not([data-inspector="botto
 .asst-model-ctl select { max-width: 240px; min-width: 0; }
 
 @media (max-width: 720px) {
-  .top { flex-wrap: wrap; row-gap: 6px; }
   .pages { order: 10; width: 100%; }
   #globalModel { max-width: 170px; }
   .pg { padding: 12px 16px 20px; }
