@@ -6,6 +6,7 @@
  *   user), diam > idleResetMin, atau /new; ringkasan sesi (model murah) jadi bahan sesi berikutnya
  *   dan `search_history`. System prompt dibekukan per sesi; waktu sekarang ditaruh di pesan user.
  * - Reminder dikirim scheduler tanpa LLM (tetap jalan walau provider error/kuota habis).
+ * - Cron (crons.ts): skrip terjadwal, hasilnya dikirim ke chat; hanya di proses `pralite assistant`, bukan `pralite chat`.
  * - Delegasi: goal ditulis langsung ke DB workspace tujuan; worker (proses serve di sana, atau
  *   Harness yang di-host asisten) mengambilnya lewat watcher + lease. Kabar balik dibaca dari
  *   tabel `events` workspace itu.
@@ -28,6 +29,7 @@ import { fmtLocal, isoLocal, lastBoundary, zonedParts } from "../time.ts";
 import { describeRepeat } from "../recur.ts";
 import { KnowledgeBase } from "../kb.ts";
 import { Items, type Item } from "./items.ts";
+import { Crons, runCron } from "./crons.ts";
 import { assistantTools, scopeTools } from "./tools.ts";
 import { listWorkspaces, resolveWorkspace } from "./workspaces.ts";
 import { channelOfChat, channelProfileName, SHARED_CHANNELS } from "./routing.ts";
@@ -114,6 +116,10 @@ export function assistantHome(cfg: Pick<Config, "homeDir">) {
 export class Assistant {
   readonly h: Harness;
   readonly items: Items;
+  readonly crons: Crons;
+  /** jalankan cron di proses ini (layanan `pralite assistant` saja: `pralite chat` bisa keluar di tengah skrip) */
+  runsCrons = false;
+  private cronBusy = new Set<string>();
   notifier: Notifier = { send: async () => {} };
   /** pengirim untuk chat WhatsApp (`wa:<jid>`); tidak diisi = WhatsApp tidak aktif di proses ini */
   waNotifier?: Notifier;
@@ -133,6 +139,7 @@ export class Assistant {
   ) {
     this.h = new Harness(cfg, { providers: opts.providers, dbFile: opts.dbFile });
     this.items = new Items(this.h.db);
+    this.crons = new Crons(this.h.db, cfg);
   }
 
   /** konfigurasi asisten dari folder global (~/.pralite/assistant) */
@@ -1103,6 +1110,7 @@ export class Assistant {
       await this.sendDueReminders(at);
       await this.sendNags(at);
       await this.recap(at);
+      this.startDueCrons(at);
       await this.pollDelegations();
       await this.pollQuestions();
       this.processOutbox(at);
@@ -1310,6 +1318,20 @@ export class Assistant {
         if (/mode observe/i.test(msg)) this.items.ackNags({ itemId: n.item_id }, at);
         this.h.bus.emit("reminder.failed", {}, { id: n.item_id, error: msg, nag: k });
       }
+    }
+  }
+
+  /** cron yang jatuh tempo; skripnya jalan di latar supaya tidak menahan reminder */
+  startDueCrons(at = Date.now()) {
+    if (!this.runsCrons) return;
+    for (const r of this.crons.interrupted(at)) {
+      const c = this.crons.get(r.cron_id);
+      const chat = c?.chat_id ?? this.defaultChat();
+      if (c && chat) this.background(this.out(chat, `❌ Cron "${c.name}" terputus: ${r.error}`));
+    }
+    for (const job of this.crons.claimDue(at, this.cronBusy)) {
+      this.cronBusy.add(job.cron.id);
+      this.background(runCron(this, job).finally(() => this.cronBusy.delete(job.cron.id)));
     }
   }
 

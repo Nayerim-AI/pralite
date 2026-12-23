@@ -18,7 +18,7 @@ import type { Harness } from "./harness.ts";
 import { renderLoginPage } from "./login-page.ts";
 import { VERSION } from "./version.ts";
 import {
-  assistantDb, assistantItems, assistantModelInfo, chatLabel, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, delegationsReport, ForbiddenError, itemAction, outboxList, overview, setAssistantModel, systemEvents, systemInfo,
+  assistantDb, assistantItems, assistantModelInfo, chatLabel, chatPulse, chatSearch, chatSend, chatSessions, chatTranscript, cronAction, cronsReport, delegationsReport, ForbiddenError, itemAction, outboxList, overview, setAssistantModel, systemEvents, systemInfo,
 } from "./monitor.ts";
 import {
   allowedChatIds, buildPairingUri, createUser, deleteUser, listUsers, MASTER_OWNER_ACTOR, renderQrSvg, revokeUser, rotateUserToken, updateUser, verifyUserToken, type AuthActor,
@@ -580,6 +580,17 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
     if ((r = p.match(/^\/api\/chat\/sessions\/([\w-]+)$/))) return json(chatTranscript(h, r[1], actor));
     if (p === "/api/assistant/items" && m === "GET") return json(assistantItems(h, actor, sp.get("chat")));
     if (p === "/api/assistant/items" && m === "POST") return json(itemAction(h, body, actor));
+    if (p === "/api/assistant/crons" && m === "GET") { requireOwner(); return json(cronsReport(h)); }
+    if (p === "/api/assistant/crons" && m === "POST") {
+      requireOwner();
+      try {
+        const res = cronAction(h, body);
+        h.bus.emit("assistant.cron", {}, { op: body.op, id: res.id });
+        return json(res, body.op === "create" ? 201 : 200);
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
+    }
     if (p === "/api/assistant/delegations") { requireOwner(); return json(delegationsReport(h)); }
     if (p === "/api/memory" && m === "GET") {
       if (!isOwner) {

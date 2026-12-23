@@ -63,6 +63,10 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite chat ["pesan"]                    ngobrol dengan asisten dari terminal (tanpa argumen: mode interaktif)
   pralite workspace list | add [path] [--name N] | rm <nama>   registry proyek untuk delegasi
 
+  pralite cron [list]                       skrip terjadwal di ~/.pralite/scripts; hasilnya dikirim asisten ke chat (tanpa LLM)
+  pralite cron add "<nama>" --script <file> --schedule "0 20 * * *" [--to dc:<id> | <id Telegram> | wa:<nomor>@s.whatsapp.net]
+  pralite cron run | pause | resume | rm | log <nama|id>      jadwal memakai zona waktu config
+
   pralite bead list [--status s] | ready | show <id>
   pralite followup add "<catatan>" --in 30m [--goal <id>] [--bead <id>]
   pralite memory [add <target> <teks> | search <query> [--target user|profile|project] [--limit N] | pin <aturan> | pins | unpin <n>] [--profile <nama>]
@@ -105,6 +109,9 @@ const { values: o, positionals: a } = parseArgs({
     run: { type: "boolean" },
     status: { type: "string" },
     in: { type: "string" },
+    script: { type: "string" },
+    schedule: { type: "string" },
+    to: { type: "string" },
     goal: { type: "string" },
     bead: { type: "string" },
     help: { type: "boolean", short: "h" },
@@ -317,6 +324,8 @@ async function main() {
     const all = listWorkspaces(cfg);
     return console.table(Object.entries(all).map(([name, path]) => ({ name, path })));
   }
+
+  if (cmd === "cron") return cronCommand();
 
   if (cmd === "profile") {
     const { listProfiles, loadProfile, profileDir } = await import("./profiles.ts");
@@ -742,6 +751,39 @@ async function main() {
 }
 
 /** Asisten pribadi: `pralite assistant` (Telegram) atau `pralite chat` (terminal). */
+async function cronCommand() {
+  const { Crons, scriptsDir } = await import("./assistant/crons.ts");
+  const { describeCron } = await import("./cron-expr.ts");
+  const { assistantHome } = await import("./assistant/assistant.ts");
+  const { CHAT_ID_RE } = await import("./monitor.ts");
+  const { openDb } = await import("./db.ts");
+  const { fmtLocal } = await import("./time.ts");
+  const acfg = loadConfig(assistantHome(cfg), { homeDir: cfg.homeDir });
+  const crons = new Crons(openDb(acfg.dataDir), acfg);
+  const tz = acfg.timezone;
+  const ref = rest.join(" ");
+  const when = (c: { enabled: number; next_at: number | null }) => (c.enabled && c.next_at ? `${fmtLocal(c.next_at, tz)} (${tz})` : "dijeda");
+  if (sub === "add") {
+    if (!ref || !o.script || !o.schedule) throw new Error('pakai: pralite cron add "<nama>" --script <file di ' + scriptsDir(acfg) + '> --schedule "0 20 * * *" [--to <chat>]');
+    if (o.to && !CHAT_ID_RE.test(o.to)) throw new Error(`tujuan "${o.to}" tidak dikenal (mis. dc:<id channel/thread>, ID Telegram, wa:<nomor>@s.whatsapp.net)`);
+    const c = crons.add({ name: ref, script: o.script, schedule: o.schedule, chatId: o.to });
+    return console.log(`✓ cron "${c.name}" (${c.id}) — ${describeCron(c.schedule)}, berikutnya ${when(c)}. Dijalankan proses \`pralite assistant\`.`);
+  }
+  if (sub === "run") return console.log(`✓ "${crons.request(crons.must(ref).id).name}" diminta jalan sekarang; hasilnya dikirim proses \`pralite assistant\``);
+  if (sub === "pause" || sub === "resume") {
+    const c = crons.update(crons.must(ref).id, { enabled: sub === "resume" });
+    return console.log(`✓ cron "${c.name}": ${c.enabled ? `berikutnya ${when(c)}` : "dijeda"}`);
+  }
+  if (sub === "rm") return console.log(`✓ cron "${crons.remove(crons.must(ref).id).name}" dihapus (skripnya tetap ada)`);
+  if (sub === "log") {
+    const runs = crons.runs(crons.must(ref).id, Number(o.limit ?? 5));
+    return console.log(runs.map((r) => `── ${fmtLocal(r.at, tz)} · ${r.status}${r.manual ? " · manual" : ""}\n${r.error ?? r.output ?? "(tanpa output)"}`).join("\n\n") || "(belum pernah jalan)");
+  }
+  if (sub && sub !== "list") throw new Error(`perintah tidak dikenal: pralite cron ${sub}`);
+  if (!crons.list().length) return console.log(`belum ada cron — taruh skrip di ${scriptsDir(acfg)} lalu: pralite cron add`);
+  return console.table(crons.list().map((c) => ({ id: c.id, nama: c.name, jadwal: describeCron(c.schedule), berikutnya: when(c), tujuan: c.chat_id ?? "default", terakhir: crons.runs(c.id, 1)[0]?.status ?? "-" })));
+}
+
 async function runAssistant(mode: "assistant" | "chat") {
   const { Assistant } = await import("./assistant/assistant.ts");
   const a = Assistant.load();
@@ -776,6 +818,7 @@ async function runAssistant(mode: "assistant" | "chat") {
   const lifecyclePrev = readPreviousLifecycle(a.h.db, "assistant", lifecycleStartedAt);
   markLifecycleOnline(a.h.db, "assistant", lifecycleStartedAt);
   const lifecycleHeartbeat = setInterval(() => touchLifecycle(a.h.db, "assistant"), 30_000);
+  a.runsCrons = true;
   a.start();
   let tg: import("./integrations/telegram.ts").Telegram | undefined;
   const lifecycleSinks = (text: string) => {
@@ -834,7 +877,7 @@ async function runAssistant(mode: "assistant" | "chat") {
   }
   console.log(`asisten jalan (data: ${a.cfg.workspace}, zona waktu ${a.cfg.timezone}, profile ${a.cfg.assistant.profile})`);
   a.h.bus.on((e) => {
-    if (e.type.startsWith("reminder.") || e.type.startsWith("assistant.") || e.type.startsWith("telegram.") || e.type.startsWith("whatsapp.")) console.log(`• ${e.type} ${JSON.stringify(e.data ?? {})}`);
+    if (e.type.startsWith("reminder.") || e.type.startsWith("cron.") || e.type.startsWith("assistant.") || e.type.startsWith("telegram.") || e.type.startsWith("whatsapp.")) console.log(`• ${e.type} ${JSON.stringify(e.data ?? {})}`);
   });
   let byeStarted = false;
   const bye = async (signal: string) => {

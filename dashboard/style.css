@@ -1097,6 +1097,7 @@ html[data-page="chat"]:not([data-inspector="hidden"]):not([data-inspector="botto
 .add-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
 .add-form input[name="title"], .add-form input[name="text"] { flex: 1 1 260px; }
 .add-form.note { align-items: stretch; }
+.cron-out { margin: 2px 0 8px; padding: 8px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--s1); border: 1px solid var(--line); border-radius: min(var(--radius), 8px); }
 .add-form.note textarea { flex: 1 1 100%; order: 2; }
 .add-form.note button { order: 3; }
 .items { list-style: none; margin: 0; padding: 0; }

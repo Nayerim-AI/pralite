@@ -322,12 +322,21 @@ export class Discord {
         let buttons;
         try { buttons = r.buttons ? JSON.parse(r.buttons) : undefined; } catch {}
         if (msg.trim()) await this.send(channel, msg, undefined, buttons);
+        if (r.source === "assistant") await this.learnName(db, channel);
       }
     } catch (e: any) {
       this.h.bus.emit("discord.error", {}, { error: `outbox: ${e?.message ?? e}` });
     } finally {
       this.polling = false;
     }
+  }
+
+  /** nama channel/thread tujuan yang belum pernah dipakai mengobrol (mis. tujuan cron) → tampil di dashboard, bukan ID-nya */
+  private async learnName(db: DB, channel: string) {
+    const key = `chat:dc:${channel}`;
+    if (kvGet(db, key)) return;
+    const c = await this.api("GET", `/channels/${channel}`).catch(() => null);
+    if (typeof c?.name === "string" && c.name) kvSet(db, key, JSON.stringify({ name: `# ${c.name}`, username: null, type: "discord" }));
   }
 
   // ---------- pesan masuk ----------

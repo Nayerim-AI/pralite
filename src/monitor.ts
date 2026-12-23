@@ -9,6 +9,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { Crons, cronView, listScripts, scriptsDir } from "./assistant/crons.ts";
 import { fireAt, Items, previewEvents, type Item } from "./assistant/items.ts";
 import { describeOffset, describeRepeat, parseAlerts } from "./recur.ts";
 import { channelsReport } from "./channels.ts";
@@ -630,6 +631,32 @@ function workspaceDb(h: Harness, path: string): DB | undefined {
   } catch {
     return undefined;
   }
+}
+
+// ---------------------------------------------------------------- cron (khusus pemilik; lihat assistant/crons.ts)
+
+export function cronsReport(h: Harness) {
+  const db = assistantDb(h);
+  const base = { scripts: listScripts(h.cfg), scripts_dir: scriptsDir(h.cfg), timezone: h.cfg.timezone };
+  if (!db) return { found: false, crons: [], ...base };
+  const crons = new Crons(db, h.cfg);
+  const waGroups = waGroupSubjects(db);
+  return { found: true, crons: crons.list().map((c) => ({ ...cronView(crons, c), source: itemSource(db, c.chat_id, h, { waGroups }) })), ...base };
+}
+
+/** create | update | run | delete */
+export function cronAction(h: Harness, body: any) {
+  const crons = new Crons(mustAsst(h), h.cfg);
+  const str = (v: unknown) => (v === undefined ? undefined : String(v ?? "").trim());
+  const chatId = str(body.chat_id);
+  if (chatId && !CHAT_ID_RE.test(chatId)) throw new Error(`tujuan "${chatId}" tidak dikenal (mis. dc:<id channel/thread>, ID Telegram, wa:<nomor>@s.whatsapp.net)`);
+  const f = { name: str(body.name), script: str(body.script), schedule: str(body.schedule), chatId, enabled: typeof body.enabled === "boolean" ? body.enabled : undefined };
+  const id = String(body.id ?? "");
+  if (body.op === "create") return cronView(crons, crons.add({ ...f, name: f.name ?? "", script: f.script ?? "", schedule: f.schedule ?? "" }));
+  if (body.op === "update") return cronView(crons, crons.update(id, f));
+  if (body.op === "run") return cronView(crons, crons.request(id));
+  if (body.op === "delete") return { id: crons.remove(id).id, deleted: true };
+  throw new Error("op harus create | update | run | delete");
 }
 
 export function delegationsReport(h: Harness, limit = 50) {
