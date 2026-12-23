@@ -117,14 +117,30 @@ export function participantIds(p: { id?: string; lid?: string; phoneNumber?: str
   return [...new Set(participantJids(p).map((j) => parseJid(j)!.user))];
 }
 
-/** contextInfo pesan (mention, kutipan), dari jenis pesan apa pun */
-function contextInfo(m: any): any {
-  let msg = m?.message;
-  for (let i = 0; i < 3 && msg; i++) {
-    const inner = msg.ephemeralMessage?.message ?? msg.viewOnceMessage?.message ?? msg.viewOnceMessageV2?.message ?? msg.documentWithCaptionMessage?.message;
+/** isi pesan setelah membuka pembungkus WhatsApp (ephemeral, view-once, album/associatedChild, edited, dll.) */
+function unwrap(msg: any): any {
+  for (let i = 0; i < 5 && msg; i++) {
+    const inner =
+      msg.ephemeralMessage?.message ??
+      msg.viewOnceMessage?.message ??
+      msg.viewOnceMessageV2?.message ??
+      msg.viewOnceMessageV2Extension?.message ??
+      msg.documentWithCaptionMessage?.message ??
+      msg.associatedChildMessage?.message ??
+      msg.editedMessage?.message ??
+      msg.groupStatusMessage?.message ??
+      msg.groupStatusMessageV2?.message ??
+      msg.audioStickerMessage?.message ??
+      msg.botInvokeMessage?.message;
     if (!inner) break;
     msg = inner;
   }
+  return msg;
+}
+
+/** contextInfo pesan (mention, kutipan), dari jenis pesan apa pun */
+function contextInfo(m: any): any {
+  const msg = unwrap(m?.message);
   for (const v of Object.values(msg ?? {}) as any[]) if (v?.contextInfo) return v.contextInfo;
   return undefined;
 }
@@ -133,16 +149,6 @@ function contextInfo(m: any): any {
 export function mentionedJids(m: any): string[] {
   const list = contextInfo(m)?.mentionedJid;
   return Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
-}
-
-/** isi pesan setelah membuka pembungkus (pesan sementara, sekali lihat, dokumen ber-caption) */
-function unwrap(msg: any): any {
-  for (let i = 0; i < 3 && msg; i++) {
-    const inner = msg.ephemeralMessage?.message ?? msg.viewOnceMessage?.message ?? msg.viewOnceMessageV2?.message ?? msg.documentWithCaptionMessage?.message;
-    if (!inner) break;
-    msg = inner;
-  }
-  return msg;
 }
 
 /** gambar di pesan (foto, atau dokumen bertipe gambar): mime + ukuran */
@@ -188,17 +194,18 @@ export function waAllowed(allow: string[], key: { remoteJid?: string | null; rem
   });
 }
 
-/** teks dari pesan (termasuk pesan sementara/disappearing dan balasan dengan kutipan) */
+/** teks dari pesan (termasuk pesan sementara/disappearing, album/child, dan balasan dengan kutipan) */
 export function messageText(m: any): string | null {
-  let msg = m?.message;
-  for (let i = 0; i < 3 && msg; i++) {
-    const inner = msg.ephemeralMessage?.message ?? msg.viewOnceMessage?.message ?? msg.viewOnceMessageV2?.message ?? msg.documentWithCaptionMessage?.message;
-    if (!inner) break;
-    msg = inner;
-  }
+  const msg = unwrap(m?.message);
   const t = msg?.conversation ?? msg?.extendedTextMessage?.text ?? msg?.imageMessage?.caption ?? msg?.videoMessage?.caption ?? msg?.documentMessage?.caption;
   return typeof t === "string" && t.trim() ? t.trim() : null;
 }
+
+const IGNORED_WA_KEYS = new Set([
+  "protocolMessage", "reactionMessage", "encReactionMessage", "senderKeyDistributionMessage",
+  "messageContextInfo", "pollUpdateMessage", "pinInChatMessage", "keepInChatMessage",
+  "albumMessage", "encEventResponseMessage", "eventResponseMessage", "fastRatchetKeySenderKeyDistributionMessage",
+]);
 
 /** jenis pesan non-teks yang belum didukung (untuk balasan sopan) */
 function unsupportedKind(m: any): string | null {
@@ -708,6 +715,12 @@ export class WhatsApp {
     if (record && key.participant && m.pushName)
       this.rememberMembers(gid, [[key.participant, String(m.pushName)], ...(key.participantAlt ? [[key.participantAlt, String(m.pushName)] as [string, string]] : [])]);
     if (record) {
+      if (!m.message && m.messageStubType) {
+        this.a.h.bus.emit("whatsapp.error", {}, { error: `gagal dekripsi/stub pesan grup (stub=${m.messageStubType})`, group: gid, id: key.id });
+      } else if (m.message && !messageText(m) && !unsupportedKind(m)) {
+        const unknown = Object.keys(unwrap(m.message) ?? {}).filter((k) => !IGNORED_WA_KEYS.has(k));
+        if (unknown.length) this.a.h.bus.emit("whatsapp.error", {}, { error: `tipe pesan grup tidak dikenali: ${unknown.join(",")}`, group: gid, id: key.id });
+      }
       try { this.logIncoming(gid, m, allowed); } catch (e: any) { this.a.h.bus.emit("whatsapp.error", {}, { error: `catatan grup: ${e?.message ?? e}` }); }
     }
     if (mode === "observe") {

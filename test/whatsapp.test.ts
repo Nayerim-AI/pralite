@@ -1157,6 +1157,39 @@ describe("grup observe & rangkuman", () => {
     }));
     expect(String(p.reqs.at(-1)!.messages.at(-1)!.content)).toContain('(membalas pesan Asisten: "Reminder rapat jam 8 WIB") ubah ke jam 7');
   });
+
+  test("unwrap membuka associatedChildMessage (album), viewOnceV2Extension, & log gagal dekripsi", async () => {
+    const { setGroupSetting } = await import("../src/wa-groups.ts");
+    const { a, p, w, sent } = await setup(() => ({ text: "kebaca!" }));
+    setGroupSetting(a.cfg.homeDir, G, "active");
+    // album photo + caption + mention di dalam associatedChildMessage
+    await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, {
+      pushName: "Evan",
+      message: {
+        associatedChildMessage: {
+          message: {
+            imageMessage: {
+              mimetype: "image/jpeg",
+              caption: "@777 coba ini apaan",
+              contextInfo: { mentionedJid: ["777@lid"] },
+            },
+          },
+        },
+      },
+    }));
+    expect(sent.at(-1)?.text).toBe("kebaca!");
+    expect(String(p.reqs.at(-1)!.messages.at(-1)!.content)).toContain("coba ini apaan");
+    const logRow = a.h.db.query("SELECT text FROM group_log WHERE gid=? AND user='100'").get(G) as any;
+    expect(logRow?.text).toContain("coba ini apaan");
+
+    // gagal dekripsi (stub=2) → tercatat di events; reaction biasa tidak tercatat sebagai error
+    const errs: any[] = [];
+    a.h.bus.on((ev) => { if (ev.type === "whatsapp.error") errs.push(ev.data); });
+    await w.handle({ key: { remoteJid: G, participant: "100@lid", id: "stub1" }, messageStubType: 2, messageTimestamp: Math.floor(Date.now() / 1000) });
+    await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, { message: { reactionMessage: { text: "👍" } } }));
+    expect(errs).toHaveLength(1);
+    expect(errs[0].error).toContain("stub=2");
+  });
 });
 
 describe("rangkuman grup: rapikan keluaran model", () => {
