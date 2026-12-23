@@ -1046,6 +1046,53 @@ describe("grup observe & rangkuman", () => {
     await w.handle(msg({ remoteJid: X, participant: "300@lid" }, "baru", { pushName: "Budi" }));
     expect(a.h.db.query("SELECT COUNT(*) n FROM group_log WHERE gid=?").get(X)).toEqual({ n: 3 });
   });
+
+  test("redactSecrets menyensor API key & token mentah tanpa kata kunci; describeImage menolak frasa gagal", async () => {
+    const { redactSecrets, describeImage } = await import("../src/assistant/group-log.ts");
+    expect(redactSecrets("pakai ini oc_sk_4761908a0ab1_Gbshb77t5kOxO3a3SeMPBd4omy7CICZ habis")).toBe("pakai ini [disensor] habis");
+    expect(redactSecrets("key sk-ant-api03-abcdefghijklmnop12345 dan ghp_1234567890abcdef")).toBe("key [disensor] dan [disensor]");
+    expect(redactSecrets("kode otp ku: 367912 dan halo dunia")).toBe("kode otp ku: [disensor] dan halo dunia");
+
+    const { a } = await setup(() => ({ text: "Saya tidak bisa melihat gambar apa pun di pesan ini — lampirannya belum masuk." }));
+    (a.h.provider as any).supportsImagesFor = async () => true;
+    expect(await describeImage(a, G, { mimeType: "image/jpeg", data: "ZmFrZQ==" })).toBe("");
+  });
+
+  test("mention lintas grup dikenali di grup baru, log bot pakai @Nama, reminder observe dibatalkan", async () => {
+    const { setGroupSetting } = await import("../src/wa-groups.ts");
+    const G2 = "9999@g.us";
+    const { a, p, w, sent } = await setup(() => ({ text: "halo @Herlina ya" }));
+    setGroupSetting(a.cfg.homeDir, G, "active");
+    setGroupSetting(a.cfg.homeDir, G2, "active");
+    // Herlina pernah chat di grup G
+    await w.handle(gmsg({ lid: "155142875799770", pn: "6287808276266", name: "Herlina Risma" }, "hadir"));
+    // di grup baru G2 ada Herlina tapi belum chat; metadata punya ID-nya
+    (w as any).setGroup({
+      id: G2,
+      subject: "IT Midory",
+      participants: [
+        { id: "100@lid", phoneNumber: "628111@s.whatsapp.net" },
+        { id: "155142875799770@lid", phoneNumber: "6287808276266@s.whatsapp.net" },
+      ],
+    });
+    await w.handle(msg({ remoteJid: G2, participant: "100@lid" }, "@777 panggil", {
+      pushName: "Evan",
+      message: { extendedTextMessage: { text: "@777 panggil", contextInfo: { mentionedJid: ["777@lid"] } } },
+    }));
+    const reqText = String(p.reqs.at(-1)!.messages.at(-1)!.content);
+    expect(reqText).toContain("Herlina Risma");
+    // pesan keluar tetap mention LID di WA, tapi di group_log tersimpan @Herlina Risma
+    expect(sent.at(-1)!.text).toContain("@155142875799770");
+    const botLog = a.h.db.query("SELECT text FROM group_log WHERE gid=? AND user='bot'").get(G2) as any;
+    expect(botLog.text).toContain("@Herlina Risma");
+    expect(botLog.text).not.toContain("@155142875799770");
+
+    // reminder di grup observe tidak di-retry berulang kali
+    setGroupSetting(a.cfg.homeDir, G2, "observe");
+    const r = a.items.addReminder({ title: "cek", dueAt: Date.now() - 1000, tz: "Asia/Jakarta", chatId: `wa:${G2}` });
+    await a.tick();
+    expect(a.items.get(r.id)).toMatchObject({ status: "cancelled", attempts: 0 });
+  });
 });
 
 describe("rangkuman grup: rapikan keluaran model", () => {

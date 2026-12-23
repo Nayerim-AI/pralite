@@ -106,10 +106,15 @@ export function waGroupMode(wa: Pick<Config["whatsapp"], "allowNumbers" | "allow
   return null;
 }
 
+/** semua JID valid seorang peserta grup: id, lid, phoneNumber */
+function participantJids(p: { id?: string; lid?: string; phoneNumber?: string } | string): string[] {
+  const list = typeof p === "string" ? [p] : [p.id, p.lid, p.phoneNumber];
+  return [...new Set(list.filter((j): j is string => typeof j === "string" && !!parseJid(j)))];
+}
+
 /** semua ID (angka) seorang peserta grup: id, lid, nomor */
 export function participantIds(p: { id?: string; lid?: string; phoneNumber?: string } | string): string[] {
-  const list = typeof p === "string" ? [p] : [p.id, p.lid, p.phoneNumber];
-  return [...new Set(list.map((j) => parseJid(j)?.user).filter((u): u is string => !!u))];
+  return [...new Set(participantJids(p).map((j) => parseJid(j)!.user))];
 }
 
 /** contextInfo pesan (mention, kutipan), dari jenis pesan apa pun */
@@ -286,7 +291,7 @@ export class WhatsApp {
   private bot?: string;
   private groupNames = new Map<string, string>();
   /** anggota grup (semua ID angka: nomor & LID) dari metadata + pesan yang terlihat */
-  private groupInfo = new Map<string, { members: Set<string>; at: number; people?: { ids: string[]; admin: boolean }[] }>();
+  private groupInfo = new Map<string, { members: Set<string>; at: number; people?: { ids: string[]; jids: string[]; admin: boolean }[] }>();
   /** ID yang sama orangnya (nomor ↔ LID), dari metadata grup & pesan */
   private alias = new Map<string, Set<string>>();
   /** daftar grup awal sudah diambil (grup yang muncul setelahnya = bot baru dimasukkan) */
@@ -457,7 +462,7 @@ export class WhatsApp {
       this.groupInfo.set(g.id, {
         members: new Set(g.participants.flatMap(participantIds)),
         at: Date.now(),
-        people: g.participants.map((p) => ({ ids: participantIds(p), admin: !!p?.admin })).filter((p) => p.ids.length),
+        people: g.participants.map((p) => ({ ids: participantIds(p), jids: participantJids(p), admin: !!p?.admin })).filter((p) => p.ids.length),
       });
   }
 
@@ -542,14 +547,16 @@ export class WhatsApp {
     if (text) editGroupMessage(this.a.h.db, gid, id, text);
   }
 
-  /** "@<id>" di teks → "@Nama" kalau nama anggota itu pernah terlihat */
-  private readableMentions(gid: string, text: string, m: any, skip: string[] = []): string {
+  /** "@<id>" di teks → "@Nama" kalau nama anggota itu pernah terlihat (dari grup ini atau grup lain) */
+  private readableMentions(gid: string, text: string, m?: any, skip: string[] = []): string {
     const members = this.members(gid);
     const me = this.myIds();
-    for (const j of mentionedJids(m)) {
-      const u = parseJid(j)?.user;
-      if (!u || skip.includes(u)) continue;
-      const name = me.includes(u) ? "Asisten" : members[u]?.name;
+    const ids = m
+      ? mentionedJids(m).map((j) => parseJid(j)?.user).filter((u): u is string => !!u)
+      : [...text.matchAll(/@(\d+)/g)].map((x) => x[1]!);
+    for (const u of new Set(ids)) {
+      if (skip.includes(u)) continue;
+      const name = me.includes(u) ? "Asisten" : members[u]?.name || knownNames(this.a.h.db, this.expand([u]))[0];
       if (name) text = text.split(`@${u}`).join(`@${name}`);
     }
     return text;
@@ -647,11 +654,20 @@ export class WhatsApp {
     if (people?.length) {
       const others = people.filter((p) => !this.expand(p.ids).some((u) => me.has(u)));
       total = others.length;
+      const learned: [string, string][] = [];
       for (const p of others) {
-        const n = nameOf(p.ids);
+        let n = nameOf(p.ids);
+        if (!n) {
+          n = knownNames(db, this.expand(p.ids))[0];
+          if (n) {
+            for (const u of this.expand(p.ids)) names.set(u, n);
+            for (const j of p.jids) learned.push([j, n]);
+          }
+        }
         if (n) known.push(clean(n) + (p.admin ? " (admin)" : ""));
         else unknown++;
       }
+      if (learned.length) this.rememberMembers(gid, learned);
     } else {
       // metadata belum ada → cukup nama yang pernah terlihat
       const seen = new Map<string, string>();
@@ -1204,9 +1220,11 @@ export class WhatsApp {
       // pilihan juga diingat per pesan → reply ke pesan lama yang bertombol tetap bisa dipakai
       const id = last?.key?.id;
       if (b.options.length && id) this.rememberButtons(chatId, id, b.options);
-      // pesan bot di grup ikut dicatat (rangkuman & konteks tetap nyambung)
-      if (group)
-        try { logGroupMessage(this.a.h.db, { gid: jid, id: id ?? `bot-${Date.now()}`, at: Date.now(), user: "bot", name: "Asisten", text }, this.a.cfg.whatsapp.groupLogDays ?? DEFAULT_LOG_DAYS); } catch {}
+      // pesan bot di grup ikut dicatat (rangkuman & konteks tetap nyambung, mention diubah ke @Nama agar mudah dibaca)
+      if (group) {
+        const logText = this.readableMentions(jid, text);
+        try { logGroupMessage(this.a.h.db, { gid: jid, id: id ?? `bot-${Date.now()}`, at: Date.now(), user: "bot", name: "Asisten", text: logText }, this.a.cfg.whatsapp.groupLogDays ?? DEFAULT_LOG_DAYS); } catch {}
+      }
     });
     this.sendChain = p.catch(() => {});
     return p as Promise<void>;
