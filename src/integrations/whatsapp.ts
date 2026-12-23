@@ -590,7 +590,7 @@ export class WhatsApp {
     const q = quotedOf(m);
     const qu = parseJid(q?.participant)?.user;
     if (q) {
-      const qn = qu && me.includes(qu) ? "Asisten" : (qu && this.members(gid)[qu]?.name) || "anggota";
+      const qn = qu && me.includes(qu) ? "Asisten" : (qu && (this.members(gid)[qu]?.name || knownNames(db, this.expand([qu]))[0])) || "anggota";
       text = `(membalas ${qn}${q.text ? `: "${q.text.replace(/\s+/g, " ").slice(0, 80)}"` : ""}) ${text}`;
     }
     const to = this.expand([...mentionedJids(m).map((j) => parseJid(j)?.user), qu].filter((u): u is string => !!u && !me.includes(u)));
@@ -749,13 +749,6 @@ export class WhatsApp {
     if (!text && !images.refs.length) return;
     if (!text) text = "(mengirim gambar)";
     text = redactSecrets(text);
-    // reply ke pesan anggota lain + tag bot → sertakan pesan yang dibalas (pesan bot sendiri sudah ada di riwayat)
-    const q = quotedOf(m);
-    const qUser = parseJid(q?.participant)?.user;
-    if (q?.text && qUser && !me.includes(qUser)) {
-      const qName = (members[qUser]?.name ?? "anggota").replace(/[\[\]\n]/g, "");
-      text = `(membalas pesan ${qName}: "${q.text.replace(/\s+/g, " ").slice(0, 500)}") ${text}`;
-    }
     try { await this.sock?.readMessages?.([key]); } catch {}
     const who = String(m.pushName || parseJid(key.participantAlt ?? key.participant)?.user || "anggota").replace(/[\[\]\n]/g, "").slice(0, 40);
     // reply angka/label ke pesan bot bertombol (mis. reminder grup) → langsung dijalankan, tanpa model
@@ -775,6 +768,8 @@ export class WhatsApp {
       return this.send(chatId, "🧹 Oke, obrolan baru di grup ini.", undefined, m);
     }
     if (/^\/(help|start)\b/i.test(text)) return this.send(chatId, "Mention gua + pertanyaan (mis. “@bot cuaca Jakarta hari ini?”), atau reply pesan gua. /new — mulai obrolan baru.", undefined, m);
+    // sertakan konteks pesan yang di-reply (baik pesan anggota lain maupun pesan Asisten sendiri) setelah cek tombol/perintah
+    text = `${this.formatQuoted(m, me, gid)}${text}`;
     // kuota per grup per hari (pemilik tidak dihitung)
     const askerIds = this.expand([parseJid(key.participant)?.user, parseJid(key.participantAlt)?.user].filter((u): u is string => !!u));
     const owners = digitsSet(this.a.cfg.whatsapp.allowNumbers);
@@ -800,6 +795,39 @@ export class WhatsApp {
       const mentions = r.mentions.filter((j) => out.includes(`@${parseJid(j)?.user}`));
       await this.send(chatId, out, undefined, m, mentions);
     });
+  }
+
+  /** konteks pesan yang di-reply (pesan anggota lain maupun Asisten, teks maupun media) */
+  private formatQuoted(m: any, me: string[], gid?: string): string {
+    const q = quotedOf(m);
+    if (!q) return "";
+    const qUser = parseJid(q.participant)?.user;
+    const isBot = !!qUser && me.includes(qUser);
+    let qName: string;
+    if (isBot) qName = "Asisten";
+    else if (gid) {
+      const members = this.members(gid);
+      qName = (qUser && (members[qUser]?.name || knownNames(this.a.h.db, this.expand([qUser]))[0])) || "anggota";
+    } else {
+      qName = qUser ? "kamu" : "pesan sebelumnya";
+    }
+    qName = qName.replace(/[\[\]\n]/g, "").slice(0, 40);
+    let qText = q.text ? redactSecrets(gid ? this.readableMentions(gid, q.text) : q.text).replace(/\s+/g, " ").trim() : "";
+    if (!qText && gid && q.id) {
+      try {
+        const row = this.a.h.db.query("SELECT text FROM group_log WHERE gid=? AND msg_id=?").get(gid, q.id) as { text: string } | null;
+        if (row?.text) qText = row.text.replace(/\s+/g, " ").trim();
+      } catch {}
+    }
+    if (qText) {
+      const lim = isBot ? 350 : 500;
+      const body = qText.length > lim ? `${qText.slice(0, lim)}…` : qText;
+      return `(membalas pesan ${qName}: "${body}") `;
+    }
+    if (q.message && imageInfo(q.message)) return `(membalas gambar dari ${qName}) `;
+    const kind = q.message ? unsupportedKind({ message: q.message }) : null;
+    if (kind) return `(membalas ${kind} dari ${qName}) `;
+    return "";
   }
 
   /** reaksi emoji ke pesan (best effort) */
@@ -1316,6 +1344,7 @@ export class WhatsApp {
       const reply = await this.command(chatId, cmd[1].toLowerCase());
       if (reply !== undefined) return this.send(chatId, reply);
     }
+    text = `${this.formatQuoted(m, this.myIds())}${text}`;
     await this.typing(jid, async () => {
       const reply = await this.a.chat(chatId, text, "whatsapp", images.refs);
       if (reply) await this.send(chatId, reply); // kosong = sudah dibalas lewat kartu konfirmasi delegasi

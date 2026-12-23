@@ -280,7 +280,7 @@ describe("whatsapp grup", () => {
       pushName: "Budi",
       message: { extendedTextMessage: { text: "besok aja", contextInfo: { participant: "777@lid", quotedMessage: { conversation: "Siap" } } } },
     }));
-    expect(JSON.stringify(p.reqs.at(-1)!.messages)).toContain("[Budi]: besok aja");
+    expect(JSON.stringify(p.reqs.at(-1)!.messages)).toContain('[Budi]: (membalas pesan Asisten: \\"Siap\\") besok aja');
     await w.handle(msg({ remoteJid: "1203@g.us", participant: "555@lid" }, undefined, {
       pushName: "Budi",
       message: { extendedTextMessage: { text: "@777 ingetin ini", contextInfo: { mentionedJid: ["777@lid"], participant: "888@lid", quotedMessage: { conversation: "rapat jumat jam 3" } } } },
@@ -1092,6 +1092,70 @@ describe("grup observe & rangkuman", () => {
     const r = a.items.addReminder({ title: "cek", dueAt: Date.now() - 1000, tz: "Asia/Jakarta", chatId: `wa:${G2}` });
     await a.tick();
     expect(a.items.get(r.id)).toMatchObject({ status: "cancelled", attempts: 0 });
+  });
+
+  test("konteks reply: reply ke pesan Asisten (grup & DM), media tanpa caption, & redaksi rahasia di kutipan", async () => {
+    const { setGroupSetting } = await import("../src/wa-groups.ts");
+    const { a, p, w } = await setup(() => ({ text: "siap" }));
+    setGroupSetting(a.cfg.homeDir, G, "active");
+    // 1) reply ke pesan Asisten di grup → konteks pesan bot ikut masuk ke prompt
+    await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, {
+      pushName: "Evan",
+      message: {
+        extendedTextMessage: {
+          text: "coba cari lagi",
+          contextInfo: { participant: "777@lid", quotedMessage: { conversation: "difotoin.id tidak mengembalikan teks" } },
+        },
+      },
+    }));
+    const groupPrompt = String(p.reqs.at(-1)!.messages.at(-1)!.content);
+    expect(groupPrompt).toContain('(membalas pesan Asisten: "difotoin.id tidak mengembalikan teks") coba cari lagi');
+
+    // 2) reply ke pesan anggota berisi API key + gambar tanpa caption di group_log
+    await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, {
+      pushName: "Evan",
+      message: {
+        extendedTextMessage: {
+          text: "@777 cek ini",
+          contextInfo: {
+            mentionedJid: ["777@lid"],
+            participant: "300@lid",
+            quotedMessage: { conversation: "key oc_sk_4761908a0ab1_Gbshb77t5kOxO3a3SeMPBd4omy7CICZ" },
+          },
+        },
+      },
+    }));
+    const redPrompt = String(p.reqs.at(-1)!.messages.at(-1)!.content);
+    expect(redPrompt).toContain("[disensor]");
+    expect(redPrompt).not.toContain("oc_sk_4761908a0ab1");
+
+    // 3) reply ke gambar tanpa caption (tidak ada di group_log) → penanda media tetap masuk
+    await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, {
+      pushName: "Evan",
+      message: {
+        extendedTextMessage: {
+          text: "@777 jelasin",
+          contextInfo: {
+            mentionedJid: ["777@lid"],
+            participant: "300@lid",
+            quotedMessage: { imageMessage: { mimetype: "image/jpeg" } },
+          },
+        },
+      },
+    }));
+    expect(String(p.reqs.at(-1)!.messages.at(-1)!.content)).toContain("(membalas gambar dari");
+
+    // 4) reply ke pesan Asisten di chat pribadi (DM)
+    await w.handle(msg({ remoteJid: "628111@s.whatsapp.net" }, undefined, {
+      pushName: "Evan",
+      message: {
+        extendedTextMessage: {
+          text: "ubah ke jam 7",
+          contextInfo: { participant: "777@lid", quotedMessage: { conversation: "Reminder rapat jam 8 WIB" } },
+        },
+      },
+    }));
+    expect(String(p.reqs.at(-1)!.messages.at(-1)!.content)).toContain('(membalas pesan Asisten: "Reminder rapat jam 8 WIB") ubah ke jam 7');
   });
 });
 
