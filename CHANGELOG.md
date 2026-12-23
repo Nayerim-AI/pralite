@@ -7,7 +7,7 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ## [Belum dirilis]
 
 ### Ditambahkan
-- **Tema & layout Code Garden**: tiap goal jadi tanaman pot yang tumbuh saat dikerjakan, layu saat butuh kamu, dan mekar saat selesai, di bawah langit pixel siang/malam. Pilih di galeri; langit, tanaman, dan petak kebunnya juga bisa dipasang terpisah sebagai mod di layout lain. Diadaptasi dari Code Garden karya jparkerweb (Apache-2.0, lihat `dashboard/garden/`).
+- **Tema & layout Code Garden** (opsional, tampilan default tidak berubah): tiap goal jadi tanaman pot yang tumbuh saat dikerjakan, layu saat butuh kamu, dan mekar saat selesai, di bawah langit pixel siang/malam. Hanya menyala kalau dipilih di galeri; langit, tanaman, dan petak kebunnya juga bisa dipasang terpisah sebagai mod di layout lain. Diadaptasi dari Code Garden karya jparkerweb (Apache-2.0, lihat `dashboard/garden/`).
 - Layout bisa membawa mod sendiri (`mods` di berkas layout).
 - Telegram: menu "/" bot dipasang otomatis saat asisten start (`/today`, `/todo`, `/new`, `/usage`, `/whatsnew`, `/help`). Menu lama di bot yang sama, termasuk yang khusus chat pribadi atau grup, ditimpa.
 - `AGENTS.md`: panduan singkat untuk agen & kontributor, termasuk cara rilis.

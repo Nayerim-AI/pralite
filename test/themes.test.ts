@@ -98,6 +98,10 @@ describe("theme & layout engine", () => {
     const garden = resolveLook(cat, { layout: "code-garden", enabledMods: ["garden-bed", "token-meter"] });
     expect(garden.enabledMods.map((m) => m.id)).toEqual(["garden-sky", "garden-plants", "garden-bed", "token-meter"]);
     expect(garden.warnings).toEqual([]);
+    // Code Garden opsional: tampilan default & layout lain tidak pernah menyalakannya sendiri
+    const bawaan = resolveLook(cat);
+    expect([bawaan.layoutId, bawaan.enabledMods]).toEqual(["pralite", []]);
+    for (const l of cat.layouts.filter((x) => x.id !== "code-garden")) expect(resolveLook(cat, { layout: l.id }).enabledMods).toEqual([]);
 
     const office = resolveLook(cat, {
       layout: "office",
