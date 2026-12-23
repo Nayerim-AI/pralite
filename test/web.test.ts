@@ -20,6 +20,27 @@ describe("web", () => {
     expect(text).not.toContain("menu");
   });
 
+  test("htmlToText fallback ke meta, JSON-LD, Inertia data-page, & __NEXT_DATA__ saat body tipis", () => {
+    const inertiaHtml = `<html><head><title inertia>Difotoin.id</title>` +
+      `<meta name="description" content="Layanan photobooth &amp; photobox outdoor.">` +
+      `<meta content="Difotoin.id - Photobooth" property="og:title">` +
+      `<script type="application/ld+json">{"@type":"Organization","description":"Vending Mesin Fotografi"}</script>` +
+      `</head><body><div id="app" data-page="{&quot;component&quot;:&quot;Home&quot;,&quot;props&quot;:{&quot;csrf&quot;:&quot;secret123&quot;,&quot;ziggy&quot;:{&quot;url&quot;:&quot;https://x.test&quot;},&quot;outlets&quot;:[{&quot;id&quot;:1,&quot;name&quot;:&quot;Sarinah Dewata&quot;,&quot;city&quot;:&quot;JAKARTA UTARA&quot;}],&quot;blogs&quot;:[{&quot;title&quot;:&quot;Kemitraan Difotoin.id&quot;}]}}"></div></body></html>`;
+    const r = htmlToText(inertiaHtml);
+    expect(r.title).toBe("Difotoin.id");
+    expect(r.text).toContain("Layanan photobooth & photobox outdoor.");
+    expect(r.text).toContain("Vending Mesin Fotografi");
+    expect(r.text).toContain("Sarinah Dewata");
+    expect(r.text).toContain("Kemitraan Difotoin.id");
+    expect(r.text).not.toContain("secret123");
+
+    const nextHtml = `<html><head><title>App</title></head><body><div id="__next"></div>` +
+      `<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"headline":"Berita Hari Ini","secret_token":"abc"}},"buildId":"xyz"}</script></body></html>`;
+    const r2 = htmlToText(nextHtml);
+    expect(r2.text).toContain("Berita Hari Ini");
+    expect(r2.text).not.toContain("abc");
+  });
+
   test("parseBing mengambil judul, URL asli, cuplikan", () => {
     const html =
       `<ol><li class="b_algo" data-id><div class="b_tpcn"><a class="tilk" href="${bingLink("https://x.test/")}">x</a></div>` +

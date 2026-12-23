@@ -37,7 +37,81 @@ export function decodeEntities(s: string): string {
 
 const stripTags = (s: string) => decodeEntities(s.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
 
-/** HTML → teks yang bisa dibaca model: buang script/style/nav, pertahankan paragraf & daftar. */
+const SPA_SKIP_KEYS = new Set([
+  "errors", "errorBags", "jetstream", "auth", "ziggy", "csrf", "csrfToken", "flash", "routes",
+  "buildId", "assetPrefix", "gssp", "gip", "isFallback", "scriptLoader", "locale", "locales",
+  "defaultLocale", "created_at", "updated_at", "deleted_at", "slug", "media_url", "embed_url",
+  "storage_name", "icon", "avatar", "image", "thumbnail",
+]);
+const ASSET_OR_TECH_RE = /^(?:https?:\/\/\S+\.(?:png|jpe?g|webp|gif|svg|ico|css|js|woff2?)(?:\?\S*)?|\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}.*)?|\d{2}:\d{2}:\d{2}|[{[][\s\S]*|-----BEGIN\b[\s\S]*|\d+|(?=.*\d)[A-Za-z0-9_-]{6,}|[a-z0-9]+(?:_[a-z0-9]+)+)$/i;
+const TEXT_KEYS = new Set(["title", "name", "description", "excerpt", "summary", "headline", "content", "text", "address", "city", "province", "body", "subtitle", "tagline", "caption"]);
+
+function extractMeta(html: string, title: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>(title ? [title.toLowerCase()] : []);
+  for (const m of html.matchAll(/<meta\b([^>]+)>/gi)) {
+    const attrs = m[1];
+    const key = attrs.match(/\b(?:name|property)=["']([^"']+)["']/i)?.[1]?.toLowerCase();
+    if (!key || !/^(?:description|og:title|og:description|twitter:title|twitter:description)$/.test(key)) continue;
+    const val = attrs.match(/\bcontent=(?:"([^"]*)"|'([^']*)')/i);
+    const clean = decodeEntities((val?.[1] ?? val?.[2] ?? "").replace(/\s+/g, " ")).trim();
+    if (clean && !seen.has(clean.toLowerCase())) {
+      seen.add(clean.toLowerCase());
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function collectJsonText(val: unknown, out: string[], seen: Set<string>, totalLen: { n: number }, depth = 0, keyHint = ""): void {
+  if (depth > 8 || totalLen.n >= 4000 || val == null) return;
+  if (typeof val === "string") {
+    const clean = stripTags(val);
+    if (clean.length < 3 || clean.length > 600 || ASSET_OR_TECH_RE.test(clean) || /^https?:\/\//i.test(clean)) return;
+    if (!/\s/.test(clean) && !TEXT_KEYS.has(keyHint.toLowerCase())) return;
+    const k = clean.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(clean);
+      totalLen.n += clean.length + 1;
+    }
+    return;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val.slice(0, 40)) collectJsonText(item, out, seen, totalLen, depth + 1, keyHint);
+    return;
+  }
+  if (typeof val === "object") {
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (SPA_SKIP_KEYS.has(k) || /(?:^|_)(?:id|uuid|token|secret|password|hash|key)$/i.test(k)) continue;
+      collectJsonText(v, out, seen, totalLen, depth + 1, k);
+    }
+  }
+}
+
+function extractSparseFallback(html: string, title: string, existing: string): string {
+  const lines: string[] = [];
+  const seen = new Set<string>(existing ? existing.toLowerCase().split("\n") : []);
+  for (const m of extractMeta(html, title)) {
+    seen.add(m.toLowerCase());
+    lines.push(m);
+  }
+  const totalLen = { n: lines.reduce((s, l) => s + l.length + 1, 0) };
+  for (const m of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try { collectJsonText(JSON.parse(m[1]), lines, seen, totalLen); } catch {}
+  }
+  const next = html.match(/<script\b[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i)?.[1];
+  if (next) {
+    try { collectJsonText(JSON.parse(next)?.props, lines, seen, totalLen); } catch {}
+  }
+  const inertia = html.match(/\bdata-page=(?:"([^"]+)"|'([^']+)')/i);
+  if (inertia) {
+    try { collectJsonText(JSON.parse(decodeEntities(inertia[1] ?? inertia[2] ?? ""))?.props, lines, seen, totalLen); } catch {}
+  }
+  return [existing, ...lines].filter(Boolean).join("\n");
+}
+
+/** HTML → teks yang bisa dibaca model: buang script/style/nav, pertahankan paragraf & daftar; fallback meta/SPA bila body tipis. */
 export function htmlToText(html: string): { title: string; text: string } {
   const title = stripTags(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "");
   let body = html.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html;
@@ -49,11 +123,12 @@ export function htmlToText(html: string): { title: string; text: string } {
     .replace(/<\/(p|div|h[1-6]|li|tr|section|article|header|ul|ol|table|blockquote|pre)>/gi, "\n")
     .replace(/<(td|th)\b[^>]*>/gi, " | ")
     .replace(/<[^>]+>/g, "");
-  const text = decodeEntities(body)
+  let text = decodeEntities(body)
     .split("\n")
     .map((l) => l.replace(/[ \t ]+/g, " ").trim())
     .filter((l, i, a) => l && !(l === "•" || (l === a[i - 1] && l.length < 40)))
     .join("\n");
+  if (text.length < 200) text = extractSparseFallback(html, title, text);
   return { title, text };
 }
 
