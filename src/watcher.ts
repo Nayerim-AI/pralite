@@ -84,6 +84,11 @@ export class Watcher {
         ctl.abort("stall");
       }
     }
+    // goal dihentikan/dijeda dari proses lain (asisten, CLI) saat run-nya jalan di sini → hentikan run itu
+    for (const r of h.db.query("SELECT r.id, g.status FROM runs r JOIN goals g ON g.id=r.goal_id WHERE r.status='running' AND r.kind IN ('plan','work','review') AND g.status IN ('cancelled','paused','done')").all() as any[]) {
+      const ctl = h.aborts.get(r.id);
+      if (ctl && !ctl.signal.aborted) ctl.abort(r.status === "paused" ? "paused" : "cancelled");
+    }
     // 2. proses lain mati
     this.recover();
     // 3a. goal yang ditunda (provider kena limit / gangguan) dan waktunya sudah tiba → bangunkan

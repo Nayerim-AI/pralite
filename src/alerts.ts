@@ -23,6 +23,9 @@ export function alertFor(e: HarnessEvent): Alert | undefined {
     return { key: `auth:${d.provider}`, text: `🔑 Provider ${d.provider} menolak login: ${String(d.error ?? "").slice(0, 200)}\nLogin ulang: dashboard → login, atau di server: ${d.provider === "claude-code" ? "claude auth login --claudeai" : `pralite login ${d.provider}`}` };
   if (e.type === "provider.failover" && !d.to)
     return { key: `allfail:${d.kind}`, text: `⚠️ Semua provider LLM gagal (${d.kind}): ${String(d.error ?? "").slice(0, 200)} — goal menunggu dan dicoba lagi otomatis.` };
+  // goal & chat tetap jalan dengan pengganti, tapi user perlu tahu modelnya bukan lagi yang dia pilih
+  if (e.type === "provider.model_gone")
+    return { key: `model:${d.provider}/${d.model}`, every: 24 * 3600_000, text: `🧠 Model ${d.model} sudah tidak tersedia di ${d.provider}. ${d.to ? `Sementara memakai ${d.to}.` : "Tidak ada model pengganti yang bisa dipakai."}\nPilih model lain: dashboard → model, atau di server: pralite model <provider/model>` };
   // key mati / kuota habis: pencarian tetap jalan lewat cadangan, jadi tanpa kabar ini user tidak tahu hasilnya menurun
   if (e.type === "web.failed" && (d.kind === "auth" || d.kind === "quota"))
     return { key: `web:${d.service}:${d.kind}`, every: 24 * 3600_000, text: `🔎 ${String(d.error ?? "").slice(0, 200)}\nSementara pakai cadangan. Cek key: dashboard → sistem → pencarian web.` };

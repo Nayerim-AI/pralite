@@ -231,6 +231,7 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
     "ALTER TABLE items ADD COLUMN nag_max INTEGER",
     "ALTER TABLE items ADD COLUMN attachments TEXT",
     "ALTER TABLE goals ADD COLUMN auto_extensions INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE delegations ADD COLUMN size TEXT",
   ]) {
     try { db.exec(sql); } catch {}
   }

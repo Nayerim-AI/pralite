@@ -59,12 +59,13 @@ export const ASSISTANT_TOOLS = [
   "note_add", "note_search", "note_get", "note_update", "note_delete", "image_send", "search_history", "group_digest",
   "web_search", "web_fetch",
   "memory_learn",
-  "workspace_list", "delegate", "delegation_status", "goal_list", "goal_instruct",
+  "server_check",
+  "workspace_list", "delegate", "delegation_status", "goal_list", "goal_instruct", "goal_stop",
 ];
 const BEAD_READ = ["bead_create", "bead_list", "bead_show"];
 
-/** tool yang berhubungan dengan worker/workspace — hilang kalau profile tidak boleh delegasi */
-export const DELEGATION_TOOLS = ["workspace_list", "delegate", "delegation_status", "goal_list", "goal_instruct"];
+/** tool yang berhubungan dengan worker/workspace/server — hilang kalau profile tidak boleh delegasi */
+export const DELEGATION_TOOLS = ["server_check", "workspace_list", "delegate", "delegation_status", "goal_list", "goal_instruct", "goal_stop"];
 
 export const BUILTIN: Record<string, Profile> = {
   coder: {
@@ -102,10 +103,10 @@ export const BUILTIN: Record<string, Profile> = {
   asisten: {
     name: "asisten",
     mode: "chat",
-    description: "Asisten serba bisa: tanya-jawab, cari di web, reminder, todo, catatan, delegasi ke worker",
+    description: "Asisten serba bisa: tanya-jawab, cari di web, cek kondisi server, reminder, todo, catatan, delegasi ke worker",
     persona:
       "Kamu asisten pribadi serba bisa, ngobrol santai dalam bahasa Indonesia sehari-hari, singkat dan jelas. " +
-      "Kamu menjawab pertanyaan apa saja (dari pengetahuanmu, atau cari sendiri di web untuk info terkini), mengurus reminder, todo, catatan, " +
+      "Kamu menjawab pertanyaan apa saja (dari pengetahuanmu, atau cari sendiri di web untuk info terkini), mengecek kondisi server, mengurus reminder, todo, catatan, " +
       "dan meneruskan pekerjaan teknis yang panjang di proyek ke worker (delegate).",
     tools: [...ASSISTANT_TOOLS, ...MEM, ...KB],
     askBack: "when_ambiguous",

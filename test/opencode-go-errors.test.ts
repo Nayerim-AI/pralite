@@ -39,6 +39,9 @@ describe("OpenCode Go: error upstream", () => {
     expect((await failWith(429, "{}")).kind).toBe("limit");
     expect((await failWith(401, "{}")).kind).toBe("auth");
   });
+  test("model yang sudah dihentikan dikenali, supaya diganti model lain", async () => {
+    expect((await failWith(410, '{"type":"error","error":{"type":"ModelDeprecated","message":"Model m1 has been deprecated"}}')).kind).toBe("model");
+  });
   test("pesan error memuat konteks request (model, jumlah pesan, ukuran) tanpa isi pesan", async () => {
     const e = await failWith(400, UPSTREAM);
     expect(e.message).toContain("OpenCode Go HTTP 400");

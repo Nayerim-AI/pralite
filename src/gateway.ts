@@ -374,7 +374,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       const g = h.goals.create({
         title: body.title, criteria: body.criteria, check_cmd: body.check_cmd || undefined, profile: body.profile || undefined,
         budget_tokens: body.budget_tokens ? Number(body.budget_tokens) : undefined, budget_usd: body.budget_usd ? Number(body.budget_usd) : undefined,
-        model: body.model || undefined,
+        model: body.model || undefined, light: !!body.light,
       });
       void h.goals.start(g.id);
       return json(g, 201);
