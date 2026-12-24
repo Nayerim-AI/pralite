@@ -31,6 +31,7 @@ import { routingReport, setChannelProfile } from "./assistant/routing.ts";
 import { AuthStore } from "./providers/auth-store.ts";
 import { clearWebKey, parseWebKeyId, saveWebKey, webKeysReport } from "./web-keys.ts";
 import { ProviderLogins } from "./providers/login.ts";
+import { providerQuotas } from "./providers/quota.ts";
 import { runCalls, runMessages, usageReport, usageRuns } from "./usage.ts";
 import { parsePick, pickToString } from "./providers/index.ts";
 import {
@@ -438,6 +439,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       return json(setAssistantModel(h, body.model ?? null));
     }
     if (p === "/api/usage") { requireUsage(); return json(h.usageSince(Date.now() - Number(url.searchParams.get("days") ?? 1) * 864e5)); }
+    if (p === "/api/usage/quota") { requireUsage(); return json({ providers: await providerQuotas(h) }); }
     if (p === "/api/usage/report") { requireUsage(); return json(usageReport(h, { days: Number(url.searchParams.get("days") ?? 7), source: url.searchParams.get("source") })); }
     if (p === "/api/usage/runs") {
       requireUsage();

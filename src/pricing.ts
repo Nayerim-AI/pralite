@@ -37,7 +37,7 @@ export function priceFor(cfg: Config, provider: string | null | undefined, model
  * Provider langganan (bukan tagihan per token): biaya yang dicatat = "setara harga API",
  * berguna untuk membandingkan & mengukur hemat, bukan uang yang benar-benar keluar.
  */
-export const SUBSCRIPTION_PROVIDERS = new Set(["claude-code", "chatgpt"]);
+export const SUBSCRIPTION_PROVIDERS = new Set(["claude-code", "chatgpt", "opencode-go", "ollama"]);
 export const isSubscription = (provider: string | null | undefined) => !!provider && SUBSCRIPTION_PROVIDERS.has(provider);
 
 /**

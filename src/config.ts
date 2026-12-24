@@ -4,7 +4,7 @@ import type { WebConfig } from "./web.ts";
 import { join, resolve } from "node:path";
 import { parseEffort, type Effort } from "./providers/types.ts";
 
-export type ProviderName = "chatgpt" | "opencode-go" | "claude" | "claude-code" | "mock";
+export type ProviderName = "chatgpt" | "opencode-go" | "ollama" | "claude" | "claude-code" | "mock";
 
 export interface Config {
   workspace: string;
@@ -125,10 +125,13 @@ export interface Config {
     order: ProviderName[];
     chatgpt: { model?: string; effort?: Effort };
     opencodeGo: { model: string; baseUrl: string; effort?: Effort };
+    /** alamat & key ada di auth.json. model kosong = yang dipilih saat login; contextTokens = konteks di server sendiri (makin besar makin boros RAM/VRAM) */
+    ollama: { model: string; contextTokens: number; effort?: Effort };
     claudeCode: { model: string; cheapModel?: string; effort?: Effort };
     claude: { model: string; effort: Effort; fallbacks: boolean; cheapModel?: string; cacheTtl?: "5m" | "1h" };
     /** model murah per provider untuk ringkasan/klasifikasi (dipakai kalau profile tidak menentukan) */
     opencodeGoCheap?: string;
+    ollamaCheap?: string;
     chatgptCheap?: string;
   };
   memory: {
@@ -220,6 +223,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
     order: ["claude-code", "claude"],
     chatgpt: {},
     opencodeGo: { model: "kimi-k3", baseUrl: "https://opencode.ai/inference/go/openai/v1" },
+    ollama: { model: "", contextTokens: 32_768 },
     claudeCode: { model: "sonnet", cheapModel: "haiku" },
     claude: { model: "claude-opus-5-5", effort: "high", fallbacks: true, cheapModel: "claude-haiku-5-5", cacheTtl: "5m" },
   },
@@ -296,11 +300,11 @@ function stripProtected(local: any, warnings: string[], file: string) {
 /** kunci opsional yang tidak ada di DEFAULTS (subtree bebas ditandai "*") */
 const OPTIONAL: Record<string, "*" | true> = {
   "gateway.token": true, "gateway.pin": true, "discord.channelId": true, "whatsapp.notifyLifecycle": true, "whatsapp.notifyLifecycleGroups": true, "assistant.nagEveryMin": true, "assistant.nagMax": true,
-  "provider.chatgpt": "*", "provider.opencodeGo.effort": true, "provider.claudeCode.effort": true, "provider.opencodeGoCheap": true,
+  "provider.chatgpt": "*", "provider.opencodeGo.effort": true, "provider.ollama.effort": true, "provider.ollamaCheap": true, "provider.claudeCode.effort": true, "provider.opencodeGoCheap": true,
   "provider.chatgptCheap": true, "watcher.llmStallMs": true, "tools.web": "*", "pricing": "*", "goal.dailyTokenLimit": true,
   "goal.budgetUsd": true, "workspace": true, "dataDir": true, "authFile": true, "homeDir": true, "globalLookDir": true,
 };
-const PROVIDERS = ["chatgpt", "opencode-go", "claude", "claude-code", "mock"];
+const PROVIDERS = ["chatgpt", "opencode-go", "ollama", "claude", "claude-code", "mock"];
 
 /**
  * Cek config pengguna terhadap DEFAULTS: salah ketik kunci, tipe salah (angka berupa teks dikonversi), nama provider
@@ -371,7 +375,7 @@ export function loadConfig(workspace = process.cwd(), overrides: Partial<Config>
   merged.workspace = ws;
   // salah ketik effort langsung ketahuan saat start, bukan saat request ke provider
   merged.provider.claude.effort = parseEffort(merged.provider.claude.effort, "provider.claude.effort") ?? "high";
-  for (const k of ["chatgpt", "opencodeGo", "claudeCode"] as const) merged.provider[k].effort = parseEffort(merged.provider[k].effort, `provider.${k}.effort`);
+  for (const k of ["chatgpt", "opencodeGo", "ollama", "claudeCode"] as const) merged.provider[k].effort = parseEffort(merged.provider[k].effort, `provider.${k}.effort`);
   merged.homeDir = home;
   merged.dataDir = overrides.dataDir ?? join(ws, ".pralite");
   merged.globalLookDir = overrides.globalLookDir ?? process.env.PRALITE_LOOK_DIR ?? home;

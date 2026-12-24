@@ -121,6 +121,7 @@ describe("multi-user scoped tokens & RBAC isolation", () => {
     for (const path of [
       "/api/state",
       "/api/usage/report",
+      "/api/usage/quota",
       "/api/channels",
       "/api/system/info",
       "/api/fs/info",

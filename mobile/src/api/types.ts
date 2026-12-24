@@ -159,6 +159,17 @@ export interface UsageTotals {
   saved_usd?: number;
 }
 
+export interface QuotaResponse {
+  providers: {
+    provider: string;
+    name: string;
+    meters: { label: string; used: number; resetsAt?: number }[];
+    note?: string;
+    error?: string;
+    pausedUntil?: number;
+  }[];
+}
+
 export interface UsageReportResponse {
   days: number;
   totals: UsageTotals;
@@ -195,7 +206,7 @@ export interface WebKeysResponse {
   keys: { id: WebKeyId; name: string; configured: boolean; editable: boolean; searching: boolean }[];
 }
 
-export type LoginProviderId = "chatgpt" | "claude-code" | "opencode-go" | "claude";
+export type LoginProviderId = "chatgpt" | "claude-code" | "opencode-go" | "ollama" | "claude";
 export interface LoginSession {
   id: string;
   state: "waiting" | "done" | "error";

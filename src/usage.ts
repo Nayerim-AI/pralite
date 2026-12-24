@@ -148,6 +148,7 @@ export function usageReport(h: Harness, opts: { days?: number; source?: string |
       const sub = isSubscription(provider);
       const key = `${provider}/${model}`;
       const m = models.get(key) ?? { provider, model, ...zero(), hitRate: 0, subscription: sub, priced: !!price, lastAt: "", sources: [] as string[] };
+      if (r.cost > 0) m.priced = true; // biaya dilaporkan provider sendiri
       m.calls += r.calls; m.tin += tok.tin; m.tout += tok.tout; m.tcr += tok.tcr; m.tcw += tok.tcw; m.cost += cost; m.savings += savings;
       if (r.last_at > m.lastAt) m.lastAt = r.last_at;
       if (!m.sources.includes(src.id)) m.sources.push(src.id);

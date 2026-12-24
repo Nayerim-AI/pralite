@@ -9,7 +9,7 @@ import { useApi } from "@/hooks/useApi";
 import { useActiveServer } from "@/store/servers";
 import { colors, spacing } from "@/theme/tokens";
 
-const INFO: Record<LoginProviderId, { name: string; desc: string; placeholder: string; paste?: string }> = {
+const INFO: Record<LoginProviderId, { name: string; desc: string; placeholder: string; paste?: string; address?: boolean }> = {
   chatgpt: {
     name: "ChatGPT",
     desc: "Pakai langganan ChatGPT",
@@ -23,6 +23,7 @@ const INFO: Record<LoginProviderId, { name: string; desc: string; placeholder: s
     paste: "Setelah disetujui, halaman Claude menampilkan kode. Salin, lalu tempel di sini.",
   },
   "opencode-go": { name: "OpenCode Go", desc: "API key dari akun OpenCode", placeholder: "API key OpenCode Go" },
+  ollama: { name: "Ollama", desc: "Ollama Cloud, atau server Ollama sendiri", placeholder: "API key Ollama Cloud, atau http://…:11434", address: true },
   claude: { name: "Claude Console", desc: "API key Anthropic, ditagih per token", placeholder: "sk-ant-…" },
 };
 
@@ -113,7 +114,7 @@ export function ProviderLoginSection() {
         const info = INFO[p.provider];
         if (!info) return null; // provider baru di server yang belum dikenal aplikasi ini
         const isOpen = open?.id === p.provider;
-        const label = p.method === "key" ? (p.loggedIn ? "Ganti key" : "Isi API key") : p.loggedIn ? "Login ulang" : "Login";
+        const label = info.address ? (p.loggedIn ? "Ganti" : "Hubungkan") : p.method === "key" ? (p.loggedIn ? "Ganti key" : "Isi API key") : p.loggedIn ? "Login ulang" : "Login";
         return (
           <Card key={p.provider}>
             <View style={styles.row}>
@@ -133,10 +134,10 @@ export function ProviderLoginSection() {
                 ) : null}
                 {info.paste ? <Text style={styles.muted}>2. {info.paste}</Text> : null}
                 <SecretForm
-                  label={info.paste ? `Hasil login ${info.name}` : `API key ${info.name}`}
+                  label={info.paste ? `Hasil login ${info.name}` : info.address ? `API key atau alamat server ${info.name}` : `API key ${info.name}`}
                   placeholder={info.placeholder}
                   submitLabel={info.paste ? "Selesaikan" : "Simpan"}
-                  secret={!info.paste}
+                  secret={!info.paste && !info.address}
                   busy={submit.isPending}
                   error={submit.error?.message}
                   onSubmit={(value) => submit.mutate({ id: p.provider, value, sessionId: open.session?.id })}
@@ -158,7 +159,7 @@ export function ProviderLoginSection() {
                 ) : null}
                 {p.canLogout ? (
                   <ConfirmButton
-                    label={p.method === "key" ? "Hapus key" : "Logout"}
+                    label={info.address ? "Putuskan" : p.method === "key" ? "Hapus key" : "Logout"}
                     loading={logout.isPending && logout.variables === p.provider}
                     onConfirm={() => { setNotice(null); logout.mutate(p.provider); }}
                   />

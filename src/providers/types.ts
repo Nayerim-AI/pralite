@@ -1,7 +1,7 @@
 /**
  * Tingkat effort/penalaran, satu skala untuk semua provider. Tiap provider memetakannya sendiri:
  * Claude API & Claude Code memakai nilainya langsung; ChatGPT (`reasoning.effort`) memetakan max → xhigh;
- * OpenCode Go (`reasoning_effort`) memetakan xhigh/max → high.
+ * OpenCode Go (`reasoning_effort`) memetakan xhigh/max → high; Ollama (`think`) memakai tingkat terdekat yang dikenal modelnya.
  */
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -97,6 +97,8 @@ export interface Provider {
   listModels?(): Promise<string[]>;
   /** apakah model ini mendukung input gambar (default true jika tidak diimplementasikan) */
   supportsImages?(model?: string): boolean | Promise<boolean>;
+  /** ukuran konteks model (token) kalau diketahui & bisa sempit; undefined = anggap cukup besar */
+  contextTokens?(model?: string): number | undefined | Promise<number | undefined>;
 }
 
 /** model = model yang dipilih sudah dihentikan / tidak dikenal provider (login-nya sendiri baik-baik saja) */
