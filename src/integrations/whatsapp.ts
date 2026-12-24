@@ -718,7 +718,18 @@ export class WhatsApp {
       this.rememberMembers(gid, [[key.participant, String(m.pushName)], ...(key.participantAlt ? [[key.participantAlt, String(m.pushName)] as [string, string]] : [])]);
     if (record) {
       if (!m.message && m.messageStubType) {
-        this.a.h.bus.emit("whatsapp.error", {}, { error: `gagal dekripsi/stub pesan grup (stub=${m.messageStubType})`, group: gid, id: key.id });
+        // alasan gagalnya (mis. "No SenderKey", "Bad MAC") ada di messageStubParameters; pengirim dicatat supaya ketahuan siapa yang pesannya tidak terbaca
+        const why = (Array.isArray(m.messageStubParameters) ? m.messageStubParameters : []).slice(0, 3).map((x: unknown) => String(x).replace(/\s+/g, " ").slice(0, 160)).join(" | ");
+        const from = parseJid(key.participant)?.user;
+        const fromAlt = parseJid(key.participantAlt)?.user;
+        this.a.h.bus.emit("whatsapp.error", {}, {
+          error: `gagal dekripsi/stub pesan grup (stub=${m.messageStubType})${why ? `: ${why}` : ""}`,
+          group: gid,
+          id: key.id,
+          ...(from ? { from } : {}),
+          ...(fromAlt ? { fromAlt } : {}),
+          ...(m.pushName ? { name: String(m.pushName).slice(0, 40) } : {}),
+        });
       } else if (m.message && !messageText(m) && !unsupportedKind(m)) {
         const unknown = Object.keys(unwrap(m.message) ?? {}).filter((k) => !IGNORED_WA_KEYS.has(k));
         if (unknown.length) this.a.h.bus.emit("whatsapp.error", {}, { error: `tipe pesan grup tidak dikenali: ${unknown.join(",")}`, group: gid, id: key.id });

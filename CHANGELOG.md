@@ -6,6 +6,13 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.18.1] — 2026-12-24
+
+Pesan WhatsApp grup yang gagal didekripsi sekarang meninggalkan jejak yang bisa dilacak.
+
+### Diperbaiki
+- WhatsApp: pesan grup yang gagal didekripsi sekarang dicatat bersama alasannya dan pengirimnya (nomor/ID dan nama tampilan, bukan isi pesan). Sebelumnya hanya tertulis `stub=2`, sehingga tidak ketahuan siapa yang pesannya tidak terbaca (dan karena itu tidak dibalas).
+
 ## [0.18.0] — 2026-12-24
 
 Asisten bisa menjalankan **skrip terjadwal (cron)**, dan penolakan sementara dari backend model OpenCode Go tidak lagi menggagalkan run.
