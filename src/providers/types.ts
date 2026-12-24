@@ -34,6 +34,8 @@ export type Msg =
 export interface RawContent {
   provider: string;
   content: unknown[];
+  /** model yang menulisnya: penalaran hanya bisa dibaca lagi oleh model yang sama */
+  model?: string;
 }
 
 export interface ToolDef {

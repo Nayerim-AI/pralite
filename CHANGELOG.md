@@ -13,6 +13,7 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Goal yang macet menunjukkan apa yang sudah ketemu, lalu bertanya dengan tiga pilihan: *Cukup, pakai temuan yang ada*, *Coba lagi*, atau *Batalkan*.
 
 ### Diubah
+- **Penalaran model disimpan antar langkah** (ChatGPT dan OpenCode Go). Dulu dibuang setiap kali agen memakai tool, jadi model harus berpikir lagi dari awal di langkah berikutnya. SubQ di OpenCode Go sekarang memakai Responses API supaya ini bisa. Kalau server menolaknya, Pralite otomatis mengirim seperti dulu.
 - Goal dipecah jadi langkah sesedikit mungkin (paling banyak 6, dulu 2–8), tanpa langkah terpisah untuk mendata, mencatat, atau menulis laporan.
 
 ### Diperbaiki
