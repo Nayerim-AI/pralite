@@ -6,6 +6,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.18.0] — 2026-12-24
+
+Asisten bisa menjalankan **skrip terjadwal (cron)**, dan penolakan sementara dari backend model OpenCode Go tidak lagi menggagalkan run.
+
 ### Ditambahkan
 - **Cron: skrip terjadwal dari asisten.** Taruh skrip (`.sh`, `.py`, `.ts`, atau program lain) di `~/.pralite/scripts`, lalu atur jadwal dan tujuannya di dashboard (asisten → *cron*) atau lewat `pralite cron`. Yang dicetak skrip dikirim ke chat Telegram, WhatsApp, atau thread Discord tanpa memakai LLM; tanpa output berarti tanpa pesan, dan kalau gagal kamu dikabari sebabnya. Jam mengikuti zona waktu config, jadwal yang terlewat saat mesin mati dijalankan sekali begitu hidup lagi, dan riwayat hasilnya tersimpan. Dashboard hanya bisa memilih skrip yang sudah ada di folder itu, tidak bisa menulis perintah.
 
