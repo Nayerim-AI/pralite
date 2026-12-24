@@ -9,6 +9,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ### Ditambahkan
 - **Cron: skrip terjadwal dari asisten.** Taruh skrip (`.sh`, `.py`, `.ts`, atau program lain) di `~/.pralite/scripts`, lalu atur jadwal dan tujuannya di dashboard (asisten → *cron*) atau lewat `pralite cron`. Yang dicetak skrip dikirim ke chat Telegram, WhatsApp, atau thread Discord tanpa memakai LLM; tanpa output berarti tanpa pesan, dan kalau gagal kamu dikabari sebabnya. Jam mengikuti zona waktu config, jadwal yang terlewat saat mesin mati dijalankan sekali begitu hidup lagi, dan riwayat hasilnya tersimpan. Dashboard hanya bisa memilih skrip yang sudah ada di folder itu, tidak bisa menulis perintah.
 
+### Diperbaiki
+- OpenCode Go: penolakan dari backend model (HTTP 400 `model_rejected_request` / `upstream_error`) tidak lagi langsung menggagalkan run. Ini dianggap sementara, jadi dicoba ulang lalu pindah ke provider berikutnya. Sebelumnya satu penolakan seperti itu menggagalkan run yang sudah berjalan sejam (dan ringkasan sesinya), padahal kuota masih ada dan request berikutnya lancar.
+- Pesan error OpenCode Go sekarang memuat konteks request (model, jumlah pesan, jumlah alat, ukuran body; bukan isi pesan) dan menampilkan 600 karakter dari respons, supaya kasus serupa bisa dilacak dari log.
+
 ## [0.17.0] — 2026-12-23
 
 Aplikasi Android (0.4.0, APK ada di rilis ini) punya **tampilan tablet**, dashboard dapat tema opsional **Code Garden**, dan menu "/" di Telegram terpasang sendiri.
