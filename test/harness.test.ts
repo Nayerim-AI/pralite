@@ -134,9 +134,9 @@ describe("memori agen", () => {
     coder.add("project", "Bun SQLite FTS5 powers local memory search.");
     coder.add("profile", "Bun tests must pass before merging.");
     h.memory.forProfile("reviewer").add("profile", "reviewer-private-memory-marker");
-    const hits = coder.search(h.db, "SQLite FTS5", "project");
+    const hits = coder.search("SQLite FTS5", "project");
     expect(hits).toEqual([{ target: "project", text: "Bun SQLite FTS5 powers local memory search." }]);
-    expect(coder.search(h.db, "reviewer-private-memory-marker")).toEqual([]);
+    expect(coder.search("reviewer-private-memory-marker")).toEqual([]);
     const tool = toolsFor("work", cfg).find((item) => item.def.name === "memory_search")!;
     const addTool = toolsFor("work", cfg).find((item) => item.def.name === "memory_add")!;
     expect(validateArgs(addTool.def.parameters, { target: "user", text: "pref: response_style=singkat" })).toMatch(/profile, project/);
@@ -159,7 +159,7 @@ describe("memori agen", () => {
     expect(system).toContain("Jangan menyimpan token API ke memori.");
     expect(system).not.toContain("long-term-profile-marker");
     expect(system).not.toContain("long-term-project-marker");
-    expect(memory.search(h.db, "profile marker", "profile")).toEqual([
+    expect(memory.search("profile marker", "profile")).toEqual([
       { target: "profile", text: "long-term-profile-marker" },
     ]);
     expect(() => memory.pin("p".repeat(2001))).toThrow(/2000 karakter/);

@@ -666,7 +666,7 @@ async function main() {
     if (sub === "add") return console.log(m.add(rest[0], rest.slice(1).join(" ")));
     if (sub === "search") {
       const target = o.target === undefined ? undefined : String(o.target) as MemoryTarget;
-      const hits = m.search(h.db, rest.join(" "), target, Number(o.limit ?? 5));
+      const hits = m.search(rest.join(" "), target, Number(o.limit ?? 5));
       return console.log(hits.length ? JSON.stringify(hits, null, 2) : "(tidak ditemukan)");
     }
     if (sub === "pin") return console.log(`Instruksi dipin (${m.pin(rest.join(" "))} total).`);

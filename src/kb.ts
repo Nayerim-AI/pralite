@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Config } from "./config.ts";
+import { partialNote, rank, searchTerms } from "./search.ts";
 
 export interface KbTopic {
   slug: string;
@@ -19,7 +20,7 @@ export interface KbTopic {
   aliases: string[];
 }
 export interface KbIndex { importedAt: string; source: string; topics: KbTopic[]; extras: string[] }
-export interface KbHit { topik: string; bagian: string; cuplikan: string }
+export interface KbHit { topik: string; bagian: string; cuplikan: string; cocok?: string }
 
 /** pola kredensial — baris yang cocok disensor saat import */
 const SECRET_LINE = [
@@ -77,9 +78,6 @@ function sections(body: string): { bagian: string; isi: string }[] {
   if (cur.isi.trim()) out.push(cur);
   return out;
 }
-
-const terms = (q: string) =>
-  [...new Set((q.toLocaleLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}._-]*/gu) ?? []).filter((t) => t.length > 1))].slice(0, 12);
 
 export class KnowledgeBase {
   readonly dir: string;
@@ -203,24 +201,18 @@ export class KnowledgeBase {
     return text.length > maxChars ? `${text.slice(0, maxChars)}\n…[${text.length - maxChars} chars dipotong; baca per bagian dengan argumen bagian]` : text;
   }
 
-  /** pencarian kata kunci sederhana per bagian (semua kata harus ada di bagian itu, atau di nama topik) */
+  /** pencarian kata kunci per bagian; nama topik ikut dihitung (lihat search.ts) */
   search(query: string, limit = 6): KbHit[] {
-    const ts = terms(query);
-    if (!ts.length) return [];
-    const hits: (KbHit & { score: number })[] = [];
-    for (const d of this.docs()) {
-      const head = d.topik.toLocaleLowerCase();
-      for (const s of sections(d.text)) {
-        const body = `${s.bagian}\n${s.isi}`.toLocaleLowerCase();
-        if (!ts.every((t) => body.includes(t) || head.includes(t))) continue;
-        const score = ts.reduce((n, t) => n + body.split(t).length - 1, 0);
-        const first = Math.max(0, Math.min(...ts.map((t) => body.indexOf(t)).filter((i) => i >= 0), body.length) - 80);
-        const raw = `${s.bagian}\n${s.isi}`;
-        hits.push({ topik: d.topik, bagian: s.bagian, cuplikan: raw.slice(first, first + 400).replace(/\s+/g, " ").trim(), score });
-      }
-    }
-    const max = Math.min(20, Math.max(1, Math.trunc(limit) || 6));
-    return hits.sort((a, b) => b.score - a.score).slice(0, max).map(({ score: _s, ...h }) => h);
+    const docs = this.docs().flatMap((d) =>
+      sections(d.text).map((s) => ({ item: { topik: d.topik, bagian: s.bagian, raw: `${s.bagian}\n${s.isi}` }, text: `${d.topik}\n${s.bagian}\n${s.isi}` })));
+    const terms = searchTerms(query);
+    return rank(query, docs, Math.min(20, Math.max(1, Math.trunc(limit) || 6))).map((r) => {
+      const { topik, bagian, raw } = r.item;
+      const body = raw.toLocaleLowerCase();
+      const at = terms.map((t) => body.indexOf(t)).filter((i) => i >= 0);
+      const first = at.length ? Math.max(0, Math.min(...at) - 80) : 0;
+      return { topik, bagian, cuplikan: raw.slice(first, first + 400).replace(/\s+/g, " ").trim(), ...partialNote(r) };
+    });
   }
 
   /** katalog pendek untuk system prompt; kosong kalau KB belum diimpor */

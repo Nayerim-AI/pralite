@@ -10,10 +10,13 @@
 import type { DB } from "../db.ts";
 import { kvGet, kvSet } from "../db.ts";
 import { fitTokens } from "../memory.ts";
+import { redactSecrets } from "../secrets.ts";
 import { parsePick } from "../providers/index.ts";
 import { account, type CallPurpose } from "../agent/loop.ts";
 import { fmtLocal, isoLocal, lastBoundary } from "../time.ts";
 import type { Assistant } from "./assistant.ts";
+
+export { redactSecrets };
 
 export const DEFAULT_LOG_DAYS = 30;
 export const DEFAULT_DIGEST_PER_DAY = 20;
@@ -25,19 +28,6 @@ export interface LogRow { gid: string; msg_id: string; at: number; user: string;
 
 let lastPurge = 0;
 /** `to` = ID (angka) yang di-mention atau dibalas pesannya — untuk mendeteksi pesan yang ditujukan ke seseorang */
-/**
- * Sensor rahasia yang ditempel di grup (OTP, PIN, password, token, API key) sebelum dicatat/dikirim ke model:
- * 1) kata kunci + nilai yang mengandung angka ("kode OTP ku: 367912", 'password saya "abc123"')
- * 2) prefix API key / token mentah yang umum (oc_sk_…, sk-…, ghp_…, AIza…, JWT, dll.) tanpa butuh kata kunci.
- */
-const SECRET_RE = /\b((?:otp|pin|password|passwd|pass|pw|sandi|kata\s*sandi|token|kode(?:\s+(?:otp|verifikasi|akses|keamanan))?)(?:nya|ku|mu)?)\b((?:\s*(?:ku|saya|nya|gua|gw|aku|kamu|lu|mu))?\s*(?:adalah|:|=|is)?\s*)(["'“”]?)(?=[^\s"'“”]*\d)([^\s"'“”]{4,})/giu;
-const RAW_TOKEN_RE = /\b(?:oc_sk_[A-Za-z0-9_-]{12,}|sk-(?:ant-|proj-|live-|svcacct-)?[A-Za-z0-9_-]{20,}|(?:ghp|gho|ghu|ghs|glpat|xoxb|xoxp|xapp)[-_][A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g;
-export function redactSecrets(text: string): string {
-  return text
-    .replace(SECRET_RE, (_m, k, mid, q) => `${k}${mid}${q}[disensor]`)
-    .replace(RAW_TOKEN_RE, "[disensor]");
-}
-
 export function logGroupMessage(db: DB, r: { gid: string; id: string; at: number; user: string; alt?: string | null; name?: string | null; text: string; to?: string[] }, days = DEFAULT_LOG_DAYS) {
   const text = redactSecrets(r.text.trim()).slice(0, 4000);
   if (!text) return;

@@ -618,6 +618,7 @@ describe("asisten", () => {
     expect(a.items.searchNotes("50%").map((note) => note.id)).toEqual([id]);
     expect(a.items.searchNotes("C:\\Arsip_2026").map((note) => note.id)).toEqual([id]);
     expect(a.items.searchNotes("   ")).toEqual([]);
+    expect(a.items.searchNotes("alamat rak B2 gudang").map((note) => [note.id, note.cocok])).toEqual([[id, "sebagian: rak, b2"]]);
     const updatedBody = initialBody.replace("rak B2", "rak C3");
     expect(await ask("Ubah lokasi ke rak C3 dan hapus tag", "note_update", { id, body: updatedBody, tags: "" })).toEqual({
       id, title: "Wi-Fi kantor", body: updatedBody, tags: "",
@@ -643,6 +644,24 @@ describe("asisten", () => {
     expect(JSON.stringify(history)).not.toMatch(/dua-duanya error|Pencariannya error/);
   });
 
+  test("jawaban yang membahas kegagalan lain tidak dibuang", async () => {
+    // ditegur sekali; model tetap pada jawabannya → disampaikan apa adanya + faktanya
+    const quota = "Menurut log semalam, pencarian gagal karena kuota habis.";
+    const one = await assistant(() => ({ text: quota }));
+    expect(await one.a.chat("42", "kenapa semalam gagal?")).toBe(`${quota}\n\n(Catatan Pralite: belum ada tool yang dijalankan di giliran ini.)`);
+    expect(one.p.reqs).toHaveLength(2);
+    // pengandaian bukan laporan → tidak ditegur sama sekali
+    const two = await assistant(() => ({ text: "Kalau pencariannya gagal, situsnya biasanya memblokir bot." }));
+    expect(await two.a.chat("42", "gimana cara kerja pencarian?")).toStartWith("Kalau pencariannya gagal");
+    expect(two.p.reqs).toHaveLength(1);
+    // hasil tool memang memuat error → laporannya punya dasar
+    const three = await assistant((_req, i) => i === 0 ? { toolCalls: [call("note_get", { id: "ID" })] } : { text: "Tool backup gagal semalam karena disk penuh." });
+    const note = three.a.items.addNote({ title: "log backup", body: "03:00 backup failed: disk full" });
+    three.p.fn = ((f) => (req: ChatRequest, i: number) => i === 0 ? { toolCalls: [call("note_get", { id: note.id })] } : f(req, i))(three.p.fn);
+    expect(await three.a.chat("42", "cek log backup")).toBe("Tool backup gagal semalam karena disk penuh.");
+    expect(three.p.reqs).toHaveLength(2);
+  });
+
   test("klaim tool error tanpa panggilan dikoreksi, tetapi error sungguhan tetap dilaporkan", async () => {
     const { a, p } = await assistant((req, i) => {
       if (i === 0) return { text: "Tool pencarian catatan lagi gak tersedia, udah gua coba dua kali." };
@@ -665,54 +684,81 @@ describe("asisten", () => {
     expect(p.reqs).toHaveLength(3);
   });
 
-  test("memori belajar dari preferensi eksplisit dan memperbarui nilai saat dikoreksi", async () => {
+  test("memori belajar dari ucapan user, memperbarui nilai saat dikoreksi, dan menunjukkannya di balasan", async () => {
+    const say: Record<string, object> = {
+      "Aku lebih suka jawaban singkat.": { key: "response_style", value: "singkat", evidence: "Aku lebih suka jawaban singkat." },
+      "Koreksi: sebenarnya aku lebih suka jawaban detail.": { key: "response_style", value: "detail", evidence: "sebenarnya aku lebih suka jawaban detail" },
+    };
     const { a, p } = await assistant((req) => {
-      let userIndex = req.messages.length - 1;
-      while (userIndex >= 0 && req.messages[userIndex].role !== "user") userIndex--;
-      const user = req.messages[userIndex];
-      const text = user?.role === "user" ? user.content : "";
-      const learned = req.messages.slice(userIndex + 1).some((message) => message.role === "tool" && message.name === "memory_learn");
-      if (!learned && text.includes("Aku lebih suka jawaban singkat.")) {
-        return { toolCalls: [call("memory_learn", { kind: "preference", key: "response_style", value: "singkat", evidence: "Aku lebih suka jawaban singkat." })] };
-      }
-      if (!learned && text.includes("Koreksi: sebenarnya aku lebih suka jawaban detail.")) {
-        return { toolCalls: [call("memory_learn", { kind: "correction", key: "response_style", value: "detail", evidence: "Koreksi: sebenarnya aku lebih suka jawaban detail." })] };
-      }
+      const last = req.messages.at(-1)!;
+      const hit = last.role === "user" ? Object.entries(say).find(([k]) => last.content.includes(k)) : undefined;
+      if (hit) return { toolCalls: [call("memory_learn", hit[1])] };
+      if (last.role === "user" && last.content.includes("lupakan itu")) return { toolCalls: [call("memory_remove", { target: "user", old: "response_style" })] };
       return { text: "Siap." };
     });
     const memory = a.h.memory.forProfile("asisten", false);
-    await a.chat("42", "Aku lebih suka jawaban singkat.");
+    expect(await a.chat("42", "Aku lebih suka jawaban singkat.")).toBe('Siap.\n\n📝 Diingat: response_style = singkat\n(Salah? Bilang aja "lupakan itu".)');
     expect(memory.entries("user")).toEqual(["pref: response_style=singkat"]);
-    await a.chat("42", "Koreksi: sebenarnya aku lebih suka jawaban detail.");
+    // sudah tersimpan persis sama → tidak diumumkan lagi
+    expect(await a.chat("42", "Aku lebih suka jawaban singkat.")).toBe("Siap.");
+    expect(await a.chat("42", "Koreksi: sebenarnya aku lebih suka jawaban detail.")).toContain("📝 Diingat: response_style = detail (tadinya: singkat)");
     expect(memory.entries("user")).toEqual(["pref: response_style=detail"]);
+    expect(await a.chat("42", "lupakan itu")).toBe("Siap.\n\n🗑 Dilupakan: response_style = detail");
+    expect(memory.entries("user")).toEqual([]);
     expect(p.reqs[0].system).toContain("memory_learn");
     expect(p.reqs[0].tools.map((tool) => tool.name)).toContain("memory_learn");
-    expect(() => memory.learnUserSignal("preference", "shopping", "beli susu", "Beli susu besok", "Beli susu besok"))
-      .toThrow(/sinyal preferensi\/koreksi eksplisit/);
-    expect(() => memory.learnUserSignal("preference", "response_style", "singkat", "Aku lebih suka singkat", "Aku suka detail"))
-      .toThrow(/kutipan literal/);
   });
 
-  test("memori belajar bahasa santai, tetapi instruksi per giliran tidak mengganti preferensi", async () => {
+  test("memori: bahasa santai & fakta diterima; kutipan karangan, permintaan sesaat, dan rahasia ditolak", async () => {
     const { a } = await assistant(() => ({ text: "Siap." }));
     const memory = a.h.memory.forProfile("asisten", false);
-    const learn = (kind: string, key: string, value: string, text: string) =>
-      memory.learnUserSignal(kind, key, value, text, text);
+    const learn = (key: string, value: string, text: string, evidence = text) => memory.learnUser(key, value, evidence, text).action;
 
-    expect(learn("preference", "address", "bos", "gua gak suka dipanggil bro, panggil bos aja").action).toBe("added");
-    expect(learn("preference", "response_style", "pakai contoh", "tolong selalu kasih contoh").action).toBe("added");
-    expect(learn("preference", "tone", "tanpa emoji", "jangan pernah pakai emoji").action).toBe("added");
-    expect(learn("correction", "location", "Bandung", "salah, kota gue Bandung").action).toBe("added");
-    expect(learn("correction", "location", "Bandung", "koreksi: gue tinggal bukan di Jakarta, tapi Bandung").action).toBe("unchanged");
-    const revision = "meeting ingetin 15 menit aja deh, 30 kelamaan";
-    expect(() => learn("correction", "reminder_lead", "15 menit", revision)).toThrow(/sinyal/);
-    expect(learn("preference", "reminder_lead", "30 menit", "mulai sekarang ingetin meeting 30 menit sebelumnya").action).toBe("added");
-    expect(learn("correction", "reminder_lead", "15 menit", revision).action).toBe("updated");
-    expect(() => learn("preference", "response_style", "panjang", "kali ini jawab panjang")).toThrow(/sesaat/);
-    expect(() => learn("preference", "response_style", "panjang", "gue lebih suka jawaban panjang buat kali ini aja")).toThrow(/sesaat/);
-    expect(() => learn("correction", "reminder_lead", "45 menit", "ingetin meeting Kamis jam 2")).toThrow(/sinyal/);
-    expect(memory.search(a.h.db, "reminder_lead", "user")).toEqual([{ target: "user", text: "pref: reminder_lead=15 menit" }]);
-    expect(memory.entries("user")).toContain("pref: response_style=pakai contoh");
+    expect(learn("panggilan", "bos", "gua gak suka dipanggil bro, panggil bos aja")).toBe("added");
+    for (const [key, text] of [
+      ["emoji", "gak usah pake emoji"], ["gaya", "jawabnya jangan panjang-panjang"], ["budget_vps", "maks 150rb per bulan"], ["alergi", "gua alergi kacang"],
+      ["kota", "inget, rumah gua di Bandung"], ["reminder_lead", "meeting ingetin 15 menit aja deh, 30 kelamaan"], ["bahasa", "mulai sekarang aja pakai bahasa Inggris"],
+    ]) expect(learn(key, "isi", text)).toBe("added");
+    expect(learn("Kota", "Jakarta", "eh salah, Jakarta")).toBe("updated");
+    expect(learn("kota", "Jakarta", "iya Jakarta")).toBe("unchanged");
+    expect(memory.search("kota", "user")).toEqual([{ target: "user", text: "pref: kota=Jakarta" }]);
+
+    // kutipan: huruf besar & tanda baca boleh beda, isinya tidak
+    expect(learn("sapaan", "pagi", "Mulai sekarang, sapa gua pagi!", "mulai sekarang sapa gua pagi")).toBe("added");
+    expect(() => learn("x", "y", "Aku suka detail", "Aku lebih suka singkat")).toThrow(/kutipan/);
+    expect(() => learn("x", "y", "halo", "  ")).toThrow(/kutipan/);
+
+    expect(() => learn("gaya", "panjang", "kali ini jawab panjang")).toThrow(/sesaat/);
+    expect(() => learn("gaya", "panjang", "gue lebih suka jawaban panjang buat kali ini aja")).toThrow(/sesaat/);
+    expect(() => learn("gaya", "panjang", "jawab panjang, kali ini aja ya", "jawab panjang")).toThrow(/sesaat/);
+    expect(learn("emoji", "tanpa", "gua ga suka emoji, hari ini aja udah 3x lu pake", "gua ga suka emoji")).toBe("updated");
+
+    expect(() => learn("wifi_password", "kopi1234", "password wifi gua kopi1234")).toThrow(/kredensial/);
+    expect(() => learn("wifi", "password kopi1234", "password wifi gua kopi1234")).toThrow(/kredensial/);
+  });
+
+  test("user lain hanya bisa menghapus memorinya sendiri; grup tidak punya tool memori USER", async () => {
+    const outs: string[] = [];
+    const { a, p } = await assistant((req) => {
+      const last = req.messages.at(-1)!;
+      if (last.role === "tool") outs.push(last.content);
+      if (last.role === "user") return { toolCalls: [call("memory_remove", { target: last.content.includes("profil") ? "profile" : "user", old: "rahasia pemilik" })] };
+      return { text: "Siap." };
+    });
+    const owner = a.h.memory.forProfile("asisten", false);
+    owner.add("user", "pref: catatan=rahasia pemilik");
+    owner.add("profile", "rahasia pemilik di profile");
+    a.h.memory.forUser("budi").add("user", "pref: kota=Bogor");
+    await a.chat("usr:budi", "lupakan itu");
+    await a.chat("usr:budi", "hapus yang di profil");
+    expect(outs[0]).toContain("tidak ditemukan");
+    expect(outs[1]).toContain("tidak tersedia di mode ini");
+    expect(owner.entries("user")).toEqual(["pref: catatan=rahasia pemilik"]);
+    expect(owner.entries("profile")).toEqual(["rahasia pemilik di profile"]);
+    expect(a.h.memory.forUser("budi").entries("user")).toEqual(["pref: kota=Bogor"]);
+    expect(p.reqs[0].tools.map((t) => t.name)).not.toContain("memory_add");
+    const { BUILTIN } = await import("../src/profiles.ts");
+    for (const name of ["memory_learn", "memory_remove"]) expect(BUILTIN.grup.tools).not.toContain(name);
   });
 
   test("jawaban langsung atas pertanyaan preferensi bisa dipelajari", async () => {
@@ -724,7 +770,7 @@ describe("asisten", () => {
       const learned = req.messages.slice(userIndex + 1).some((message) => message.role === "tool" && message.name === "memory_learn");
       if (!learned && text.includes("Atur reminder meeting.")) return { text: "Berapa menit sebelum meeting kamu ingin diingatkan?" };
       if (!learned && text.includes("15 menit")) {
-        return { toolCalls: [call("memory_learn", { kind: "preference", key: "reminder_lead", value: "15 menit", evidence: "15 menit" })] };
+        return { toolCalls: [call("memory_learn", { key: "reminder_lead", value: "15 menit", evidence: "15 menit" })] };
       }
       return { text: "Siap." };
     });
