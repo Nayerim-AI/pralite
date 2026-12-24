@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
-import { fmtTokens, fmtUsd } from "@/components/format";
+import { fmtTokens, fmtUsd, fmtWhen } from "@/components/format";
 import { Column, Columns } from "@/components/layout";
 import { Badge, Card, EmptyState, ErrorBanner, SectionLabel } from "@/components/ui";
 import { useApi } from "@/hooks/useApi";
@@ -21,6 +21,8 @@ export default function UsageScreen() {
     enabled: !!api,
   });
 
+  const quota = useQuery({ queryKey: ["usage-quota", server?.id], queryFn: () => api!.usageQuota(), enabled: !!api });
+
   const totals = data?.totals;
   const totalTokens =
     (totals?.tokens_in ?? 0) +
@@ -36,7 +38,7 @@ export default function UsageScreen() {
       style={styles.screen}
       contentContainerStyle={styles.content}
       refreshControl={
-        <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={colors.accent} />
+        <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); void quota.refetch(); }} tintColor={colors.accent} />
       }
     >
       <View style={styles.periodRow}>
@@ -48,6 +50,37 @@ export default function UsageScreen() {
       </View>
 
       {error ? <ErrorBanner message={error.message} onRetry={() => void refetch()} /> : null}
+
+      {quota.data?.providers.length ? (
+        <>
+          <SectionLabel>Sisa Kuota</SectionLabel>
+          {quota.data.providers.map((q) => (
+            <Card key={q.provider}>
+              <Text style={styles.title}>{q.name}</Text>
+              {q.meters.map((m) => {
+                const color = m.used >= 100 ? colors.danger : m.used >= 80 ? colors.warn : colors.accent;
+                return (
+                  <View key={m.label} style={styles.quotaRow}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.dim}>
+                        {m.label}
+                        {m.resetsAt ? ` · reset ${fmtWhen(m.resetsAt)}` : ""}
+                      </Text>
+                      <Text style={[styles.cost, { color }]}>{m.used >= 100 ? "habis" : `sisa ${100 - m.used}%`}</Text>
+                    </View>
+                    <View style={styles.quotaTrack}>
+                      <View style={[styles.barFill, { width: `${m.used}%`, backgroundColor: color }]} />
+                    </View>
+                  </View>
+                );
+              })}
+              {q.note ? <Text style={styles.dim}>{q.note}</Text> : null}
+              {q.error ? <Text style={styles.warn}>{q.error}</Text> : null}
+              {q.pausedUntil ? <Text style={styles.warn}>Tidak dipakai sampai {fmtWhen(q.pausedUntil)} (login ditolak atau batasnya tercapai)</Text> : null}
+            </Card>
+          ))}
+        </>
+      ) : null}
 
       <Card>
         <View style={styles.rowBetween}>
@@ -141,6 +174,9 @@ const styles = StyleSheet.create({
   title: { color: colors.text, fontSize: 13, fontWeight: "600", flex: 1 },
   cost: { color: colors.accent, fontSize: 13, fontWeight: "700" },
   dim: { color: colors.textDim, fontSize: 11 },
+  warn: { color: colors.warn, fontSize: 12 },
+  quotaRow: { gap: 4, marginTop: spacing.xs },
+  quotaTrack: { height: 6, backgroundColor: colors.surfaceElevated, borderRadius: radii.full, overflow: "hidden" },
   chart: { gap: 8 },
   barRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   barDay: { color: colors.textMuted, fontSize: 11, width: 42 },

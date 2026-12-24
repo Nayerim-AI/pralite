@@ -15,6 +15,14 @@ export interface ChatgptAuth {
   model?: string;
 }
 
+/** server Ollama yang dipakai; `key` hanya untuk Ollama Cloud */
+export interface OllamaAuth {
+  url: string;
+  key?: string;
+  /** model default (diganti lewat provider.ollama.model atau pilihan model di dashboard) */
+  model: string;
+}
+
 export interface GatewayPinAuth {
   hash: string;
   salt: string;
@@ -26,6 +34,7 @@ export interface AuthData {
   gatewayPin?: GatewayPinAuth;
   chatgpt?: ChatgptAuth;
   opencodeGo?: { key: string };
+  ollama?: OllamaAuth;
   /** opsional; default pakai profil OAuth `ant auth login` */
   claude?: { apiKey?: string };
   /** key pencarian & baca web, diisi dari dashboard (lihat web-keys.ts) */

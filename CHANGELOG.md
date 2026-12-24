@@ -7,16 +7,20 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ## [Belum dirilis]
 
 ### Ditambahkan
+- **Ollama Cloud sebagai provider.** Isi API key-nya (atau alamat server Ollama sendiri) di dashboard, aplikasi Android, atau `pralite login ollama`; modelnya langsung bisa dipilih. Kalau tidak dipilih, Ollama jadi cadangan terakhir saat provider lain gagal.
+- **Sisa kuota langganan** (OpenCode Go: 5 jam, minggu, bulan; Ollama Cloud: kredit) di halaman pemakaian, aplikasi Android, `pralite usage`, `/usage` di Telegram, dan `/usage` baru di Discord. Bisa juga tanya asisten "cek usage" atau "sisa kuota berapa?".
 - **Asisten bisa mengecek server sendiri.** "cek pralite", "kenapa layanan X mati?", atau "server aman?" langsung dijawab di chat dari status layanan, log, jadwal, docker, RAM, dan disk, tanpa membuat goal dan tanpa tombol konfirmasi. Hanya membaca; token dan password di log disensor; tidak tersedia di grup, profile *pribadi*, atau profile yang delegasinya dimatikan. Status layanan butuh systemd (Linux).
 - **Tugas ringan.** Delegasi kecil seperti "restart nginx" dikerjakan sekali jalan tanpa dipecah jadi banyak langkah, dan hasilnya langsung jadi jawaban. Tugas yang menulis kode atau punya perintah cek tetap diperiksa reviewer. Bisa juga dipilih sendiri: centang *tugas ringan* di form dashboard, `/goal ukuran:ringan` di Discord, atau `pralite goal add ... --ringan`.
 - Bilang "udah cukup" atau "batalin" ke asisten benar-benar menghentikan goal. Temuan yang sudah ada tetap dikirim sebagai rangkuman.
 - Goal yang macet menunjukkan apa yang sudah ketemu, lalu bertanya dengan tiga pilihan: *Cukup, pakai temuan yang ada*, *Coba lagi*, atau *Batalkan*.
 
 ### Diubah
+- Biaya OpenCode Go sekarang terisi (harga daftar yang dilaporkan OpenCode) dan dihitung sebagai langganan, bukan "biaya ditagih". Goal yang memakai batas biaya (`budget_usd`) dengan OpenCode Go jadi ikut dihitung.
 - **Penalaran model disimpan antar langkah** (ChatGPT dan OpenCode Go). Dulu dibuang setiap kali agen memakai tool, jadi model harus berpikir lagi dari awal di langkah berikutnya. SubQ di OpenCode Go sekarang memakai Responses API supaya ini bisa. Kalau server menolaknya, Pralite otomatis mengirim seperti dulu.
 - Goal dipecah jadi langkah sesedikit mungkin (paling banyak 6, dulu 2–8), tanpa langkah terpisah untuk mendata, mencatat, atau menulis laporan.
 
 ### Diperbaiki
+- Aplikasi Android: total biaya, token, grafik harian, dan biaya per model di halaman pemakaian tidak lagi selalu $0.
 - Goal yang kehabisan langkah tidak lagi mengulang dari nol sampai tiga kali: menjelang batas, agen disuruh menyimpulkan temuannya, dan percobaan berikutnya melanjutkan yang tersisa. Kalau mentok lagi, goal langsung bertanya ke kamu.
 - Agen tidak lagi cepat lupa isi file atau log yang baru dibacanya. Output lama dulu dipangkas setelah 6 hasil tool, seberapa pun kecilnya, sehingga agen berulang kali mengambilnya lagi; sekarang yang terbaru tetap diingat sampai kira-kira 24.000 token (`memory.stubKeepTokens`), dan riwayat baru diringkas di 64.000 token (dulu 40.000).
 - Model yang sudah dihentikan provider tidak lagi membuat goal dan chat langsung gagal: Pralite memakai model default provider itu (atau provider berikutnya) dan mengabarimu supaya memilih model baru.

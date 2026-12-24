@@ -12,7 +12,7 @@
  *   Pesan diteruskan lewat outbox DB asisten; balasannya dikirim balik ke thread oleh proses ini.
  * - Perintah = slash command Discord (didaftarkan otomatis saat bot online), di channel itu, thread milik bot, atau DM:
  *     /goal judul:<…> [kriteria:<…>] [profile:<…>]    /status    /pause [id]    /resume [id]    /instruksi teks:<…> [id]
- *     /chat [judul]    /new    /followup [sekarang:<fu_id>]    /model [pilihan] [goal]    /whatsnew    /help
+ *     /chat [judul]    /new    /followup [sekarang:<fu_id>]    /model [pilihan] [goal]    /usage [hari]    /whatsnew    /help
  * - Hanya user di `discord.allowUsers` yang boleh memberi perintah/ngobrol: perintah = akses agen
  *   (yang bisa menjalankan shell di mesin ini).
  *
@@ -65,6 +65,7 @@ export const SLASH_COMMANDS = [
   { name: "instruksi", description: "Beri arahan ke goal", options: [opt("teks", "instruksinya", true), opt("id", "ID goal (kosongkan di thread goal)")] },
   { name: "followup", description: "Follow-up pending, atau jalankan satu sekarang", options: [opt("sekarang", "ID follow-up yang dijalankan sekarang")] },
   { name: "model", description: "Daftar / ganti model default atau model satu goal", options: [opt("pilihan", "provider/model, auto, atau default"), opt("goal", "ID goal (kalau khusus satu goal)")] },
+  { name: "usage", description: "Pemakaian, biaya & sisa kuota model", options: [opt("hari", "rentang hari (default 1)")] },
   { name: "whatsnew", description: "Yang baru di versi Pralite ini" },
   { name: "help", description: "Daftar perintah Pralite" },
 ].map((c) => ({ type: 1, ...c }));
@@ -374,6 +375,7 @@ export class Discord {
       case "instruksi": return `i ${opts.id ? `${opts.id} ` : ""}${opts.teks ?? ""}`;
       case "followup": return opts.sekarang ? `fu now ${opts.sekarang}` : "fu";
       case "model": return opts.goal ? `model goal ${opts.goal} ${opts.pilihan ?? "default"}` : `model ${opts.pilihan ?? ""}`;
+      case "usage": return `usage ${opts.hari ?? ""}`;
       default: return name;
     }
   }
@@ -532,6 +534,10 @@ ${ok ? "✅ dikonfirmasi" : "❌ dibatalkan"} oleh <@${userId}>`.slice(0, 1990);
         const r = h.goals.instruct(id, t.join(" "));
         return ended(r) ?? (r.mode === "answer" ? "💬 jawaban diteruskan ke agen, goal dilanjutkan" : r.mode === "inject" ? "📨 instruksi dikirim ke run yang sedang jalan" : `📨 instruksi jadi bead \`${r.bead}\`, goal dilanjutkan`);
       }
+      case "usage": {
+        const { usageSummary } = await import("../providers/quota.ts");
+        return usageSummary(h, Number(/\d+/.exec(args[0] ?? "")?.[0] ?? 1));
+      }
       case "whatsnew":
       case "baru": {
         const { whatsNew, whatsNewText } = await import("../whatsnew.ts");
@@ -560,6 +566,7 @@ ${ok ? "✅ dikonfirmasi" : "❌ dibatalkan"} oleh <@${userId}>`.slice(0, 1990);
           "`/followup` — follow-up pending · `/followup sekarang:<fu_id>` — jalankan sekarang",
           "`/instruksi teks [id]` — beri arahan ke goal (di thread goal cukup tulis biasa)",
           "`/model` — daftar · `/model pilihan:<provider/model>` · `/model pilihan:<provider/model|default> goal:<id>`",
+          "`/usage [hari]` — pemakaian, biaya & sisa kuota model",
           "`/whatsnew` — yang baru di versi Pralite ini",
         ].join("\n");
     }

@@ -22,14 +22,29 @@ import type {
   ModelsResponse,
   OverviewResponse,
   ProviderLoginsResponse,
+  QuotaResponse,
   RunMessageRecord,
   ServerProfile,
   StateResponse,
   UsageReportResponse,
+  UsageTotals,
   WaLimitsPatch,
   WebKeyId,
   WebKeysResponse,
 } from "./types";
+
+/** nama kolom di laporan server (tin/tout/cost) → nama yang dipakai layar */
+const usageTotals = (t: any): UsageTotals => ({
+  calls: t.calls,
+  tokens_in: t.tin,
+  tokens_out: t.tout,
+  tokens_cache_read: t.tcr,
+  tokens_cache_write: t.tcw,
+  cost_usd: t.cost,
+  billed_usd: t.costBilled,
+  equiv_usd: t.costSubscription,
+  saved_usd: t.savings,
+});
 
 export class ApiError extends Error {
   constructor(
@@ -140,7 +155,7 @@ export class PraliteApiClient {
   }
 
   overview(): Promise<OverviewResponse> {
-    return this.request<OverviewResponse>("/api/overview");
+    return this.request<any>("/api/overview").then((r): OverviewResponse => ({ ...r, usage: r.usage ? usageTotals(r.usage) : null }));
   }
 
   state(): Promise<StateResponse> {
@@ -152,7 +167,24 @@ export class PraliteApiClient {
   }
 
   usageReport(days = 7): Promise<UsageReportResponse> {
-    return this.request<UsageReportResponse>(`/api/usage/report?days=${days}`);
+    return this.request<any>(`/api/usage/report?days=${days}`).then((r): UsageReportResponse => {
+      const byDay = new Map<string, { day: string; cost_usd: number; tokens: number }>((r.dayList ?? []).map((day: string) => [day, { day, cost_usd: 0, tokens: 0 }]));
+      for (const d of r.daily ?? []) {
+        const row = byDay.get(d.day);
+        if (row) { row.cost_usd += d.cost; row.tokens += d.tokens; }
+      }
+      return {
+        days: r.days,
+        totals: usageTotals(r.totals),
+        byDay: [...byDay.values()],
+        byModel: (r.byModel ?? []).map((m: any) => ({ model: `${m.provider}/${m.model}`, calls: m.calls, cost_usd: m.cost, tokens: m.tin + m.tout + m.tcr + m.tcw })),
+      };
+    });
+  }
+
+  /** sisa kuota langganan per provider; server lama belum punya → null */
+  usageQuota(): Promise<QuotaResponse | null> {
+    return this.request<QuotaResponse>("/api/usage/quota").catch(() => null);
   }
 
   models(refresh = false): Promise<ModelsResponse> {

@@ -1,5 +1,5 @@
 // Pralite — halaman "pemakaian" (token, biaya, riwayat per model) & blok "koneksi" di halaman sistem.
-// Data: /api/usage/report, /api/usage/runs, /api/usage/runs/:source/:id, /api/channels, /api/channels/sessions/:id
+// Data: /api/usage/report, /api/usage/quota, /api/usage/runs, /api/usage/runs/:source/:id, /api/channels, /api/channels/sessions/:id
 
 const fmt = new Intl.NumberFormat("id-ID");
 const short = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1).replace(".", ",") + " jt" : n >= 1e3 ? Math.round(n / 1e3) + "rb" : String(Math.round(n)));
@@ -47,6 +47,7 @@ export function createUsageController({ get, api, esc, toast }) {
   const U = { days: Number(localStorage.getItem("pralite.usage.days") || 7), source: "all", metric: "tokens", tab: "ringkasan", model: "" };
   let report = null;
   let runs = [];
+  let quota = null; // sisa kuota per provider (dibaca dari providernya, jadi dimuat terpisah supaya halaman tidak menunggu)
   const dlg = document.getElementById("usagePage");
   const cdlg = document.getElementById("connPage");
   const shown = (el) => !el.closest(".hidden") && !el.classList.contains("hidden");
@@ -60,6 +61,11 @@ export function createUsageController({ get, api, esc, toast }) {
   async function loadUsage() {
     const body = dlg.querySelector(".u-body");
     body.setAttribute("aria-busy", "true");
+    get("/api/usage/quota").then((r) => {
+      quota = r.providers ?? [];
+      const box = dlg.querySelector(".u-quota");
+      if (box) box.outerHTML = quotaHtml();
+    }, () => {});
     try {
       const q = `days=${U.days}&source=${encodeURIComponent(U.source)}`;
       [report, runs] = await Promise.all([get(`/api/usage/report?${q}`), get(`/api/usage/runs?${q}&limit=200`)]);
@@ -91,19 +97,31 @@ export function createUsageController({ get, api, esc, toast }) {
     if (um) um.onchange = (ev) => { U.model = ev.target.value; renderUsage(); };
   }
 
+  function quotaHtml() {
+    if (!quota?.length) return `<div class="u-quota"></div>`;
+    const meter = (m) => {
+      const left = 100 - m.used;
+      return `<div class="u-q ${left <= 0 ? "err" : left <= 20 ? "warn" : ""}"><div class="u-q-h"><span>${esc(m.label)}</span><b>${left <= 0 ? "habis" : `sisa ${left}%`}</b></div>
+        <div class="u-q-bar" role="meter" aria-label="${esc(m.label)} terpakai" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${m.used}"><i style="width:${m.used}%"></i></div>
+        ${m.resetsAt ? `<div class="u-q-s">reset ${dt(m.resetsAt)}</div>` : ""}</div>`;
+    };
+    return `<div class="u-quota"><div class="lbl">SISA KUOTA</div><div class="u-tiles">${quota.map((q) => `<div class="u-tile"><div class="l">${esc(q.name)}</div>${q.meters.map(meter).join("")}
+      ${q.note ? `<div class="s">${esc(q.note)}</div>` : ""}${q.error ? `<div class="s u-q-err">⚠ ${esc(q.error)}</div>` : ""}${q.pausedUntil ? `<div class="s u-q-err">⏸ tidak dipakai sampai ${dt(q.pausedUntil)} (login ditolak atau batasnya tercapai)</div>` : ""}</div>`).join("")}</div></div>`;
+  }
+
   function summaryHtml() {
     const r = report;
     const t = r.totals;
-    if (!t.calls) return `<p class="muted u-empty">Belum ada panggilan model dalam ${r.days === 1 ? "24 jam" : `${r.days} hari`} terakhir.</p>`;
+    if (!t.calls) return `${quotaHtml()}<p class="muted u-empty">Belum ada panggilan model dalam ${r.days === 1 ? "24 jam" : `${r.days} hari`} terakhir.</p>`;
     const tiles = [
       ["total token", short(tot(t)), `${fmt.format(t.calls)} panggilan · ${fmt.format(t.runs)} run`],
       ["cache hit", pct(t.hitRate), `baca ${short(t.tcr)} · tulis ${short(t.tcw)}`],
       ["hemat dari cache", usd(t.savings), "dibanding tanpa prompt caching"],
       ["biaya ditagih", usd(t.costBilled), "provider bayar per token"],
-      ["langganan (setara API)", usd(t.costSubscription), "Claude Code / ChatGPT, tidak ditagih per token"],
+      ["langganan (setara API)", usd(t.costSubscription), "ChatGPT, Claude Code, OpenCode Go, Ollama"],
       ["latensi rata-rata", t.avgLatencyMs ? `${(t.avgLatencyMs / 1000).toFixed(1)} dtk` : "—", "per panggilan"],
     ];
-    return `<div class="u-tiles">${tiles.map(([l, v, s]) => `<div class="u-tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("")}</div>
+    return `${quotaHtml()}<div class="u-tiles">${tiles.map(([l, v, s]) => `<div class="u-tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("")}</div>
       ${chartHtml()}
       <div class="lbl">PER MODEL</div>
       ${modelTable()}
@@ -111,7 +129,7 @@ export function createUsageController({ get, api, esc, toast }) {
         <div><div class="lbl">PER JENIS PEKERJAAN</div>${kindTable()}</div>
         <div><div class="lbl">PER SUMBER</div>${sourceTable()}</div>
       </div>
-      <p class="muted small">Biaya provider langganan dihitung dengan harga API (tabel <code>pricing</code> di config) supaya bisa dibandingkan; uang yang benar-benar keluar hanya "biaya ditagih". Hari dihitung di zona waktu ${esc(r.tz ?? "server")}.</p>`;
+      <p class="muted small">Biaya provider langganan dihitung dengan harga API (tabel <code>pricing</code> di config, atau yang dilaporkan providernya) supaya bisa dibandingkan; uang yang benar-benar keluar hanya "biaya ditagih". Hari dihitung di zona waktu ${esc(r.tz ?? "server")}.</p>`;
   }
 
   function chartHtml() {

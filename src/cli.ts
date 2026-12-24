@@ -34,13 +34,15 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite login chatgpt                     Sign in with ChatGPT (pakai ChatGPT plan)
   pralite login opencode-go [--key K]       simpan API key OpenCode Go (atau env OPENCODE_API_KEY)
            [--from-opencode]                ambil key dari ~/.local/share/opencode/auth.json
+  pralite login ollama [--key K]            Ollama Cloud dengan API key (dari ollama.com/settings/keys)
+           [--url http://...:11434]         atau Ollama di server sendiri, tanpa key
   pralite login claude                      OAuth Claude Console (menjalankan: ant auth login)
            [--key sk-ant-...]               atau simpan API key Anthropic
   claude auth login --claudeai              login resmi untuk provider claude-code
   pralite login discord --key <bot-token>   bot Discord (atau env DISCORD_BOT_TOKEN)
   pralite login telegram --key <bot-token>  bot Telegram untuk asisten (atau env TELEGRAM_BOT_TOKEN)
   pralite login whatsapp --phone <nomor-bot>   tautkan nomor WhatsApp (sekunder!) untuk asisten via kode pairing
-  pralite logout chatgpt | claude | discord | telegram | whatsapp
+  pralite logout chatgpt | ollama | claude | discord | telegram | whatsapp
   pralite pin [set [PIN] | clear | status]  atur PIN login dashboard (6–12 digit)
   pralite user [list | add <id> [--name N] [--role member|collaborator|owner] [--groups g1,g2] [--no-personal] [--goals] [--url URL] | update <id> ... | rotate <id> | revoke <id> | delete <id>]
   pralite pair [--url https://...] [--cf-id ID --cf-secret SEC]  cetak URI pairing mobile untuk owner
@@ -58,7 +60,7 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite goal profile <id> <profile>
 
   pralite profile list | show <nama>        profile (bawaan + ~/.pralite/profiles/<nama>/profile.json)
-  pralite usage [--days 1] [--source S] [--runs N]  token, cache hit, biaya per model/sumber (workspace + asisten), riwayat run
+  pralite usage [--days 1] [--source S] [--runs N]  token, cache hit, biaya per model/sumber (workspace + asisten), sisa kuota, riwayat run
 
   pralite assistant                         asisten pribadi (Telegram + reminder + delegasi), proses terpisah
   pralite chat ["pesan"]                    ngobrol dengan asisten dari terminal (tanpa argumen: mode interaktif)
@@ -288,6 +290,15 @@ async function main() {
       store.update((d) => ((d.opencodeGo = { key: key! }), stampLogin(d, "opencode-go")));
       return console.log("✓ key OpenCode Go disimpan di", cfg.authFile);
     }
+    if (sub === "ollama") {
+      const { connectOllama } = await import("./providers/ollama.ts");
+      const raw = o.url ?? o.key ?? prompt("API key Ollama Cloud, atau alamat server Ollama (mis. http://127.0.0.1:11434):") ?? "";
+      if (!raw.trim()) throw new Error("alamat / key kosong");
+      const r = await connectOllama(raw, store.read().ollama);
+      store.update((d) => ((d.ollama = r.auth), stampLogin(d, "ollama")));
+      if (r.warning) console.log(`⚠ ${r.warning}`);
+      return console.log(`✓ Ollama tersambung ke ${r.auth.url}. Model default: ${cfg.provider.ollama.model || r.auth.model} (ganti: pralite model ollama/<model>)`);
+    }
     if (sub === "claude") return loginClaude();
     if (sub === "discord") {
       const token = o.key ?? prompt("Token bot Discord:") ?? "";
@@ -364,6 +375,7 @@ async function main() {
   }
   if (cmd === "assistant" || cmd === "chat") return runAssistant(cmd);
   if (cmd === "logout" && sub === "chatgpt") return (await logoutChatgpt(store), console.log("✓ logout"));
+  if (cmd === "logout" && sub === "ollama") return (store.update((d) => delete d.ollama), console.log("✓ logout ollama"));
   if (cmd === "logout" && sub === "discord") return (store.update((d) => delete d.discord), console.log("✓ logout discord"));
   if (cmd === "logout" && sub === "claude") {
     store.update((d) => delete d.claude);
@@ -494,7 +506,7 @@ async function main() {
     }
     console.log(`default: ${h.state().effort ?? "ikut masing-masing provider"}`);
     const pc = cfg.provider;
-    return console.log(`provider: claude=${pc.claude.effort} · claude-code=${pc.claudeCode.effort ?? "-"} · chatgpt=${pc.chatgpt.effort ?? "-"} · opencode-go=${pc.opencodeGo.effort ?? "-"}`);
+    return console.log(`provider: claude=${pc.claude.effort} · claude-code=${pc.claudeCode.effort ?? "-"} · chatgpt=${pc.chatgpt.effort ?? "-"} · opencode-go=${pc.opencodeGo.effort ?? "-"} · ollama=${pc.ollama.effort ?? "-"}`);
   }
 
   if (cmd === "model") {
@@ -665,8 +677,11 @@ async function main() {
 
   if (cmd === "usage") {
     const { usageReport, usageText, usageRuns, shortNum } = await import("./usage.ts");
+    const { providerQuotas, quotaText } = await import("./providers/quota.ts");
     const r = usageReport(h, { days: Number(o.days ?? 1), source: o.source });
     console.log(usageText(r));
+    const quota = quotaText(await providerQuotas(h), cfg.timezone);
+    if (quota) console.log(`\n⏳ Sisa kuota:\n${quota}\n`);
     if (r.byKind.length) console.table(r.byKind.map((k) => ({ jenis: k.kind, tujuan: k.purpose, panggilan: k.calls, token: shortNum(k.tokens), usd: k.cost.toFixed(4) })));
     if (o.runs) console.table(usageRuns(h, { days: Number(o.days ?? 1), source: o.source, limit: Number(o.runs) || 20 }).map((x) => ({ waktu: x.last_at.slice(0, 16), sumber: x.source, jenis: x.kind, model: `${x.provider}/${x.model}`, panggilan: x.calls, token: shortNum(x.tin + x.tout + x.tcr + x.tcw), usd: x.cost.toFixed(4) })));
     const u = h.usageSince(Date.now() - Number(o.days ?? 1) * 864e5);

@@ -86,7 +86,7 @@ export async function doctor(cfg: Config, opts: { configError?: string; online?:
         add("fail", `provider ${p.name}`, String(e?.message ?? e).slice(0, 200));
       }
     }
-    if (!anyOk) add("fail", "provider", "tidak ada provider yang bisa dipakai — pralite login chatgpt | opencode-go | claude");
+    if (!anyOk) add("fail", "provider", "tidak ada provider yang bisa dipakai — pralite login chatgpt | opencode-go | ollama | claude");
   }
 
   // program pendukung
