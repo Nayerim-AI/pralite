@@ -1217,11 +1217,14 @@ describe("grup observe & rangkuman", () => {
     // gagal dekripsi (stub=2) → tercatat di events; reaction & secretEncryptedMessage tidak tercatat sebagai error
     const errs: any[] = [];
     a.h.bus.on((ev) => { if (ev.type === "whatsapp.error") errs.push(ev.data); });
-    await w.handle({ key: { remoteJid: G, participant: "100@lid", id: "stub1" }, messageStubType: 2, messageTimestamp: Math.floor(Date.now() / 1000) });
+    await w.handle({ key: { remoteJid: G, participant: "100@lid", id: "stub1" }, messageStubType: 2, messageStubParameters: ["No SenderKey for 100"], pushName: "Helen", messageTimestamp: Math.floor(Date.now() / 1000) });
     await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, { message: { reactionMessage: { text: "👍" } } }));
     await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, { message: { secretEncryptedMessage: {} } }));
     expect(errs).toHaveLength(1);
     expect(errs[0].error).toContain("stub=2");
+    expect(errs[0].error).toContain("No SenderKey");
+    expect(errs[0].from).toBe("100");
+    expect(errs[0].name).toBe("Helen");
 
     // mention kosong (@Asisten saja) sambil me-reply pesan orang lain tetap dijawab
     await w.handle(msg({ remoteJid: G, participant: "100@lid" }, undefined, {
