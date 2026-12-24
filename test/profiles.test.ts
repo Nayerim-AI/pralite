@@ -243,7 +243,7 @@ describe("memori 3 lapis", () => {
 // ---------------------------------------------------------------- fase 2
 describe("hemat token worker", () => {
   test("output tool lama dipangkas per batch; prefix stabil antar-langkah; recall mengembalikan isi lengkap", async () => {
-    const cfg = ws({ memory: { stubKeepTools: 2, stubBatchTokens: 1000, compactTokens: 1e9 } as any });
+    const cfg = ws({ memory: { stubKeepTools: 2, stubKeepTokens: 0, stubBatchTokens: 1000, compactTokens: 1e9 } as any });
     writeFileSync(join(cfg.workspace, "big.txt"), "baris\n".repeat(2000));
     let i = 0;
     const p = new Scripted(() => (++i <= 6 ? { toolCalls: [call("read_file", { path: "big.txt", limit: 300 })] } : { text: "selesai" }));
@@ -269,6 +269,24 @@ describe("hemat token worker", () => {
     const full = await recall.run({ ref }, { cfg, db: h.db, runId: r.runId } as any);
     expect(full.length).toBeGreaterThan(1000);
     expect(full).toContain("baris");
+  });
+
+  test("banyak output kecil tidak dipangkas selama masih muat di stubKeepTokens", async () => {
+    const run = async (stubKeepTokens: number) => {
+      const cfg = ws({ memory: { stubKeepTools: 2, stubKeepTokens, stubBatchTokens: 500, compactTokens: 1e9 } as any });
+      writeFileSync(join(cfg.workspace, "a.txt"), "baris\n".repeat(200));
+      let i = 0;
+      // tiga tool sekaligus per langkah: 2 pesan tool terakhir belum mencakup satu langkah pun
+      const read = () => call("read_file", { path: "a.txt" });
+      const p = new Scripted(() => (++i <= 4 ? { toolCalls: [read(), read(), read()] } : { text: "selesai" }));
+      await (await import("../src/agent/loop.ts")).runAgent(harness(cfg, p), { kind: "work", toolset: "work", system: "s", prompt: "baca" });
+      return p.reqs.at(-1)!.messages.filter((m) => m.role === "tool" && m.content.includes("recall(")).length;
+    };
+    expect(await run(0)).toBeGreaterThan(6);
+    expect(await run(1e6)).toBe(0);
+    const some = await run(2000);
+    expect(some).toBeGreaterThan(0);
+    expect(some).toBeLessThan(await run(0));
   });
 
   test("compaction pakai batas absolut & model murah provider", async () => {

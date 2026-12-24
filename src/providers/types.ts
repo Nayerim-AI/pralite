@@ -97,7 +97,8 @@ export interface Provider {
   supportsImages?(model?: string): boolean | Promise<boolean>;
 }
 
-export type ProviderErrorKind = "auth" | "limit" | "transient" | "fatal";
+/** model = model yang dipilih sudah dihentikan / tidak dikenal provider (login-nya sendiri baik-baik saja) */
+export type ProviderErrorKind = "auth" | "limit" | "transient" | "model" | "fatal";
 
 export class ProviderError extends Error {
   constructor(message: string, readonly kind: ProviderErrorKind, readonly provider?: string) {
@@ -121,7 +122,13 @@ export function isNetworkError(e: any): boolean {
   return (e.name === "TypeError" || e.name === "SyntaxError" || e.name === "Error" || e.name === "DOMException") && NET_TEXT.test(msg);
 }
 
-export function classifyHttp(status: number): ProviderErrorKind {
+/** pesan provider yang berarti nama modelnya yang bermasalah, bukan isi permintaannya */
+const MODEL_GONE =
+  /ModelDeprecated|ModelNotFound|model_not_found|(unknown|invalid) model\b|model:? ['"`]?[\w./:-]+['"`]? (?:(?:is|was|has been) )?(?:deprecated|retired|not found|not available|no longer (?:available|supported)|does not exist)|['"`][\w./:-]+['"`] model is not supported/i;
+export const isModelGone = (status: number, body = "") => status === 410 || ((status === 400 || status === 404) && MODEL_GONE.test(body));
+
+export function classifyHttp(status: number, body = ""): ProviderErrorKind {
+  if (isModelGone(status, body)) return "model";
   if (status === 401 || status === 403) return "auth";
   if (status === 429 || status === 402) return "limit";
   if (status >= 500 || status === 408) return "transient";

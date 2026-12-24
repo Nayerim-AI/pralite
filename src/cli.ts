@@ -51,7 +51,8 @@ const HELP = `pralite ${VERSION} — agent harness ringan
   pralite providers                       status provider & model
 
   pralite goal add "<judul>" [--criteria ".."] [--check "<cmd>"] [--budget N] [--budget-usd X]
-           [--profile coder|reviewer|researcher|ops|<nama>] [--run]
+           [--profile coder|reviewer|researcher|ops|<nama>] [--ringan] [--run]
+           --ringan: langsung dikerjakan sekali jalan, tanpa dipecah jadi langkah-langkah
   pralite goal run <id>                     jalankan goal di foreground (tanpa server)
   pralite goal list | pause <id> | resume <id> | cancel <id> [alasan] | budget <id> <token> [--budget-usd X]
   pralite goal profile <id> <profile>
@@ -107,6 +108,7 @@ const { values: o, positionals: a } = parseArgs({
     target: { type: "string" },
     limit: { type: "string" },
     run: { type: "boolean" },
+    ringan: { type: "boolean" },
     status: { type: "string" },
     in: { type: "string" },
     script: { type: "string" },
@@ -616,6 +618,7 @@ async function main() {
       const g = h.goals.create({
         title, criteria: o.criteria, check_cmd: o.check, profile: o.profile,
         budget_tokens: o.budget ? Number(o.budget) : undefined, budget_usd: o["budget-usd"] ? Number(o["budget-usd"]) : undefined,
+        light: o.ringan,
       });
       console.log(`✓ goal ${g.id} (epic ${g.epic_id}, profile ${g.profile}) dibuat.`);
       if (o.run) return runForeground(h, g.id);

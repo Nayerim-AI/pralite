@@ -12,7 +12,7 @@ import { runShell } from "./agent/tools.ts";
 import { hasilPath } from "./notebook.ts";
 import type { Bead, Beads } from "./beads.ts";
 import type { DB } from "./db.ts";
-import { now, shortId } from "./db.ts";
+import { kvGet, kvSet, now, shortId } from "./db.ts";
 import type { Harness } from "./harness.ts";
 import { contextBudget, fitTokens } from "./memory.ts";
 import { HANDOFF } from "./agent/tools.ts";
@@ -132,14 +132,75 @@ export function answerQuestion(db: DB, beads: Beads, emit: Emit, goalId: string,
   return { bead, question: q };
 }
 
+/** pilihan jawaban untuk pertanyaan otomatis (goal macet); teksnya dikenali lagi saat user menjawab */
+export const STUCK_OPTIONS = { finish: "Cukup, pakai temuan yang ada", retry: "Coba lagi", cancel: "Batalkan" } as const;
+
+/** jawaban atas pertanyaan otomatis yang berarti goal diakhiri, bukan dilanjutkan */
+export function stuckChoice(question: string | null | undefined, answer: string): "finish" | "cancel" | null {
+  if (parseQuestion(question)?.source !== "auto") return null;
+  const t = answer.trim().toLowerCase();
+  return t === STUCK_OPTIONS.finish.toLowerCase() ? "finish" : t === STUCK_OPTIONS.cancel.toLowerCase() ? "cancel" : null;
+}
+
+/** label epic: tugas ringan = satu langkah, tanpa perencanaan (lihat Goals.create) */
+export const LIGHT_LABEL = "ringan";
+
+/** temuan yang sudah ada di langkah-langkah goal: hasil langkah selesai + catatan terakhir langkah yang belum */
+export function goalFindings(kids: Bead[]): string {
+  return kids
+    .map((b) => {
+      if (b.status === "closed") return b.close_reason?.trim() ? `• ${b.title}: ${b.close_reason.trim()}` : "";
+      // catatan harness ("run … gagal", "gagal/macet 3x") bukan temuan
+      const notes = (b.notes ?? "").split(/\n(?=\[\d{4}-)/).map((l) => l.replace(/^\[[^\]]+\]\s*/, "").trim()).filter((l) => l && !/^(run \S+ gagal|gagal\/macet \d+x|❓ menunggu jawaban|jawaban user:|dibuka lagi setelah)/.test(l));
+      return notes.length ? `• ${b.title} (belum selesai): ${notes.slice(-3).join(" ")}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+/**
+ * Akhiri goal sekarang juga: langkah tersisa ditutup, follow-up & pertanyaan dibuang. Final, tidak dibangunkan lagi.
+ * - cancel → dibatalkan
+ * - finish → user sudah cukup: ditandai selesai dengan temuan yang ada (tanpa temuan sama sekali = dibatalkan)
+ * Hanya butuh DB, jadi bisa dipakai dari proses lain: run yang sedang jalan dihentikan watcher proses pemiliknya.
+ */
+export function endGoal(db: DB, beads: Beads, emit: Emit, id: string, how: "cancel" | "finish", reason?: string): "done" | "cancelled" {
+  const g = db.query("SELECT status, epic_id FROM goals WHERE id=?").get(id) as { status: string; epic_id: string } | null;
+  if (!g) throw new Error(`goal ${id} tidak ada`);
+  if (g.status === "done" || g.status === "cancelled") throw new Error(`goal ${id} sudah ${g.status === "done" ? "selesai" : "dibatalkan"}`);
+  beads.reloadIfChanged();
+  const kids = beads.children(g.epic_id);
+  const found = how === "finish" ? goalFindings(kids) : "";
+  const status = found ? "done" : "cancelled";
+  const why = reason?.trim() || (how === "finish" ? "user merasa cukup" : "dibatalkan user");
+  const result = found ? `Dihentikan user sebelum semua langkah selesai. Temuan sejauh ini:\n${found}` : null;
+  db.query("UPDATE goals SET status=?, result=COALESCE(?,result), last_error=?, question=NULL, wake_at=NULL, updated_at=? WHERE id=?")
+    .run(status, result, found ? null : why, now(), id);
+  emit("goal.status", { goal_id: id }, { status, ...(result ? { result } : { last_error: why }) });
+  db.query("UPDATE followups SET status='cancelled' WHERE goal_id=? AND status='pending'").run(id);
+  const close = found ? `dihentikan: ${why}` : `goal dibatalkan: ${why}`;
+  for (const b of kids) if (b.status !== "closed") beads.close(b.id, close);
+  if (beads.get(g.epic_id)?.status !== "closed") beads.close(g.epic_id, close);
+  emit(found ? "goal.finished_early" : "goal.cancelled", { goal_id: id, bead_id: g.epic_id }, { reason: why });
+  return status;
+}
+
 /** pertanyaan otomatis saat semua langkah tersisa terblokir tanpa pertanyaan dari agen */
-export function autoQuestionText(blocked: Bead[]): string {
+export function autoQuestionText(blocked: Bead[], found = ""): string {
   const lines = blocked.slice(0, 3).map((b) => {
     const note = (b.notes ?? "").split("\n").filter(Boolean).pop()?.replace(/^\[[^\]]+\]\s*/, "") ?? "";
     return `• "${b.title}"${note ? ` — ${note.slice(0, 300)}` : ""}`;
   });
-  return `Agen berhenti karena langkah berikut terblokir:\n${lines.join("\n")}\nMau dilanjutkan bagaimana? (beri arahan, info yang kurang, atau bilang lewati/batalkan)`;
+  return `Agen berhenti karena langkah berikut terblokir:\n${lines.join("\n")}${found ? `\n\nYang sudah ketemu:\n${found.length > 700 ? `${found.slice(0, 700).trimEnd()}…` : found}\n` : ""}\nMau dilanjutkan bagaimana? (pilih, atau tulis arahan/info yang kurang)`;
 }
+
+/** batas langkah satu run tugas ringan */
+const LIGHT_STEPS = 25;
+/** run yang mentok batas langkah cukup diulang sekali; setelah itu tanya user, bukan membakar token lagi */
+const MAX_STEP_LIMITED = 2;
+const STEP_LIMITED = /^batas \d+ langkah tercapai/;
+/** catatan harness saat bead ditahan karena gagal berulang (di baris terakhir catatannya) */
+const GAVE_UP = /gagal\/macet \d+x[^\n]*$/;
 
 export class Goals {
   private loops = new Map<string, Promise<void>>();
@@ -163,13 +224,16 @@ export class Goals {
     profile?: string;
     origin?: string;
     model?: string;
+    /** tugas ringan: langsung dikerjakan sebagai satu langkah, tanpa perencanaan */
+    light?: boolean;
   }): Goal {
     const id = shortId("goal");
     // salah diagnosis "bead_close tidak tersedia" dari run lama jangan sampai jadi larangan di kriteria goal baru
     const criteria = scrubToolMisfire(input.criteria?.trim() ?? "") || input.title;
     const profile = loadProfile(this.h.cfg, input.profile || this.h.cfg.goal.defaultProfile);
     if (profile.mode !== "worker") throw new Error(`profile "${profile.name}" bukan profile worker`);
-    const epic = this.h.beads.create({ title: input.title, description: `Goal ${id}\nKriteria selesai:\n${criteria}`, issue_type: "epic", priority: 1, labels: ["goal"] });
+    const epic = this.h.beads.create({ title: input.title, description: `Goal ${id}\nKriteria selesai:\n${criteria}`, issue_type: "epic", priority: 1, labels: input.light ? ["goal", LIGHT_LABEL] : ["goal"] });
+    if (input.light) this.h.beads.create({ title: input.title, description: criteria === input.title ? "" : criteria, parent: epic.id, priority: 1 });
     this.h.db
       .query("INSERT INTO goals (id,title,criteria,check_cmd,status,epic_id,budget_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
       .run(id, input.title, criteria, input.check_cmd ?? null, input.status ?? "active", epic.id, input.budget_tokens ?? profile.budgetTokens ?? this.h.cfg.goal.defaultBudgetTokens, now(), now());
@@ -205,18 +269,24 @@ export class Goals {
    * Final — goal yang dibatalkan tidak dibangunkan lagi oleh watcher/scheduler dan tidak bisa dilanjutkan.
    */
   cancel(id: string, reason?: string) {
-    const g = this.get(id);
-    if (!g) throw new Error(`goal ${id} tidak ada`);
-    if (g.status === "done" || g.status === "cancelled") throw new Error(`goal ${id} sudah ${g.status === "done" ? "selesai" : "dibatalkan"}`);
-    const why = reason?.trim() || "dibatalkan user";
-    this.setStatus(id, "cancelled", { last_error: why });
+    return this.end(id, "cancel", reason);
+  }
+
+  /** User merasa cukup: hentikan sekarang dan tandai selesai dengan temuan yang sudah ada. */
+  finish(id: string, reason?: string) {
+    return this.end(id, "finish", reason);
+  }
+
+  private end(id: string, how: "cancel" | "finish", reason?: string) {
+    endGoal(this.h.db, this.h.beads, (t, r, d) => this.h.bus.emit(t, r, d), id, how, reason);
+    this.h.inbox.delete(id);
     for (const r of this.h.db.query("SELECT id FROM runs WHERE goal_id=? AND status='running'").all(id) as any[]) this.h.aborts.get(r.id)?.abort("cancelled");
-    for (const f of this.h.followups.pending(id)) this.h.followups.cancel(f.id);
-    const close = `goal dibatalkan: ${why}`;
-    for (const b of this.h.beads.children(g.epic_id)) if (b.status !== "closed") this.h.beads.close(b.id, close);
-    if (this.h.beads.get(g.epic_id)?.status !== "closed") this.h.beads.close(g.epic_id, close);
-    this.h.bus.emit("goal.cancelled", { goal_id: id, bead_id: g.epic_id }, { reason: why });
     return this.get(id)!;
+  }
+
+  /** tugas ringan (satu langkah, tanpa perencanaan) */
+  isLight(g: Pick<Goal, "epic_id">) {
+    return !!this.h.beads.get(g.epic_id)?.labels?.includes(LIGHT_LABEL);
   }
 
   private mustOpen(id: string) {
@@ -255,6 +325,8 @@ export class Goals {
 
   instruct(id: string, text: string) {
     const g = this.mustOpen(id);
+    const end = stuckChoice(g.question, text);
+    if (end) return { mode: end, status: this.end(id, end).status };
     // ada pertanyaan terbuka → instruksi ini jawabannya: bead yang menunggu dibuka lagi, goal dilanjutkan
     const ans = answerQuestion(this.h.db, this.h.beads, (t, r, d) => this.h.bus.emit(t, r, d), id, text);
     if (ans) {
@@ -452,6 +524,12 @@ export class Goals {
       // mis. butuh izin yang dilarang goal) → tetap dievaluasi; temuan itu masuk laporan sebagai tindak lanjut
       const sideOnly = kids.some((b) => b.status !== "closed") && kids.every((b) => b.status === "closed" || (b.status === "blocked" && this.sideFinding(b, g.epic_id)));
       if (kids.every((b) => b.status === "closed") || (sideOnly && !h.followups.pending(id).length)) {
+        // tugas ringan: hasil langkahnya langsung jadi jawaban. Kode & goal ber-check_cmd tetap diperiksa.
+        if (this.isLight(g) && !g.check_cmd && g.profile !== "coder") {
+          h.beads.close(g.epic_id, "goal tercapai");
+          const closed = kids.filter((b) => b.status === "closed");
+          return this.setStatus(id, "done", { result: closed.length === 1 ? closed[0].close_reason || closed[0].title : goalFindings(closed) });
+        }
         const done = await this.evaluate(g);
         if (done === "stop") return;
         if (done === "retry") continue;
@@ -476,9 +554,10 @@ export class Goals {
   ensureQuestion(id: string): GoalQuestion | null {
     const g = this.get(id);
     if (!g || parseQuestion(g.question)) return parseQuestion(g?.question);
-    const blocked = this.h.beads.children(g.epic_id).filter((b) => b.status === "blocked" && !this.sideFinding(b, g.epic_id));
+    const kids = this.h.beads.children(g.epic_id);
+    const blocked = kids.filter((b) => b.status === "blocked" && !this.sideFinding(b, g.epic_id));
     if (!blocked.length) return null;
-    return this.ask(id, { text: autoQuestionText(blocked), bead_id: blocked[0].id, source: "auto" });
+    return this.ask(id, { text: autoQuestionText(blocked, goalFindings(kids.filter((b) => b.status === "closed" || GAVE_UP.test(b.notes ?? "")))), options: Object.values(STUCK_OPTIONS), bead_id: blocked[0].id, source: "auto" });
   }
 
   /** Bead temuan sampingan worker: dibuat dengan discovered_from bead lain di epic ini (bukan kekurangan dari reviewer). */
@@ -488,7 +567,7 @@ export class Goals {
 
   /**
    * true kalau loop harus berhenti: run diabort user, atau provider bermasalah.
-   * - belum login / ditolak (auth) → paused, perlu tindakan user
+   * - belum login / ditolak (auth), atau model dihentikan tanpa pengganti (model) → paused, perlu tindakan user
    * - kena limit / gangguan sesaat → waiting + dibangunkan otomatis (wake_at); run-nya ditandai interrupted
    *   supaya tidak dihitung sebagai kegagalan bead dan dilanjutkan dari titik terakhir
    */
@@ -510,6 +589,12 @@ export class Goals {
     const kind = r.errorKind ?? (/belum login|login dulu|Tidak ada provider|HTTP 40[13]/i.test(r.error ?? "") ? "auth" : undefined);
     if (kind === "auth") {
       this.setStatus(g.id, "paused", { last_error: `provider belum login / ditolak: ${r.error} — login dulu, lalu klik lanjutkan` });
+      return true;
+    }
+    if (kind === "model") {
+      // bukan salah langkahnya: jangan dihitung gagal, lanjut dari titik terakhir setelah user memilih model
+      this.h.db.query("UPDATE runs SET status='interrupted' WHERE id=? AND status='failed'").run(r.runId);
+      this.setStatus(g.id, "paused", { last_error: `model yang dipilih sudah tidak tersedia: ${(r.error ?? "").slice(0, 300)} — pilih model lain, lalu klik lanjutkan` });
       return true;
     }
     if (kind === "limit" || kind === "transient") {
@@ -553,7 +638,8 @@ export class Goals {
       ...this.prompt("plan", g),
       resumeRunId: this.resumable(g.id, null, "plan"),
       prompt:
-        "Pecah goal ini menjadi 2–8 bead konkret dengan bead_create. Setiap bead: judul jelas + deskripsi berisi kriteria selesai yang bisa diverifikasi. " +
+        "Pecah goal ini menjadi bead dengan bead_create, SESEDIKIT mungkin: 1 bead kalau bisa dikerjakan sekali jalan, paling banyak 6. " +
+        "Jangan membuat bead terpisah untuk mendata, mencatat, memverifikasi, atau menulis laporan — itu bagian dari bead yang mengerjakannya (laporan akhir ditulis pemeriksa). Setiap bead: judul jelas + deskripsi berisi kriteria selesai yang bisa diverifikasi. " +
         "Atur urutan dengan blocked_by (pakai id dari hasil bead_create sebelumnya). Boleh baca file workspace untuk memahami konteks. JANGAN mengerjakan tugasnya sekarang. Akhiri dengan ringkasan rencana.",
       maxSteps: 25,
     });
@@ -561,14 +647,23 @@ export class Goals {
 
   private async work(g: Goal, bead: Bead): Promise<RunResult | undefined> {
     const h = this.h;
-    const failures = (h.db.query("SELECT COUNT(*) n FROM runs WHERE bead_id=? AND kind='work' AND status IN ('failed','stalled')").get(bead.id) as any).n;
-    if (failures >= h.cfg.watcher.maxRetriesPerBead) {
+    // kegagalan sebelum bead terakhir ditahan tidak dihitung lagi: bead yang dibuka lagi (user menjawab "coba lagi",
+    // kartu digeser di kanban) dapat jatah percobaan baru, bukan langsung ditahan dengan pertanyaan yang sama
+    const gaveUp = `bead:gaveup:${bead.id}`;
+    const fails = h.db.query("SELECT error FROM runs WHERE bead_id=? AND kind='work' AND status IN ('failed','stalled') AND started_at > ? ORDER BY started_at")
+      .all(bead.id, kvGet(h.db, gaveUp) ?? "") as { error: string | null }[];
+    const failures = fails.length;
+    const stepLimited = fails.filter((x) => STEP_LIMITED.test(x.error ?? "")).length;
+    if (failures >= h.cfg.watcher.maxRetriesPerBead || stepLimited >= MAX_STEP_LIMITED) {
+      h.db.query("UPDATE runs SET status='failed' WHERE bead_id=? AND kind='work' AND status='stalled'").run(bead.id);
+      kvSet(h.db, gaveUp, now());
       h.beads.update(bead.id, { status: "blocked", note: `gagal/macet ${failures}x — butuh bantuan user` });
       h.bus.emit("bead.gave_up", { goal_id: g.id, bead_id: bead.id }, { failures });
       return;
     }
     if (bead.status !== "in_progress") h.beads.update(bead.id, { status: "in_progress", assignee: "agent" });
     const resume = this.resumable(g.id, bead.id, "work");
+    const light = this.isLight(g);
     const r = await runAgent(h, {
       kind: "work",
       toolset: "work",
@@ -580,9 +675,14 @@ export class Goals {
       prompt: resume
         ? ""
         : `Kerjakan bead ${bead.id}: "${bead.title}".\n${bead.description ?? ""}\n\n` +
+          (failures ? `Percobaan sebelumnya berhenti: ${fails[failures - 1].error ?? "-"}. Jangan mulai dari nol: baca catatan bead, kerjakan yang tersisa saja, lewati yang tidak wajib.\n` : "") +
+          (light
+            ? "Ini tugas ringan: langsung ke intinya dengan langkah sesedikit mungkin. Tanpa file laporan atau catatan inventaris kecuali diminta. Begitu jawabannya cukup, berhenti menggali dan panggil bead_close: `reason` = jawaban lengkap untuk user (kesimpulan dulu, lalu angka/bukti singkat dan saran), karena teks itu yang dikirim ke user.\n"
+            : "") +
           "Kerjakan sampai selesai dan verifikasi hasilnya. Selesai → bead_close dengan ringkasan & bukti + handoff (catatan serah-terima untuk bead berikutnya). " +
           "Butuh keputusan/info dari user → ask_user (pertanyaan jelas + pilihan kalau ada), lalu akhiri giliranmu. Tidak bisa lanjut karena hal lain → bead_update status=blocked + alasan. Harus menunggu sesuatu → followup_schedule(block_bead=true). " +
           "Kalau menemukan pekerjaan lain di luar bead ini, buat bead baru dengan discovered_from. Temuan di luar kriteria goal atau yang melanggar batasannya (mis. goal read-only tapi temuan butuh perubahan/restart) jangan dikerjakan: cukup bead_update status=blocked dengan alasan — goal tetap bisa selesai tanpanya dan temuan itu masuk laporan.",
+      ...(light ? { maxSteps: Math.min(LIGHT_STEPS, h.cfg.goal.maxStepsPerRun) } : {}),
     });
     const after = h.beads.get(bead.id);
     if (r.status === "done" && after?.status === "in_progress") {

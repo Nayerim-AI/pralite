@@ -12,6 +12,7 @@ export * from "./types.ts";
  * Failover: pakai provider pertama yang punya kredensial. Kalau error auth/limit
  * (mis. limit 5 jam ChatGPT habis), pindah ke provider berikutnya.
  * Error transient di-retry dengan backoff.
+ * Model yang sudah dihentikan provider diganti model default provider itu, lalu provider berikutnya.
  */
 /** Pilihan model: "provider/model" (mis. "chatgpt/gpt-6.2-sol", "opencode-go/kimi-k3"). */
 export interface ModelPick {
@@ -26,16 +27,21 @@ export function parsePick(s?: string | null): ModelPick | undefined {
 }
 export const pickToString = (p?: ModelPick) => (p ? `${p.provider}${p.model ? "/" + p.model : ""}` : null);
 
+/** model yang ditolak karena dihentikan tidak dicoba lagi selama ini (memilihnya ulang menghapus catatannya) */
+const GONE_MS = 6 * 3600_000;
+
 export class FailoverProvider implements Provider {
   readonly name = "failover";
   private cooldown = new Map<string, number>();
+  /** "provider/model" yang ditolak karena sudah dihentikan → sampai kapan dilewati */
+  private gone = new Map<string, number>();
   /** pilihan default global (dashboard / CLI / Discord) */
   preferred?: ModelPick;
   /** effort default global (dashboard / CLI); kosong = effort masing-masing provider */
   effort?: Effort;
   private modelCache = new Map<string, { at: number; list: string[] }>();
   /** kabar ke harness (event bus): provider ditolak login / dilewati karena gangguan */
-  onEvent?: (type: "provider.auth_failed" | "provider.failover", data: Record<string, unknown>) => void;
+  onEvent?: (type: "provider.auth_failed" | "provider.failover" | "provider.model_gone", data: Record<string, unknown>) => void;
   /** loginAt: waktu login terakhir provider (auth.json) — login baru menggugurkan jeda & cache daftar model lama */
   constructor(private chain: Provider[], private retries = 3, private cooldownMs = 15 * 60_000, private loginAt?: (provider: string) => number) {}
 
@@ -59,7 +65,15 @@ export class FailoverProvider implements Provider {
   }
   /** model yang dipakai provider p untuk pilihan ini */
   modelFor(p: Provider, prefer = this.preferred) {
-    return prefer?.provider === p.name && prefer.model ? prefer.model : p.model;
+    return this.pickModel(p, prefer);
+  }
+  private isGone(p: Provider, model: string) {
+    return (this.gone.get(`${p.name}/${model}`) ?? 0) > Date.now();
+  }
+  /** model pertama yang masih hidup: model murah (kalau diminta) → pilihan user → default provider */
+  private pickModel(p: Provider, prefer?: ModelPick, cheap = false): string {
+    const want = [cheap ? p.cheapModel : undefined, prefer?.provider === p.name ? prefer.model : undefined].filter((m): m is string => !!m);
+    return want.find((m) => !this.isGone(p, m)) ?? p.model;
   }
   /** validasi apakah provider pada pilihan model terdaftar */
   validatePick(pick?: ModelPick) {
@@ -67,6 +81,7 @@ export class FailoverProvider implements Provider {
   }
   setPreferred(pick?: ModelPick) {
     this.validatePick(pick);
+    if (pick?.model) this.gone.delete(`${pick.provider}/${pick.model}`); // user sengaja memilihnya: coba lagi
     this.preferred = pick;
   }
   /** daftar model per provider yang login (cache 10 menit) */
@@ -118,9 +133,7 @@ export class FailoverProvider implements Provider {
     const p = this.usable(prefer)[0];
     if (!p) return false;
     if (!p.supportsImages) return true;
-    const cheap = opts.purpose && opts.purpose !== "main" && !opts.explicit;
-    const model = cheap && p.cheapModel ? p.cheapModel : this.modelFor(p, prefer);
-    return p.supportsImages(model);
+    return p.supportsImages(this.pickModel(p, prefer, !!opts.purpose && opts.purpose !== "main" && !opts.explicit));
   }
 
   /**
@@ -133,14 +146,15 @@ export class FailoverProvider implements Provider {
     opts: { purpose?: "main" | "summarize" | "classify"; explicit?: boolean } = {},
   ): Promise<ChatResponse & { provider: string; model: string }> {
     const list = this.usable(prefer);
-    const cheap = opts.purpose && opts.purpose !== "main" && !opts.explicit;
+    const cheap = !!opts.purpose && opts.purpose !== "main" && !opts.explicit;
     if (!list.length) throw new ProviderError("Tidak ada provider yang tersedia. Jalankan pralite login chatgpt | opencode-go | claude, atau cek instalasi Claude Code.", "auth");
     let lastErr: unknown;
-    for (const p of list) {
+    for (let at = 0; at < list.length; at++) {
+      const p = list[at]!;
       const retries = p.handlesRetries ? 0 : this.retries;
+      const model = this.pickModel(p, prefer, cheap);
       for (let attempt = 0; attempt <= retries; attempt++) {
         try {
-          const model = cheap && p.cheapModel ? p.cheapModel : this.modelFor(p, prefer);
           const effort = req.effort ?? this.effort;
           const r = await p.chat(model === p.model && effort === req.effort ? req : { ...req, model, effort });
           return { ...r, provider: p.name, model: r.model ?? model };
@@ -156,13 +170,21 @@ export class FailoverProvider implements Provider {
           break;
         }
       }
-      const kind = (lastErr as ProviderError)?.kind;
+      const kind = lastErr instanceof ProviderError ? lastErr.kind : undefined;
       if (kind === "limit" || kind === "auth") this.cooldown.set(p.name, Date.now() + this.cooldownMs);
       const error = String((lastErr as any)?.message ?? lastErr).slice(0, 300);
+      if (kind === "model") {
+        this.gone.set(`${p.name}/${model}`, Date.now() + GONE_MS);
+        const sub = this.pickModel(p, prefer, cheap);
+        const next = sub !== model && !this.isGone(p, sub) ? { p, model: sub } : list[at + 1] && { p: list[at + 1]!, model: this.pickModel(list[at + 1]!, prefer, cheap) };
+        try { this.onEvent?.("provider.model_gone", { provider: p.name, model, to: next ? `${next.p.name}/${next.model}` : null, error }); } catch {}
+        if (next?.p === p) at--; // provider yang sama, model penggantinya
+        continue;
+      }
       try {
         if (kind === "auth") this.onEvent?.("provider.auth_failed", { provider: p.name, error });
         if (kind === "auth" || kind === "limit" || kind === "transient") {
-          const next = list[list.indexOf(p) + 1];
+          const next = list[at + 1];
           this.onEvent?.("provider.failover", { from: p.name, to: next?.name ?? null, kind, error });
         }
       } catch {}

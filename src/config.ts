@@ -150,6 +150,8 @@ export interface Config {
     compactTokens: number;
     /** output tool lebih tua dari N pesan tool terakhir boleh dipangkas jadi stub */
     stubKeepTools: number;
+    /** … asal output yang lebih baru darinya sudah ≥ ini (token): banyak output kecil tidak cepat hilang dari ingatan agen */
+    stubKeepTokens: number;
     /** pangkas per batch: baru jalan kalau output yang bisa dipangkas sudah ≥ ini (token) */
     stubBatchTokens: number;
     /** jumlah pesan terakhir yang selalu disimpan utuh saat compaction */
@@ -229,9 +231,10 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
     contextTokens: 128_000,
     alloc: { system: 0.1, memory: 0.05, brief: 0.15, history: 0.7 },
     compactAt: 0.85,
-    compactTokens: 40_000,
+    compactTokens: 64_000,
     stubKeepTools: 6,
-    stubBatchTokens: 6_000,
+    stubKeepTokens: 24_000,
+    stubBatchTokens: 12_000,
     keepRecent: 8,
   },
   watcher: { heartbeatMs: 5_000, stallMs: 180_000, llmStallMs: 900_000, tickMs: 5_000, leaseMs: 30_000, maxRetriesPerBead: 3 },

@@ -415,6 +415,8 @@ dialog::backdrop { background: var(--backdrop-dim); }
 .newform label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; flex: 1 1 0; min-width: 0; }
 .newform input, .newform textarea, .newform select { color: var(--text); width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
 .newform select { text-overflow: ellipsis; }
+.newform label.chk { flex-direction: row; align-items: center; gap: 8px; flex: none; }
+.newform label.chk input { width: auto; flex: none; margin: 0; }
 .newform .row { flex-wrap: nowrap; align-items: stretch; }
 .newform .hint { font-size: 11px; color: var(--muted); margin-top: -4px; }
 #newDlg { overflow-x: hidden; }

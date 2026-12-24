@@ -64,7 +64,7 @@ export class OpencodeGoProvider implements Provider {
    */
   static classify(status: number, body: string) {
     if (status === 400 && /model_rejected_request|upstream_error/.test(body)) return "transient" as const;
-    return classifyHttp(status);
+    return classifyHttp(status, body);
   }
 
   private key() {

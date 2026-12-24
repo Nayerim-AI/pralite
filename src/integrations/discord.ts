@@ -56,7 +56,7 @@ const STR = 3;
 const opt = (name: string, description: string, required = false) => ({ type: STR, name, description, required });
 /** slash command yang didaftarkan ke Discord (global: berlaku di server dan DM) */
 export const SLASH_COMMANDS = [
-  { name: "goal", description: "Buat & jalankan goal baru (progresnya di thread goal)", options: [opt("judul", "apa yang harus dikerjakan", true), opt("kriteria", "kriteria selesai"), opt("profile", "worker: coder, researcher, ops, …")] },
+  { name: "goal", description: "Buat & jalankan goal baru (progresnya di thread goal)", options: [opt("judul", "apa yang harus dikerjakan", true), opt("kriteria", "kriteria selesai"), opt("profile", "worker: coder, researcher, ops, …"), { ...opt("ukuran", "ringan = langsung dikerjakan sekali jalan, tanpa dipecah"), choices: [{ name: "ringan", value: "ringan" }, { name: "biasa", value: "biasa" }] }] },
   { name: "chat", description: "Thread baru yang tersambung ke asisten pribadi", options: [opt("judul", "judul thread")] },
   { name: "new", description: "Mulai obrolan baru dengan asisten (di thread chat/DM)" },
   { name: "status", description: "Status goal (di thread goal: goal itu saja)" },
@@ -78,6 +78,10 @@ export interface MsgCtx {
   dm?: boolean;
   link?: ThreadLink;
 }
+
+/** user memilih "cukup" / "batalkan" pada goal yang macet: goal berakhir, bukan dilanjutkan */
+const ended = (r: { mode: string; status?: string }) =>
+  r.mode === "finish" || r.mode === "cancel" ? (r.status === "done" ? "⏹ goal dihentikan, ditandai selesai dengan temuan yang ada" : "🚫 goal dibatalkan") : undefined;
 
 export class Discord {
   private ws?: WebSocket;
@@ -364,7 +368,7 @@ export class Discord {
   /** slash command → baris perintah untuk handle() */
   static commandLine(name: string, opts: Record<string, string>): string {
     switch (name) {
-      case "goal": return `goal ${opts.profile ? `@${opts.profile} ` : ""}${opts.judul ?? ""}${opts.kriteria ? ` | ${opts.kriteria}` : ""}`;
+      case "goal": return `goal ${opts.ukuran === "ringan" ? "--ringan " : ""}${opts.profile ? `@${opts.profile} ` : ""}${opts.judul ?? ""}${opts.kriteria ? ` | ${opts.kriteria}` : ""}`;
       case "chat": return `chat ${opts.judul ?? ""}`;
       case "pause": case "resume": return `${name} ${opts.id ?? ""}`;
       case "instruksi": return `i ${opts.id ? `${opts.id} ` : ""}${opts.teks ?? ""}`;
@@ -425,7 +429,7 @@ ${ok ? "✅ dikonfirmasi" : "❌ dibatalkan"} oleh <@${userId}>`.slice(0, 1990);
     if (!this.h.cfg.discord.allowUsers.includes(author.id)) return ctx.dm ? `⛔ Belum diizinkan. Tambahkan ID Anda (\`${author.id}\`) ke \`discord.allowUsers\`.` : undefined;
     if (ctx.link?.kind === "goal") {
       const r = this.h.goals.instruct(ctx.link.goal, text);
-      return r.mode === "answer" ? "💬 jawaban diteruskan ke agen, goal dilanjutkan" : r.mode === "inject" ? "📨 diteruskan ke agen yang sedang jalan" : `📨 jadi langkah baru \`${r.bead}\`, goal dilanjutkan`;
+      return ended(r) ?? (r.mode === "answer" ? "💬 jawaban diteruskan ke agen, goal dilanjutkan" : r.mode === "inject" ? "📨 diteruskan ke agen yang sedang jalan" : `📨 jadi langkah baru \`${r.bead}\`, goal dilanjutkan`);
     }
     const label = ctx.dm ? `DM ${author.global_name ?? author.username ?? author.id}` : `# ${this.threadName(ctx.channelId)}`;
     return this.toAssistant(ctx.channelId, text, label);
@@ -450,9 +454,11 @@ ${ok ? "✅ dikonfirmasi" : "❌ dibatalkan"} oleh <@${userId}>`.slice(0, 1990);
     switch (cmd.toLowerCase()) {
       case "goal": {
         if (!rest) return "Pakai: `/goal judul:<judul> kriteria:<kriteria selesai>`";
-        const pm = /^@([\w-]+)\s+/.exec(rest);
-        const [title, criteria] = rest.slice(pm ? pm[0].length : 0).split("|").map((s) => s.trim());
-        const g = h.goals.create({ title, criteria: criteria || undefined, profile: pm?.[1] });
+        const light = /^--ringan\s+/.exec(rest);
+        const spec = rest.slice(light?.[0].length ?? 0);
+        const pm = /^@([\w-]+)\s+/.exec(spec);
+        const [title, criteria] = spec.slice(pm ? pm[0].length : 0).split("|").map((s) => s.trim());
+        const g = h.goals.create({ title, criteria: criteria || undefined, profile: pm?.[1], light: !!light });
         void h.goals.start(g.id);
         const threaded = h.cfg.discord.notify && h.cfg.discord.channelId;
         return `🚀 Goal \`${g.id}\` (${g.profile}) dibuat dan mulai dikerjakan: **${title}**${threaded ? " — progresnya di thread goal ini" : ""}`;
@@ -524,7 +530,7 @@ ${ok ? "✅ dikonfirmasi" : "❌ dibatalkan"} oleh <@${userId}>`.slice(0, 1990);
         if (threadGoal && !h.goals.get(id ?? "")) { t = args; id = threadGoal; }
         if (!id || !t.length) return "Pakai: `/instruksi teks:<instruksi> id:<goal_id>` (di thread goal cukup tulis biasa)";
         const r = h.goals.instruct(id, t.join(" "));
-        return r.mode === "answer" ? "💬 jawaban diteruskan ke agen, goal dilanjutkan" : r.mode === "inject" ? "📨 instruksi dikirim ke run yang sedang jalan" : `📨 instruksi jadi bead \`${r.bead}\`, goal dilanjutkan`;
+        return ended(r) ?? (r.mode === "answer" ? "💬 jawaban diteruskan ke agen, goal dilanjutkan" : r.mode === "inject" ? "📨 instruksi dikirim ke run yang sedang jalan" : `📨 instruksi jadi bead \`${r.bead}\`, goal dilanjutkan`);
       }
       case "whatsnew":
       case "baru": {

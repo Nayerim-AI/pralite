@@ -45,6 +45,15 @@ export interface RunSpec {
   onStart?: (runId: string) => void;
 }
 
+/** sisa langkah saat agen disuruh menyimpulkan, dan sisa langkah saat hanya tool penutup yang tersedia */
+const WRAP_UP_STEPS = 6;
+const WRAP_UP_ONLY = 2;
+const WRAP_UP_TOOLS = new Set(["bead_close", "bead_update", "bead_create", "ask_user"]);
+const wrapUpText = (left: number) =>
+  `[harness] Sisa ${left} langkah. Berhenti menggali dan simpulkan sekarang. ` +
+  "Tugas mencari tahu/mengecek: panggil bead_close dengan temuan yang sudah ada, sebutkan juga apa yang belum sempat dicek. " +
+  "Tugas yang mengubah sesuatu dan memang belum selesai: jangan ditutup — catat yang sudah jadi dan langkah berikutnya lewat bead_update(note) supaya percobaan berikutnya tinggal melanjutkan.";
+
 export interface RunResult {
   runId: string;
   status: "done" | "failed" | "stalled" | "aborted";
@@ -183,21 +192,26 @@ export function account(
 }
 
 /**
- * Pangkas output tool lama PER BATCH: baru jalan kalau output tool yang lebih tua dari
- * `stubKeepTools` pesan tool terakhir sudah ≥ `stubBatchTokens`. Prefix berubah sekali per batch,
- * bukan tiap langkah (stub bergulir tiap langkah = cache hit ≈ 0).
+ * Pangkas output tool lama PER BATCH: baru jalan kalau output tool yang lebih tua dari jendela "masih diingat"
+ * sudah ≥ `stubBatchTokens`. Prefix berubah sekali per batch, bukan tiap langkah (stub bergulir tiap langkah = cache hit ≈ 0).
+ * Jendela itu = `stubKeepTools` pesan tool terakhir DAN minimal `stubKeepTokens` token: model yang memanggil beberapa tool
+ * sekaligus menghabiskan 6 pesan dalam 2–3 langkah, lalu sepertiga langkahnya habis untuk recall output yang baru dibacanya.
  */
 export function maybeStub(h: Harness, runId: string) {
   const cfg = h.cfg.memory;
   const stubBefore = (h.db.query("SELECT stub_before FROM runs WHERE id=?").get(runId) as any)?.stub_before ?? 0;
   const tools = h.db.query("SELECT id, body FROM messages WHERE run_id=? AND compacted=0 AND role='tool' ORDER BY id").all(runId) as { id: number; body: string }[];
   if (tools.length <= cfg.stubKeepTools) return false;
-  const boundary = tools[tools.length - cfg.stubKeepTools].id;
+  const content = (t: { body: string }) => (JSON.parse(t.body) as any).content as string;
+  let from = tools.length;
+  for (let kept = 0; from > 0 && (tools.length - from < cfg.stubKeepTools || kept < cfg.stubKeepTokens); ) kept += estimateTokens(content(tools[--from]));
+  if (from === 0) return false;
+  const boundary = tools[from].id;
   let tokens = 0;
   let n = 0;
   for (const t of tools) {
     if (t.id >= boundary || t.id < stubBefore) continue;
-    const c = (JSON.parse(t.body) as any).content as string;
+    const c = content(t);
     if (c.length > STUB_MIN) { tokens += estimateTokens(c); n++; }
   }
   if (tokens < cfg.stubBatchTokens) return false;
@@ -347,6 +361,10 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     const maxSteps = step + (spec.maxSteps ?? cfg.goal.maxStepsPerRun);
     let misfires = 0;
     const chatOutcomes = spec.kind === "chat" ? new Map<string, "ok" | "empty" | "error">() : undefined;
+    // run bead yang hampir kehabisan langkah disuruh menyimpulkan, supaya temuannya tidak hangus lalu diulang dari nol
+    const wrapUp = spec.kind === "work" && !!spec.beadId && maxSteps - step > 2 * WRAP_UP_STEPS;
+    let wrapped = false;
+    let lastText = "";
     let correctingReply = false;
     // pencarian/halaman web kosong atau diblokir di giliran ini → "pencariannya gagal" itu laporan yang benar
     let webEmpty = false;
@@ -369,6 +387,12 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
         h.inbox.delete(spec.goalId!);
         for (const t of notes) addMessage(h, runId, { role: "user", content: `[instruksi user] ${t}` });
       }
+      const left = maxSteps - step;
+      if (wrapUp && !wrapped && left <= WRAP_UP_STEPS) {
+        wrapped = true;
+        if (h.beads.get(spec.beadId!)?.status === "in_progress") addMessage(h, runId, { role: "user", content: wrapUpText(left) });
+      }
+      const offered = wrapUp && left <= WRAP_UP_ONLY ? tools.filter((t) => WRAP_UP_TOOLS.has(t.def.name)) : tools;
       let system = spec.system;
       if (chatOutcomes) {
         system += CHAT_TOOL_REPORT;
@@ -389,7 +413,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
         system,
         systemStableChars: spec.systemStableChars ?? (chatOutcomes ? spec.system.length : undefined),
         messages: loadMessages(h, runId),
-        tools: tools.map((t) => t.def),
+        tools: offered.map((t) => t.def),
         sessionId: runId,
         signal: controller.signal,
         ...(profile.effort ? { effort: profile.effort } : {}),
@@ -415,6 +439,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
         return finish("done", reply);
       }
       correctingReply = false;
+      if (res.text.trim()) lastText = res.text;
       addMessage(h, runId, { role: "assistant", content: res.text, ...(res.toolCalls.length ? { toolCalls: res.toolCalls } : {}), ...(res.raw ? { raw: res.raw } : {}) });
       h.bus.emit("llm.response", ref, { step, text: res.text.slice(0, 600), tools: res.toolCalls.map((c) => c.name), usage: acc.usage, cost: acc.cost, provider: res.provider, model: res.model });
 
@@ -427,16 +452,18 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
           addMessage(h, runId, { role: "user", content: TOOL_MISFIRE_NUDGE });
           continue;
         }
+        // berhenti untuk mencatat progres karena langkah habis: percobaan berikutnya melanjutkan (lihat Goals.work)
+        if (wrapped && h.beads.get(spec.beadId!)?.status === "in_progress") break;
         return finish("done", res.text);
       }
 
       for (const call of res.toolCalls) {
-        const tool = tools.find((t) => t.def.name === call.name);
+        const tool = offered.find((t) => t.def.name === call.name);
         let out: string;
         let ok = true;
         h.bus.emit("tool.start", ref, { name: call.name, args: call.args.slice(0, 400) });
         try {
-          if (!tool) throw new Error(`tool tidak dikenal: ${call.name}`);
+          if (!tool) throw new Error(offered !== tools && tools.some((t) => t.def.name === call.name) ? `langkah hampir habis: ${call.name} tidak bisa dipakai lagi, tutup bead atau catat progresnya sekarang` : `tool tidak dikenal: ${call.name}`);
           const args = call.args ? JSON.parse(call.args) : {};
           const invalid = validateArgs(tool.def.parameters, args);
           if (invalid) throw new Error(`argumen tidak valid: ${invalid}`);
@@ -465,6 +492,8 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       h.db.query("UPDATE runs SET checkpoint=?, heartbeat_at=? WHERE id=?").run(checkpoint, Date.now(), runId);
       if (ctx.verdict && spec.kind === "review") return finish("done", ctx.verdict.reason);
     }
+    // bead sudah ditutup/ditahan tepat di langkah terakhir → pekerjaannya selesai, bukan gagal
+    if (wrapUp && ["closed", "blocked"].includes(h.beads.get(spec.beadId!)?.status ?? "")) return finish("done", lastText);
     return finish("failed", "", `batas ${spec.maxSteps ?? cfg.goal.maxStepsPerRun} langkah tercapai`);
   } catch (e: any) {
     if (e?.name === "AbortError" || controller.signal.aborted) {

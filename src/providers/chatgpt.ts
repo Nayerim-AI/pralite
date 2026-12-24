@@ -342,7 +342,7 @@ export class ChatgptProvider implements Provider {
     }
     if (!res.ok || !res.body) {
       const t = await res.text();
-      throw new ProviderError(`ChatGPT HTTP ${res.status}: ${t.slice(0, 300)}`, classifyHttp(res.status), this.name);
+      throw new ProviderError(`ChatGPT HTTP ${res.status}: ${t.slice(0, 300)}`, classifyHttp(res.status, t), this.name);
     }
     return parseResponsesStream(res.body, req.onDelta, this.name);
   }

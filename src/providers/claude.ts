@@ -203,6 +203,7 @@ export class ClaudeProvider implements Provider {
     if (e instanceof Anthropic.RateLimitError) return new ProviderError(`Claude rate limit: ${msg}`, "limit", this.name);
     if (e instanceof Anthropic.BadRequestError && /credit balance/i.test(msg)) return new ProviderError(`Claude: kredit API habis — ${msg}`, "limit", this.name);
     if (e instanceof Anthropic.InternalServerError || e instanceof Anthropic.APIConnectionError) return new ProviderError(`Claude: ${msg}`, "transient", this.name);
+    if (e instanceof Anthropic.NotFoundError && /model/i.test(msg)) return new ProviderError(`Claude: ${msg}`, "model", this.name);
     if (e instanceof Anthropic.APIError) return new ProviderError(`Claude HTTP ${e.status}: ${msg}`, "fatal", this.name);
     return new ProviderError(`Claude: ${msg}`, "transient", this.name); // mis. JSON input tool tidak bisa diparse
   }
