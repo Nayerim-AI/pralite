@@ -15,7 +15,7 @@
 import type { Assistant, Button, Notifier } from "../assistant/assistant.ts";
 import { setChannelState } from "../channels.ts";
 import { kvGet, kvSet } from "../db.ts";
-import { usageReport, usageText } from "../usage.ts";
+import { usageSummary } from "../providers/quota.ts";
 import { mdToTelegramHtml, splitMarkdown } from "./tg-format.ts";
 
 /** batas aman per potongan markdown (HTML hasil konversi tetap di bawah 4096 karakter teks) */
@@ -54,7 +54,7 @@ export const BOT_COMMANDS = [
   { command: "today", description: "Agenda & reminder hari ini" },
   { command: "todo", description: "Daftar todo someday" },
   { command: "new", description: "Mulai obrolan baru (reminder & todo tetap)" },
-  { command: "usage", description: "Pemakaian token & biaya model, mis. /usage 7" },
+  { command: "usage", description: "Pemakaian, biaya & sisa kuota model, mis. /usage 7" },
   { command: "whatsnew", description: "Yang baru di versi Pralite ini" },
   { command: "help", description: "Cara pakai asisten" },
 ];
@@ -232,7 +232,7 @@ export class Telegram implements Notifier {
           "• tolong benerin bug login di proyek X",
           "",
           "/today — agenda hari ini · /todo — todo someday · /new — mulai obrolan baru",
-          "/usage [hari] — pemakaian token & biaya model (default 1 hari, mis. /usage 7)",
+          "/usage [hari] — pemakaian, biaya & sisa kuota model (default 1 hari, mis. /usage 7)",
           "/whatsnew — yang baru di versi Pralite ini",
         ].join("\n");
       case "new":
@@ -246,7 +246,7 @@ export class Telegram implements Notifier {
       }
       case "usage": {
         const days = Number(/\d+/.exec(arg)?.[0] ?? 1);
-        return usageText(usageReport(a.h, { days }));
+        return usageSummary(a.h, days);
       }
       case "whatsnew":
       case "baru": {

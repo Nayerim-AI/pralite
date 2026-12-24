@@ -392,7 +392,7 @@ export async function withReasoning(refused: Map<string, number>, model: string,
 }
 
 /** Parser SSE Responses API. `response.completed` satu-satunya tanda sukses. */
-export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onDelta?: (t: string) => void, provider = "chatgpt", model?: string): Promise<ChatResponse> {
+export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onDelta?: (t: string) => void, provider = "chatgpt", model?: string, onUsage?: (raw: any) => void): Promise<ChatResponse> {
   const label = provider === "chatgpt" ? "ChatGPT" : "OpenCode Go";
   const dec = new TextDecoder();
   let buf = "";
@@ -421,6 +421,7 @@ export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onD
         completed = true;
         {
           const u = e.response?.usage ?? {};
+          onUsage?.(u);
           const cached = u.input_tokens_details?.cached_tokens ?? 0;
           usage = { input: Math.max(0, (u.input_tokens ?? 0) - cached), output: u.output_tokens ?? 0, cacheRead: cached, cacheWrite: 0 };
         }

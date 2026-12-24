@@ -4,6 +4,7 @@
  * - chatgpt      : OAuth resmi; alamat callback ditempel user kalau browser-nya di komputer lain.
  * - claude-code  : OAuth langganan lewat CLI `claude`; kode dari halaman Claude ditempel user.
  * - opencode-go, claude (Console) : API key, diuji ke provider sebelum disimpan.
+ * - ollama       : API key Ollama Cloud, atau alamat server sendiri (satu isian, dibedakan dari bentuknya).
  *
  * Kredensial tidak pernah dikirim balik ke browser: status hanya berisi akun / 4 karakter terakhir key.
  */
@@ -12,10 +13,11 @@ import { stampLogin, type AuthStore } from "./auth-store.ts";
 import { logoutChatgpt, startChatgptLogin } from "./chatgpt.ts";
 import { checkAnthropicKey, hasAnthropicCredentials } from "./claude.ts";
 import { claudeCodeStatus, startClaudeCodeLogin, type ClaudeCodeStatus } from "./claude-code.ts";
+import { connectOllama, isOllamaCloud } from "./ollama.ts";
 import { OpencodeGoProvider } from "./opencode-go.ts";
 import { ProviderError } from "./types.ts";
 
-export const LOGIN_PROVIDERS = ["chatgpt", "claude-code", "opencode-go", "claude"] as const;
+export const LOGIN_PROVIDERS = ["chatgpt", "claude-code", "opencode-go", "ollama", "claude"] as const;
 export type LoginProvider = (typeof LOGIN_PROVIDERS)[number];
 
 export interface LoginSession {
@@ -67,6 +69,7 @@ export class ProviderLogins {
       /** untuk test */
       claudeCli?: string;
       anthropicBaseUrl?: string;
+      ollamaCloudUrl?: string;
       startChatgpt?: () => Promise<Pending>;
     } = {},
   ) {}
@@ -95,6 +98,11 @@ export class ProviderLogins {
           if (!cli) return { ...base, method: "oauth", loggedIn: false, editable: false, note: "CLI Claude Code belum terpasang di server" };
           const s = await this.claudeCode(cli);
           return { ...base, method: "oauth", loggedIn: s.loggedIn, account: [s.email, s.plan].filter(Boolean).join(" · ") || undefined };
+        }
+        if (provider === "ollama") {
+          const o = auth.ollama;
+          // tanpa disebut di provider.order pun tetap jadi cadangan terakhir (lihat buildProvider)
+          return { ...base, used: true, method: "key", loggedIn: !!o, canLogout: !!o, account: o ? `${o.key ? `${isOllamaCloud(o.url) ? "Ollama Cloud" : o.url} · key ${tail(o.key)}` : o.url} · ${this.cfg.provider.ollama.model || o.model}` : undefined };
         }
         const env = envKey(provider);
         if (env) return { ...base, method: "key", loggedIn: true, account: `env ${env}`, editable: false, note: `diatur lewat env ${env} di server; ubah di sana` };
@@ -174,6 +182,7 @@ export class ProviderLogins {
 
   /** simpan API key setelah diuji; `warning` = tersimpan tapi belum bisa dipastikan (mis. internet putus) */
   async saveKey(provider: LoginProvider, raw: string): Promise<{ warning?: string }> {
+    if (provider === "ollama") return this.saveOllama(raw);
     if (provider !== "opencode-go" && provider !== "claude") throw new Error(`${provider} tidak memakai API key`);
     const env = envKey(provider);
     if (env) throw new Error(`env ${env} di server mengalahkan key tersimpan — ubah di sana`);
@@ -199,10 +208,25 @@ export class ProviderLogins {
     return { warning };
   }
 
+  private async saveOllama(raw: string): Promise<{ warning?: string }> {
+    if (!KEY_SHAPE.test(raw.trim())) throw new Error("isi API key Ollama Cloud, atau alamat server Ollama (mis. http://127.0.0.1:11434)");
+    let r: Awaited<ReturnType<typeof connectOllama>>;
+    try {
+      r = await connectOllama(raw, this.store.read().ollama, this.opts.ollamaCloudUrl);
+    } catch (e: any) {
+      if (e instanceof ProviderError && e.kind === "auth") throw new Error(`key ditolak Ollama Cloud (${String(e.message).slice(0, 160)}) — tidak disimpan`);
+      throw e;
+    }
+    this.store.update((d) => { d.ollama = r.auth; stampLogin(d, "ollama"); });
+    this.changed("ollama", "login");
+    return { warning: r.warning };
+  }
+
   async logout(provider: LoginProvider) {
     this.cancel(provider);
     if (provider === "chatgpt") await logoutChatgpt(this.store);
     else if (provider === "opencode-go") this.store.update((d) => { delete d.opencodeGo; });
+    else if (provider === "ollama") this.store.update((d) => { delete d.ollama; });
     else if (provider === "claude") this.store.update((d) => { delete d.claude; });
     // CLI Claude Code dipakai juga di luar Pralite oleh user OS yang sama
     else throw new Error("logout Claude Code dilakukan di server: claude auth logout");

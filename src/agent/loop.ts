@@ -206,8 +206,10 @@ export function account(
  * Jendela itu = `stubKeepTools` pesan tool terakhir DAN minimal `stubKeepTokens` token: model yang memanggil beberapa tool
  * sekaligus menghabiskan 6 pesan dalam 2–3 langkah, lalu sepertiga langkahnya habis untuk recall output yang baru dibacanya.
  */
-export function maybeStub(h: Harness, runId: string) {
-  const cfg = h.cfg.memory;
+export function maybeStub(h: Harness, runId: string, room?: number) {
+  const m = h.cfg.memory;
+  // konteks sempit (model lokal): ingat lebih sedikit supaya instruksinya tetap muat
+  const cfg = room ? { stubKeepTools: Math.min(m.stubKeepTools, 3), stubKeepTokens: Math.min(m.stubKeepTokens, room / 2), stubBatchTokens: Math.min(m.stubBatchTokens, room / 4) } : m;
   const stubBefore = (h.db.query("SELECT stub_before FROM runs WHERE id=?").get(runId) as any)?.stub_before ?? 0;
   const tools = h.db.query("SELECT id, body FROM messages WHERE run_id=? AND compacted=0 AND role='tool' ORDER BY id").all(runId) as { id: number; body: string }[];
   if (tools.length <= cfg.stubKeepTools) return false;
@@ -236,6 +238,17 @@ export interface ModelChoice {
 }
 
 /**
+ * Jatah history kalau konteks modelnya sempit (`window` token); undefined = tidak perlu dibatasi.
+ * `estimateTokens` (4 karakter per token) meleset ±20% untuk teks Indonesia & JSON, jadi disisihkan bersama jatah jawaban.
+ */
+export function historyRoom(h: Harness, window: number | undefined, overhead: number): number | undefined {
+  if (!window) return undefined;
+  const room = Math.max(1500, Math.floor(window * 0.68) - overhead);
+  return room < historyLimit(h) ? room : undefined;
+}
+const historyLimit = (h: Harness) => Math.min(contextBudget(h.cfg).history * h.cfg.memory.compactAt, h.cfg.memory.compactTokens);
+
+/**
  * Kompaksi history: ringkas pesan lama, simpan lineage, pesan asli tidak dihapus.
  * Batas = min(compactAt × jatah history, compactTokens) → window besar tidak membuat biaya meledak.
  * Meringkas memakai model murah (profile.models.summarize, atau cheapModel provider).
@@ -247,9 +260,10 @@ export async function maybeCompact(
   models: ModelChoice,
   signal?: AbortSignal,
   force?: { keep: number; system?: string },
+  room?: number,
 ) {
   const rows = h.db.query("SELECT id, body FROM messages WHERE run_id=? AND compacted=0 ORDER BY (summary_of IS NULL), id").all(runId) as { id: number; body: string }[];
-  const limit = Math.min(contextBudget(h.cfg).history * h.cfg.memory.compactAt, h.cfg.memory.compactTokens);
+  const limit = room ?? historyLimit(h);
   const rendered = loadMessages(h, runId);
   const used = rendered.reduce((s, m) => s + estimateTokens(JSON.stringify(m)), 0);
   const keep = force?.keep ?? h.cfg.memory.keepRecent;
@@ -265,7 +279,7 @@ export async function maybeCompact(
     return `[user] ${m.content}`;
   }).join("\n");
   const t0 = Date.now();
-  const body = transcript.slice(-Math.min(limit, contextBudget(h.cfg).history) * 4);
+  const body = transcript.slice(-Math.floor(limit) * 4);
   const res = await h.provider.chat(
     {
       system:
@@ -368,6 +382,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
   try {
     let step = (h.db.query("SELECT step FROM runs WHERE id=?").get(runId) as any)?.step ?? 0;
     const maxSteps = step + (spec.maxSteps ?? cfg.goal.maxStepsPerRun);
+    const toolTokens = estimateTokens(JSON.stringify(tools.map((t) => t.def)));
     let misfires = 0;
     const chatOutcomes = spec.kind === "chat" ? new Map<string, "ok" | "empty" | "error">() : undefined;
     // run bead yang hampir kehabisan langkah disuruh menyimpulkan, supaya temuannya tidak hangus lalu diulang dari nol
@@ -388,8 +403,9 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       }
       const goalModel = spec.goalId ? (h.db.query("SELECT model FROM goals WHERE id=?").get(spec.goalId) as any)?.model : null;
       const models: ModelChoice = { main: parsePick(goalModel ?? profile.models?.main), summarize: parsePick(profile.models?.summarize) };
-      maybeStub(h, runId);
-      await maybeCompact(h, runId, spec.goalId, models, controller.signal);
+      const room = historyRoom(h, await h.provider.contextFor(models.main ?? h.provider.preferred), estimateTokens(spec.system) + toolTokens);
+      maybeStub(h, runId, room);
+      await maybeCompact(h, runId, spec.goalId, models, controller.signal, undefined, room);
       // instruksi user yang masuk saat run berjalan
       const notes = spec.goalId ? h.inbox.get(spec.goalId) : undefined;
       if (notes?.length) {

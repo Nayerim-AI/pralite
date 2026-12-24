@@ -144,20 +144,24 @@ describe("laporan pemakaian", () => {
     account(a, r2, undefined, { text: "", toolCalls: [], usage: { input: 10, output: 10 }, provider: "claude-code", model: "claude-haiku-5-5" });
     account(a, r2, undefined, { text: "", toolCalls: [], usage: { input: 5, output: 5 }, provider: "claude-code", model: "claude-haiku-5-5" }, { purpose: "session_summary" });
     const r3 = run(o, "plan");
-    // model tanpa harga: biaya dari provider
+    // model tanpa harga: biaya dari provider; OpenCode Go langganan → tidak masuk tagihan
     account(o, r3, undefined, { text: "", toolCalls: [], usage: { input: 100, output: 100 }, provider: "opencode-go", model: "kimi-k3", costUsd: 0.5 });
+    account(o, r3, undefined, { text: "", toolCalls: [], usage: { input: 100, output: 100 }, provider: "api-berbayar", model: "model-x", costUsd: 0.25 });
 
     const rep = usageReport(h, { days: 7 });
     expect(rep.sources.map((s) => s.id).sort()).toEqual(["assistant", `ws:${h.cfg.workspace.split("/").pop()}`, "ws:lain"].sort());
-    expect(rep.totals.calls).toBe(4);
+    expect(rep.totals.calls).toBe(5);
     expect(rep.totals.runs).toBe(3);
     const sonnet = rep.byModel.find((m) => m.model === "claude-sonnet-5-5")!;
     expect(sonnet.provider).toBe("claude-code");
     expect(sonnet.subscription).toBe(true);
     expect(sonnet.cost).toBeCloseTo((1000 * 2 + 500 * 10 + 9000 * 0.1 + 1000 * 2.5) / 1e6);
     expect(sonnet.savings).toBeGreaterThan(0);
-    expect(rep.byModel.find((m) => m.model === "kimi-k3")!.cost).toBeCloseTo(0.5);
-    expect(rep.totals.costBilled).toBeCloseTo(0.5);
+    const kimi = rep.byModel.find((m) => m.model === "kimi-k3")!;
+    expect(kimi).toMatchObject({ subscription: true, priced: true });
+    expect(kimi.cost).toBeCloseTo(0.5);
+    expect(rep.totals.costBilled).toBeCloseTo(0.25);
+    expect(rep.totals.costSubscription).toBeGreaterThan(0.5);
     expect(rep.byKind.some((k) => k.purpose === "session_summary")).toBe(true);
     expect(rep.daily.length).toBeGreaterThan(0);
     expect(rep.dayList).toHaveLength(7);

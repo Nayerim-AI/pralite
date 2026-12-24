@@ -3,6 +3,7 @@ import { AuthStore } from "./auth-store.ts";
 import { ChatgptProvider } from "./chatgpt.ts";
 import { ClaudeCodeProvider } from "./claude-code.ts";
 import { ClaudeProvider } from "./claude.ts";
+import { OllamaProvider } from "./ollama.ts";
 import { OpencodeGoProvider } from "./opencode-go.ts";
 import { isNetworkError, ProviderError, type ChatRequest, type ChatResponse, type Effort, type Provider } from "./types.ts";
 
@@ -35,6 +36,8 @@ export class FailoverProvider implements Provider {
   private cooldown = new Map<string, number>();
   /** "provider/model" yang ditolak karena sudah dihentikan → sampai kapan dilewati */
   private gone = new Map<string, number>();
+  /** provider yang tidak diminta config: baru muncul di status setelah dihubungkan */
+  optional = new Set<string>();
   /** pilihan default global (dashboard / CLI / Discord) */
   preferred?: ModelPick;
   /** effort default global (dashboard / CLI); kosong = effort masing-masing provider */
@@ -122,7 +125,7 @@ export class FailoverProvider implements Provider {
   }
   status() {
     const a = this.active;
-    return this.chain.map((p) => ({ name: p.name, model: this.modelFor(p), available: p.available(), active: p === a, cooldownUntil: this.coolingUntil(p.name) }));
+    return this.chain.filter((p) => p.available() || !this.optional.has(p.name)).map((p) => ({ name: p.name, model: this.modelFor(p), available: p.available(), active: p === a, cooldownUntil: this.coolingUntil(p.name) }));
   }
 
   /** apakah provider dan model yang akan dipakai mendukung input gambar */
@@ -136,6 +139,12 @@ export class FailoverProvider implements Provider {
     return p.supportsImages(this.pickModel(p, prefer, !!opts.purpose && opts.purpose !== "main" && !opts.explicit));
   }
 
+  /** ukuran konteks model yang akan dipakai, kalau providernya melaporkan (mis. Ollama di server sendiri) */
+  async contextFor(prefer: ModelPick | undefined = this.preferred): Promise<number | undefined> {
+    const p = this.usable(prefer)[0];
+    return p?.contextTokens?.(this.pickModel(p, prefer));
+  }
+
   /**
    * purpose "summarize" | "classify": tanpa pilihan model eksplisit, tiap provider memakai
    * `cheapModel`-nya (kalau ada) — ringkasan tidak memakai model paling mahal.
@@ -147,7 +156,7 @@ export class FailoverProvider implements Provider {
   ): Promise<ChatResponse & { provider: string; model: string }> {
     const list = this.usable(prefer);
     const cheap = !!opts.purpose && opts.purpose !== "main" && !opts.explicit;
-    if (!list.length) throw new ProviderError("Tidak ada provider yang tersedia. Jalankan pralite login chatgpt | opencode-go | claude, atau cek instalasi Claude Code.", "auth");
+    if (!list.length) throw new ProviderError("Tidak ada provider yang tersedia. Jalankan pralite login chatgpt | opencode-go | ollama | claude, atau cek instalasi Claude Code.", "auth");
     let lastErr: unknown;
     for (let at = 0; at < list.length; at++) {
       const p = list[at]!;
@@ -202,8 +211,13 @@ export function buildProvider(cfg: Config, extra: Partial<Record<ProviderName, P
     claude: () =>
       new ClaudeProvider(store, cfg.provider.claude.model, cfg.provider.claude.effort, cfg.provider.claude.fallbacks, undefined, cfg.provider.claude.cheapModel, cfg.provider.claude.cacheTtl),
     "claude-code": () => new ClaudeCodeProvider(cfg.provider.claudeCode.model, cfg.provider.claudeCode.cheapModel, undefined, cfg.provider.claudeCode.effort),
+    ollama: () => new OllamaProvider(store, cfg.provider.ollama, cfg.provider.ollamaCheap),
     mock: () => extra.mock,
   };
-  const chain = cfg.provider.order.map((n) => extra[n] ?? make[n]?.()).filter((p): p is Provider => !!p);
-  return new FailoverProvider(chain, undefined, undefined, (name) => store.read().loginAt?.[name] ?? 0);
+  // Ollama yang sudah dihubungkan tapi tidak disebut di `order` jadi cadangan terakhir: tidak perlu mengubah config & restart
+  const order: ProviderName[] = cfg.provider.order.includes("ollama") ? cfg.provider.order : [...cfg.provider.order, "ollama"];
+  const chain = order.map((n) => extra[n] ?? make[n]?.()).filter((p): p is Provider => !!p);
+  const fp = new FailoverProvider(chain, undefined, undefined, (name) => store.read().loginAt?.[name] ?? 0);
+  if (order !== cfg.provider.order) fp.optional.add("ollama");
+  return fp;
 }

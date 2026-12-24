@@ -1,11 +1,12 @@
 // Pralite — dialog login provider (setara `pralite login …`): ChatGPT & Claude lewat halaman resminya, OpenCode Go &
-// Claude Console lewat API key. Kredensial hanya dikirim ke server Pralite, tidak disimpan di browser.
+// Claude Console lewat API key, Ollama lewat API key atau alamat server. Kredensial hanya dikirim ke server Pralite, tidak disimpan di browser.
 import { $, api, esc, get } from "./util.js";
 
 const INFO = {
   chatgpt: { name: "ChatGPT", desc: "pakai langganan ChatGPT" },
   "claude-code": { name: "Claude (langganan)", desc: "pakai langganan Claude Pro/Max lewat CLI Claude Code" },
   "opencode-go": { name: "OpenCode Go", desc: "API key dari akun OpenCode", keyHint: "API key OpenCode Go" },
+  ollama: { name: "Ollama", desc: "Ollama Cloud, atau server Ollama sendiri", keyHint: "API key Ollama Cloud, atau http://…:11434", label: "API key Ollama Cloud atau alamat server Ollama", verbs: ["hubungkan", "ganti", "putuskan"], address: true },
   claude: { name: "Claude Console", desc: "API key Anthropic, ditagih per token", keyHint: "sk-ant-…" },
 };
 const STEPS = {
@@ -39,7 +40,7 @@ export function createProviderLogin({ dlg, showToast, models }) {
         <form class="prov-form" data-form="finish"><input name="value" aria-label="${esc(s.label)}" placeholder="${esc(s.ph)}" autocomplete="off" spellcheck="false" required ${cur.busy ? "disabled" : ""} /><button type="submit" class="primary" ${cur.busy ? "disabled" : ""}>${cur.busy ? "memeriksa…" : "selesaikan"}</button><button type="button" data-op="cancel">batal</button></form>
       </li></ol>`;
   };
-  const keyHtml = (id) => `<form class="prov-form" data-form="key"><input name="key" type="password" aria-label="API key ${esc(INFO[id].name)}" placeholder="${esc(INFO[id].keyHint)}" autocomplete="off" spellcheck="false" required ${cur.busy ? "disabled" : ""} /><button type="submit" class="primary" ${cur.busy ? "disabled" : ""}>${cur.busy ? "menguji…" : "simpan"}</button><button type="button" data-op="cancel">batal</button></form>
+  const keyHtml = (id) => `<form class="prov-form" data-form="key"><input name="key" type="${INFO[id].address ? "text" : "password"}" aria-label="${esc(INFO[id].label ?? `API key ${INFO[id].name}`)}" placeholder="${esc(INFO[id].keyHint)}" autocomplete="off" spellcheck="false" required ${cur.busy ? "disabled" : ""} /><button type="submit" class="primary" ${cur.busy ? "disabled" : ""}>${cur.busy ? "menguji…" : "simpan"}</button><button type="button" data-op="cancel">batal</button></form>
     ${location.protocol === "http:" && !LOCAL ? `<p class="small muted">Dashboard ini dibuka lewat HTTP: key terkirim tanpa enkripsi, kecuali jaringannya sudah terenkripsi (VPN/Tailscale atau SSH tunnel).</p>` : ""}`;
 
   function render() {
@@ -49,10 +50,11 @@ export function createProviderLogin({ dlg, showToast, models }) {
       const bad = p.loggedIn ? models()?.providers?.find((x) => x.provider === p.provider)?.error : "";
       const state = !p.loggedIn ? "belum login" : !bad ? "login" : /\b40[13]\b/.test(bad) ? "ditolak" : "bermasalah";
       const open = cur?.id === p.provider ? cur : null;
-      const start = p.method === "key" ? (p.loggedIn ? "ganti key" : "isi API key") : p.loggedIn ? "login ulang" : "login";
+      const verbs = INFO[p.provider]?.verbs;
+      const start = verbs ? verbs[p.loggedIn ? 1 : 0] : p.method === "key" ? (p.loggedIn ? "ganti key" : "isi API key") : p.loggedIn ? "login ulang" : "login";
       const acts = open?.mode || !(p.editable || p.canLogout) ? "" : `<div class="prov-acts">
         ${p.editable ? `<button type="button" class="${p.loggedIn && !bad ? "" : "primary"}" data-op="start" ${open?.busy ? "disabled" : ""}>${open?.busy ? "menyiapkan…" : start}</button>` : ""}
-        ${p.canLogout ? `<button type="button" data-op="logout" ${open?.busy ? "disabled" : ""}>${p.method === "key" ? "hapus key" : "logout"}</button>` : ""}</div>`;
+        ${p.canLogout ? `<button type="button" data-op="logout" ${open?.busy ? "disabled" : ""}>${verbs ? verbs[2] : p.method === "key" ? "hapus key" : "logout"}</button>` : ""}</div>`;
       return `<section class="c-card ${bad ? "warn" : p.loggedIn ? "ok" : ""}" data-prov="${esc(p.provider)}">
         <div class="c-top"><strong>${esc(INFO[p.provider]?.name ?? p.provider)}</strong><span class="c-st"><i class="dot"></i>${state}</span></div>
         <div class="small muted">${esc(INFO[p.provider]?.desc ?? "")}${p.account ? ` · ${esc(p.account)}` : ""}</div>
@@ -149,6 +151,11 @@ export function createProviderLogin({ dlg, showToast, models }) {
         if (cur === mine) { cur = { id, err: e.message }; render(); }
       }
     }
+  });
+
+  // isian Ollama bisa alamat (perlu terlihat) atau API key (disamarkan)
+  body.addEventListener("input", (ev) => {
+    if (ev.target.name === "key" && INFO[cur?.id]?.address) ev.target.type = !ev.target.value || /^(https?:|localhost|[\w.-]+:\d)/i.test(ev.target.value) || "https://".startsWith(ev.target.value) ? "text" : "password";
   });
 
   body.addEventListener("submit", async (ev) => {

@@ -11,6 +11,7 @@ import { runArgv } from "../agent/tools.ts";
 import { getChannelState } from "../channels.ts";
 import { describeCron } from "../cron-expr.ts";
 import { formatDuration } from "../lifecycle.ts";
+import { providerQuotas, quotaText, usageSummary } from "../providers/quota.ts";
 import { gitState, staleCode, CODE_DIR } from "../sysinfo.ts";
 import { fmtLocal } from "../time.ts";
 import { usageSources } from "../usage.ts";
@@ -18,9 +19,9 @@ import { VERSION } from "../version.ts";
 import type { Assistant } from "./assistant.ts";
 import { redactSecrets } from "./group-log.ts";
 
-export const CHECK_TOPICS = ["ringkas", "layanan", "log", "jadwal", "proses"] as const;
+export const CHECK_TOPICS = ["ringkas", "layanan", "log", "jadwal", "proses", "kuota"] as const;
 export type CheckTopic = (typeof CHECK_TOPICS)[number];
-export interface CheckRequest { about: CheckTopic; name?: string; lines?: number }
+export interface CheckRequest { about: CheckTopic; name?: string; lines?: number; days?: number }
 
 export type Runner = (argv: string[]) => Promise<{ code: number; out: string; err?: string }>;
 type Scope = "user" | "system";
@@ -225,7 +226,7 @@ export async function serverCheck(a: Assistant, req: CheckRequest, r: Runner = r
   const both = async (pick: (id: string, d: string) => boolean, type?: string) => (await Promise.all([units(r, "user", pick, type), units(r, "system", pick, type)])).flat();
   switch (req.about) {
     case "ringkas": {
-      const [all, docker] = await Promise.all([both(() => true), containers(r)]);
+      const [all, docker, quota] = await Promise.all([both(() => true), containers(r), Promise.race([providerQuotas(a.h).then((q) => quotaText(q, tz, true), () => ""), Bun.sleep(4_000).then(() => "")])]);
       const bad = all.filter(unhealthy);
       const own = all.filter((u) => u.scope === "user" && u.active === "active" && u.sub === "running" && !/^(dbus|gpg-agent|pipewire|pulseaudio)/.test(u.id));
       const crons = cronLines(a);
@@ -242,6 +243,7 @@ export async function serverCheck(a: Assistant, req: CheckRequest, r: Runner = r
         ...all.filter((u) => /^pralite/.test(u.id)).map((u) => unitLine(u, tz)),
         ...praliteFacts(a),
         crons.length ? `Cron Pralite:\n${crons.join("\n")}` : "",
+        quota ? `Kuota AI:\n${quota}` : "",
       ].filter((l, i, arr) => l || arr[i - 1]).join("\n"));
     }
     case "layanan": {
@@ -278,6 +280,7 @@ export async function serverCheck(a: Assistant, req: CheckRequest, r: Runner = r
         mine.length ? `Crontab:\n${mine.map((l) => `- ${scrubLog(l).slice(0, 200)}`).join("\n")}` : "Crontab: kosong",
       ].join("\n\n"));
     }
+    case "kuota": return usageSummary(a.h, Math.min(90, Math.max(1, Math.round(req.days ?? 1))));
     case "proses": {
       // hanya nama program: argumen bisa memuat token
       const p = await r(["ps", "-eo", "pid,pcpu,pmem,etime,comm", "--sort=-pmem"]);

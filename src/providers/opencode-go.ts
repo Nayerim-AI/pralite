@@ -12,6 +12,9 @@ import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type 
 import { USER_AGENT } from "../version.ts";
 export { USER_AGENT };
 
+/** harga daftar request ini menurut OpenCode; langganan Go tidak menagihnya per token */
+export const listCost = (usage: any): { costUsd?: number } => (typeof usage?.opencode?.list_cost === "number" ? { costUsd: usage.opencode.list_cost } : {});
+
 export class OpencodeGoProvider implements Provider {
   readonly name = "opencode-go";
   private visionByModel?: Map<string, boolean>;
@@ -154,7 +157,11 @@ export class OpencodeGoProvider implements Provider {
       const ctx = `model=${model} pesan=${req.messages.length} alat=${req.tools.length} gambar=${withImages ? "ya" : "tidak"} body=${Math.round(payload.length / 1024)}KB`;
       throw new ProviderError(`OpenCode Go HTTP ${res.status}: ${err.slice(0, 600)} [${ctx}]`, OpencodeGoProvider.classify(res.status, err), this.name);
     }
-    if (responses && res.body) return parseResponsesStream(res.body, req.onDelta, this.name, model);
+    if (responses && res.body) {
+      let usage: any;
+      const r = await parseResponsesStream(res.body, req.onDelta, this.name, model, (u) => { usage = u; });
+      return { ...r, ...listCost(usage) };
+    }
     const j = JSON.parse(await res.text());
     const msg = j.choices?.[0]?.message ?? {};
     const thought = msg.reasoning_content ?? msg.reasoning;
@@ -162,6 +169,7 @@ export class OpencodeGoProvider implements Provider {
     return {
       ...(typeof thought === "string" && thought ? { raw: { provider: this.name, model, content: [{ type: "reasoning_content", text: thought }] } } : {}),
       text: msg.content ?? "",
+      ...listCost(j.usage),
       toolCalls: (msg.tool_calls ?? []).map((c: any) => ({ id: c.id, name: c.function?.name, args: c.function?.arguments ?? "{}" })),
       usage: (() => {
         const cached = j.usage?.prompt_tokens_details?.cached_tokens ?? 0;
