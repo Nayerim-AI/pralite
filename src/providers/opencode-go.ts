@@ -58,6 +58,15 @@ export class OpencodeGoProvider implements Provider {
     return this.visionByModel?.get(model) ?? true;
   }
 
+  /**
+   * 400 `upstream_error` / `model_rejected_request` = backend model menolak request, bukan salah payload kita
+   * (pernah terjadi sekali di tengah run panjang lalu lancar lagi): dianggap sementara → dicoba ulang, lalu failover.
+   */
+  static classify(status: number, body: string) {
+    if (status === 400 && /model_rejected_request|upstream_error/.test(body)) return "transient" as const;
+    return classifyHttp(status);
+  }
+
   private key() {
     return process.env.OPENCODE_API_KEY || this.store.read().opencodeGo?.key;
   }
@@ -97,6 +106,7 @@ export class OpencodeGoProvider implements Provider {
     const hasImages = req.messages.some((m) => m.role === "user" && m.images?.length);
     const withImages = hasImages ? await this.supportsImages(model) : false;
     let res: Response;
+    let payload = "";
     try {
       res = await fetch(`${this.baseUrl}/chat/completions`, {
         method: "POST",
@@ -107,21 +117,25 @@ export class OpencodeGoProvider implements Provider {
           "User-Agent": USER_AGENT,
           "x-opencode-session": `ses_${req.sessionId}`,
         },
-        body: JSON.stringify({
+        body: (payload = JSON.stringify({
           model,
           messages: OpencodeGoProvider.toWire(req.system, req.messages, withImages),
           ...((req.effort ?? this.effort) ? { reasoning_effort: OpencodeGoProvider.reasoningEffort(req.effort ?? this.effort) } : {}),
           ...(req.tools.length
             ? { tools: req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })), tool_choice: "auto" }
             : {}),
-        }),
+        })),
       });
     } catch (e: any) {
       if (e?.name === "AbortError") throw e;
       throw new ProviderError(`OpenCode Go: ${e?.message ?? e}`, "transient", this.name);
     }
     const text = await res.text();
-    if (!res.ok) throw new ProviderError(`OpenCode Go HTTP ${res.status}: ${text.slice(0, 300)}`, classifyHttp(res.status), this.name);
+    if (!res.ok) {
+      // konteks request ikut dicatat (tanpa isi pesan) supaya penolakan upstream bisa dilacak dari log
+      const ctx = `model=${model} pesan=${req.messages.length} alat=${req.tools.length} gambar=${withImages ? "ya" : "tidak"} body=${Math.round(payload.length / 1024)}KB`;
+      throw new ProviderError(`OpenCode Go HTTP ${res.status}: ${text.slice(0, 600)} [${ctx}]`, OpencodeGoProvider.classify(res.status, text), this.name);
+    }
     const j = JSON.parse(text);
     const msg = j.choices?.[0]?.message ?? {};
     if (msg.content) req.onDelta?.(msg.content);
