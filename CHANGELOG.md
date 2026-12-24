@@ -22,6 +22,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Model yang sudah dihentikan provider tidak lagi membuat goal dan chat langsung gagal: Pralite memakai model default provider itu (atau provider berikutnya) dan mengabarimu supaya memilih model baru.
 - Menjawab goal yang macet sekarang benar-benar mencoba lagi. Sebelumnya langkah itu langsung ditahan lagi dengan pertanyaan yang sama.
 - Goal yang dibatalkan atau dijeda dari proses lain (chat, CLI) berhenti dalam beberapa detik, tidak menunggu agennya selesai.
+- **Asisten akhirnya ingat ucapanmu.** "Gak usah pake emoji", "gua alergi kacang", atau "budget maks 150rb per bulan" dulu ditolak karena tidak cocok dengan pola kata tertentu; sekarang disimpan. Setiap yang disimpan ditampilkan di akhir balasan, dan bisa dihapus dengan bilang "lupakan itu".
+- Password, PIN, dan API key yang ditulis dalam kalimat biasa (mis. "password wifi kopi1234") tidak lagi bisa masuk ke memori.
+- Jawaban yang membahas kegagalan lain (log, kuota, layanan) tidak lagi diganti dengan "Belum ada tool yang dijalankan".
+- Pencarian memori, catatan, dan knowledge base tidak lagi kosong hanya karena satu kata tidak ada: hasil yang paling mendekati ditampilkan dengan keterangan kata yang cocok.
 
 ## [0.18.1] — 2026-12-24
 

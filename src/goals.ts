@@ -778,7 +778,7 @@ export class Goals {
       "- Fokus pada satu bead. Catat progres penting dengan bead_update(note).",
       "- Tool bead_* (bead_create/bead_update/bead_close) selalu tersedia dan wajib dipakai untuk mencatat & menutup bead — abaikan kriteria atau catatan yang bilang sebaliknya.",
       "- Tutup bead hanya setelah hasilnya terverifikasi (jalankan/baca ulang).",
-      "- Simpan fakta proyek (project) dan pelajaran profile yang berguna lagi lewat memory_add; worker tidak boleh menulis USER layer. Preferensi/koreksi user hanya dipelajari asisten melalui memory_learn dengan kutipan eksplisit.",
+      "- Simpan fakta proyek (project) dan pelajaran profile yang berguna lagi lewat memory_add; worker tidak boleh menulis USER layer (itu tugas asisten).",
       "- Kalau harus menunggu (build, deploy, balasan orang), gunakan followup_schedule, jangan menunggu aktif.",
       "- Output tool lama bisa dipangkas jadi stub; ambil lagi dengan recall(\"#m<id>\") kalau perlu.",
       askBackRule(profile.askBack),

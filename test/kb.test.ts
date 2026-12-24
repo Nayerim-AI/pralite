@@ -60,7 +60,11 @@ describe("knowledge base", () => {
     expect(kb.read("Pelajaran")).toContain("watchdog");
     const hits = kb.search("fortivpn watchdog");
     expect(hits.map((h) => h.topik)).toContain("RAMOS NVR");
+    expect(hits[0]).not.toHaveProperty("cocok");
     expect(kb.search("tidakadasamasekali")).toEqual([]);
+    // satu kata yang tidak ada tidak mengosongkan hasil; kata umum diabaikan
+    const near = kb.search("cara restart watchdog fortivpn yang mounted");
+    expect(near[0]).toMatchObject({ topik: "RAMOS NVR", bagian: "Pelajaran", cocok: "sebagian: restart, watchdog, fortivpn" });
   });
 
   test("prompt hanya katalog, menandai topik workspace, kosong tanpa KB", () => {

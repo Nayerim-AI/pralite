@@ -14,40 +14,29 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Config } from "./config.ts";
-import type { DB } from "./db.ts";
+import { partialNote, rank } from "./search.ts";
+import { hasSecret } from "./secrets.ts";
 export type MemoryTarget = "user" | "profile" | "project";
 const SEP = "\n§\n";
-export interface MemorySearchHit { target: MemoryTarget; text: string }
+export interface MemorySearchHit { target: MemoryTarget; text: string; cocok?: string }
 
 const MAX_STANDING_ENTRIES = 20;
 const MAX_STANDING_CHARS = 2000;
-const SECRET_PATTERNS = [
-  /\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}\b/i,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/i,
-  /\bAKIA[0-9A-Z]{16}\b/,
-  /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{20,}\b/i,
-  /\b(?:password|secret|token)\s*[=:]\s*\S{8,}/i,
-];
-const EXPLICIT_PREFERENCE =
-  /\b(?:pref\s*:|(?:i prefer|i'd rather|i would rather|i like|i dislike|i don't like|from now on|going forward)\b)|\b(?:aku|saya|gua|gue|gw)\s+(?:lebih\s+(?:suka|nyaman|senang)|suka|(?:tidak|enggak|nggak|ngga|gak|ga|kurang)\s+suka)\b|\b(?:mulai sekarang|ke depannya|seterusnya|tolong selalu|jangan pernah)\b|\bpanggil\s+(?:aku|saya|gua|gue|gw)\s+\S|\b(?:please always|please never|always answer|always use|never answer|never use)\b/i;
-const EXPLICIT_CORRECTION =
-  /\b(?:koreksi(?:nya)?|maksudku|maksud (?:saya|gua|gue|gw)|saya maksud|yang benar|yang tepat|seharusnya|i meant|correction|actually|that's incorrect)\b|(?:^|[.!?]\s*)salah\s*[:,]|\bbukan\b[\s\S]*\btapi\b/i;
-const REVISED_VALUE = /\d[^,.!?]*\b(?:aja|saja)(?:\s+deh)?\s*[,;]\s*\d[^.!?]*\b(?:kelamaan|kepanjangan|kependekan|kebanyakan|terlalu\s+\w+)\b/i;
-const ONE_OFF = /\b(?:(?:untuk |buat )?kali ini(?: aja| saja)?|(?:hari ini|sekarang|besok) (?:aja|saja)|sekali ini|just this once|for this (?:reply|time) only)\b/i;
+/** permintaan sesaat: tidak pernah jadi memori */
+const ONE_OFF = /\b(?:(?:untuk |buat )?kali ini(?: aja| saja)?|(?:hari ini|(?<!mulai )sekarang|besok) (?:aja|saja)|sekali ini|just this once|for this (?:reply|time) only)\b/i;
+/** untuk mencocokkan kutipan: huruf besar-kecil, tanda baca, dan spasi tidak dianggap beda */
+const words = (s: string) => ` ${s.normalize("NFKC").toLocaleLowerCase().replace(/[^\p{L}\p{N}%]+/gu, " ").trim()} `;
 
 export function validateMemoryContent(raw: string): string {
   const text = String(raw ?? "").trim();
   if (!text) throw new Error("Entri memori tidak boleh kosong.");
   if (text.includes(SEP)) throw new Error("Entri memori tidak boleh mengandung pemisah §.");
-  if (SECRET_PATTERNS.some((pattern) => pattern.test(text))) {
-    throw new Error("Entri memori diblokir karena tampak mengandung kredensial.");
+  if (hasSecret(text)) {
+    throw new Error("Entri memori diblokir karena tampak mengandung kredensial (password, PIN, atau key). Simpan di pengelola password, bukan di memori.");
   }
   return text;
 }
 
-const searchTerms = (query: string) =>
-  [...new Set((query.match(/[\p{L}\p{N}]+/gu) ?? []).map((term) => term.toLocaleLowerCase()))].slice(0, 12);
 export const estimateTokens = (s: string) => Math.ceil(s.length / 4);
 
 /** target lama "memory" = fakta proyek */
@@ -212,84 +201,49 @@ export class AgentMemory {
       ...(omitted ? [`[${omitted} instruksi lain dilewati karena batas ${MAX_STANDING_ENTRIES} entri/${MAX_STANDING_CHARS} karakter]`] : []),
     ].join("\n");
   }
-  learnUserSignal(
-    kind: string,
-    key: string,
-    value: string,
-    evidence: string,
-    userText: string,
-    answerToPreferencePrompt = false,
-  ) {
+  /**
+   * Simpan satu hal tentang user (preferensi, koreksi, fakta tetap) sebagai `pref: <key>=<value>`; key yang sama diganti.
+   * Model yang menilai apa yang layak diingat. Kode hanya memastikan: kutipannya memang dari pesan user, bukan permintaan
+   * sesaat, bukan rahasia, dan masih muat. Isinya ditampilkan ke user di akhir balasan supaya bisa dibatalkan.
+   */
+  learnUser(key: string, value: string, evidence: string, userText: string): { action: "added" | "updated" | "unchanged"; key: string; value: string; before?: string } {
     this.check("user");
-    if (kind !== "preference" && kind !== "correction") throw new Error("Jenis sinyal memori tidak dikenal.");
-    const quote = String(evidence ?? "").trim();
-    const source = String(userText ?? "");
-    if (!quote || !source.includes(quote)) throw new Error("Bukti harus berupa kutipan literal dari pesan user saat ini.");
-    if (ONE_OFF.test(source)) throw new Error("Permintaan sesaat tidak dipelajari.");
-    const normalizedKey = String(key ?? "").trim().toLocaleLowerCase();
-    if (!/^[a-z][a-z0-9_.-]{0,63}$/.test(normalizedKey)) throw new Error("Key preferensi tidak valid.");
-    const normalizedValue = validateMemoryContent(value);
-    if (normalizedValue.length > 250) throw new Error("Nilai preferensi dibatasi 250 karakter.");
-
-    const entry = `pref: ${normalizedKey}=${normalizedValue}`;
-    const entries = this.entries("user");
-    const matches = entries.flatMap((current, i) => {
-      const match = /^pref:\s*([^=]+)=/i.exec(current);
-      return match?.[1].trim().toLocaleLowerCase() === normalizedKey ? [i] : [];
+    const quote = words(String(evidence ?? ""));
+    if (!quote.trim() || !words(String(userText ?? "")).includes(quote)) throw new Error("evidence harus kutipan dari pesan user saat ini.");
+    // yang diperiksa hanya bagian kalimat yang dikutip: "gua ga suka emoji, hari ini aja udah 3x" tetap preferensi
+    const clauses = String(userText).split(/[,.;!?\n]+/).filter((c) => c.trim());
+    const oneOff = clauses.some((c) => {
+      const m = ONE_OFF.exec(c);
+      if (!m) return false;
+      const rest = words(c.replace(m[0], " ")).replace(/ (?:ya|yah|deh|dong|kok|sih|aja|saja)(?= )/g, "").trim();
+      return !rest || words(c).includes(quote) || quote.includes(words(c));
     });
-    const explicit = EXPLICIT_PREFERENCE.test(quote) || EXPLICIT_CORRECTION.test(quote)
-      || (matches.length > 0 && REVISED_VALUE.test(quote))
-      || (kind === "preference" && answerToPreferencePrompt && quote === source.trim());
-    if (!explicit) throw new Error("Pesan tidak berisi sinyal preferensi/koreksi eksplisit.");
-    if (matches.length === 1 && entries[matches[0]] === entry) {
-      return { ok: true, action: "unchanged", usage: this.usage() };
-    }
-    const matched = new Set(matches);
-    const next = entries.filter((_, i) => !matched.has(i));
+    if (oneOff) throw new Error("Permintaan sesaat tidak disimpan. Kalau ada bagian yang memang berlaku seterusnya, kutip bagian itu saja.");
+    const k = String(key ?? "").trim().toLocaleLowerCase().replace(/\s+/g, "_");
+    if (!/^[a-z][a-z0-9_.-]{0,63}$/.test(k)) throw new Error("key harus huruf kecil/angka/garis bawah, mis. panggilan atau reminder_lead.");
+    const v = String(value ?? "").trim();
+    if (!v) throw new Error("value tidak boleh kosong.");
+    if (v.length > 250) throw new Error("value dibatasi 250 karakter.");
+    const entry = validateMemoryContent(`pref: ${k}=${v}`);
+
+    const entries = this.entries("user");
+    const matches = entries.flatMap((current, i) => (/^pref:\s*([^=]+)=/i.exec(current)?.[1].trim().toLocaleLowerCase() === k ? [i] : []));
+    if (matches.length === 1 && entries[matches[0]] === entry) return { action: "unchanged", key: k, value: v };
+    const next = entries.filter((_, i) => !matches.includes(i));
     next.splice(Math.min(matches[0] ?? entries.length, next.length), 0, entry);
     this.fits("user", next);
     this.write("user", next);
-    return { ok: true, action: matches.length ? "updated" : "added", usage: this.usage() };
+    // nilai lama ikut dikembalikan: kalau yang tertimpa ternyata hal lain, model dan user langsung melihatnya
+    const before = matches.map((i) => entries[i].slice(entries[i].indexOf("=") + 1)).join("; ");
+    return { action: matches.length ? "updated" : "added", key: k, value: v, ...(before ? { before } : {}) };
   }
 
-
-  search(db: DB, query: string, target?: MemoryTarget, limit = 5): MemorySearchHit[] {
-    const q = String(query ?? "").trim().slice(0, 256);
-    const terms = searchTerms(q);
-    if (!terms.length) return [];
+  search(query: string, target?: MemoryTarget, limit = 5): MemorySearchHit[] {
     const targets = target === undefined ? this.targets() : [this.check(target)];
-    const entries = targets.flatMap((t) => this.entries(t).map((text) => ({ target: t, text })));
-    if (!entries.length) return [];
+    const docs = targets.flatMap((t) => this.entries(t).map((text) => ({ item: { target: t, text }, text })));
     const max = Number.isFinite(limit) ? Math.min(20, Math.max(1, Math.trunc(limit))) : 5;
-    const match = terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" AND ");
-    try {
-      db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.memory_fts USING fts5(content, target UNINDEXED, entry_index UNINDEXED)");
-      const run = db.transaction(() => {
-        db.query("DELETE FROM temp.memory_fts").run();
-        const insert = db.query("INSERT INTO temp.memory_fts(content, target, entry_index) VALUES (?, ?, ?)");
-        entries.forEach((entry, i) => insert.run(entry.text, entry.target, String(i)));
-        const found = db.query(
-          "SELECT entry_index FROM temp.memory_fts WHERE memory_fts MATCH ? ORDER BY bm25(memory_fts) LIMIT ?",
-        ).all(match, max) as { entry_index: string }[];
-        return found.flatMap(({ entry_index }) => {
-          const entry = entries[Number(entry_index)];
-          return entry ? [entry] : [];
-        });
-      });
-      return run();
-    } catch {
-      const needle = q.toLocaleLowerCase();
-      return entries.map((entry, index) => {
-        const text = entry.text.toLocaleLowerCase();
-        const hits = terms.reduce((n, term) => n + Number(text.includes(term)), 0);
-        return hits === terms.length ? { entry, index, score: Number(text.includes(needle)) } : null;
-      }).filter((hit): hit is { entry: MemorySearchHit; index: number; score: number } => hit !== null)
-        .sort((a, b) => b.score - a.score || a.index - b.index)
-        .slice(0, max)
-        .map(({ entry }) => entry);
+    return rank(String(query ?? "").slice(0, 256), docs, max).map((r) => ({ ...r.item, ...partialNote(r) }));
   }
-  }
-
 
   usage() {
     const o: Partial<Record<MemoryTarget, { used: number; cap: number; entries: number }>> = {};

@@ -305,22 +305,6 @@ export class Assistant {
   private openSession(chatId: string) {
     return this.h.db.query("SELECT * FROM chat_sessions WHERE chat_id=? AND closed_at IS NULL ORDER BY started_at DESC LIMIT 1").get(chatId) as any;
   }
-  private lastAssistantAskedForPreference(runId: string) {
-    const rows = this.h.db.query(
-      "SELECT body FROM messages WHERE run_id=? AND role='assistant' AND compacted=0 ORDER BY id DESC LIMIT 8",
-    ).all(runId) as { body: string }[];
-    for (const row of rows) {
-      try {
-        const message = JSON.parse(row.body) as { content?: unknown };
-        if (typeof message.content !== "string" || !message.content.trim()) continue;
-        const text = message.content.trim();
-        return /\?\s*$/.test(text) && /(?:preferensi|pref:|berapa menit[^?]*(?:diingatkan|reminder|pengingat)|ingin[^?]*(?:diingatkan|reminder|pengingat))/i.test(text);
-      } catch {}
-    }
-    return false;
-  }
-
-
   /** alasan sesi harus ditutup, atau null */
   expired(s: { last_at: number; started_at: number }, at = Date.now()): string | null {
     if (at - s.last_at > this.cfg.assistant.idleResetMin * 60_000) return "diam lama";
@@ -336,7 +320,6 @@ export class Assistant {
       await this.closeSession(s.id, this.expired(s)!);
       s = undefined;
     }
-    const preferencePrompt = !!s && this.lastAssistantAskedForPreference(s.run_id);
     const at = Date.now();
     // pesan apa pun dari user = respon → follow-up reminder di chat ini berhenti
     for (const n of this.items.ackNags({ chatId }, at))
@@ -348,14 +331,15 @@ export class Assistant {
     const prompt = `[${fmtLocal(at, this.tz)} ${tzLabel(this.tz)}] ${noteBlock}${text}`;
     const profile = this.profile(chatId);
     const uid = parseUserChatId(chatId);
-    const blockedForUser = new Set(["kb_search", "kb_read", "group_digest", "memory_add", "memory_replace", "memory_remove"]);
+    const blockedForUser = new Set(["kb_search", "kb_read", "group_digest", "memory_add", "memory_replace"]);
     const rawTools = assistantTools(this.cfg).filter((t) => (!profile.tools || profile.tools.includes(t.def.name)) && (!uid || !blockedForUser.has(t.def.name)));
     const tools = scopeTools(rawTools, uid ? { enabled: false, allWorkspaces: false, workspaces: [], profiles: [] } : this.delegationScope(chatId));
+    const learned: string[] = [];
     const extra = {
       assistant: this,
       chatId,
       userText: text,
-      preferencePrompt,
+      learned,
       ...(uid ? { memory: this.h.memory.forUser(uid, profile.name) } : {}),
     };
     this.cardSent.delete(chatId);
@@ -385,7 +369,10 @@ export class Assistant {
     // kartu konfirmasi delegasi (kriteria + tombol) sudah jadi balasannya. Teks tambahan cuma mengulang isinya, dan
     // sering tiba setelah user menekan tombol sehingga "tolong tekan tombol / belum jalan" jadi menyesatkan.
     const carded = this.cardSent.delete(chatId) && r.status === "done";
-    const reply = carded ? "" : r.status === "done" ? r.text.trim() || "👍" : `⚠ maaf, gagal memproses (${r.error ?? r.status}). Reminder yang sudah terjadwal tetap jalan.`;
+    const answer = carded ? "" : r.status === "done" ? r.text.trim() || "👍" : `⚠ maaf, gagal memproses (${r.error ?? r.status}). Reminder yang sudah terjadwal tetap jalan.`;
+    // perubahan memori selalu terlihat user, bukan bergantung pada apakah model menyebutnya
+    if (learned.some((x) => x.startsWith("📝"))) learned.push('(Salah? Bilang aja "lupakan itu".)');
+    const reply = [answer, learned.join("\n")].filter(Boolean).join("\n\n");
     this.log(s.id, "user", text, at);
     this.log(s.id, "assistant", carded ? r.text : reply, Date.now());
     // riwayat panjang → mulai compaction tanpa memblokir pengiriman balasan; queue tetap menunggu sampai compaction beres
@@ -474,13 +461,13 @@ export class Assistant {
       profile.askBack === "always" ? "Kalau ada detail yang kurang, SELALU tanya dulu sebelum bertindak."
       : profile.askBack === "never" ? "Jangan bertanya balik: pakai preferensi tersimpan atau pilihan paling wajar, lalu sebutkan asumsimu."
       : this.cfg.memory.promptMode === "search"
-        ? "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cari preferensi dengan memory_search(query=\"pref:\", target=\"user\"); kalau belum ada, tanya SEKALI. Jika user menjawab pertanyaan preferensi itu, simpan melalui memory_learn(kind=\"preference\", key=\"<kunci>\", value=\"<nilai>\", evidence=\"<kutipan user>\")."
-        : "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cek dulu preferensi `pref:` di memori USER; kalau belum ada, tanya SEKALI. Jika user menjawab pertanyaan preferensi itu, simpan melalui memory_learn(kind=\"preference\", key=\"<kunci>\", value=\"<nilai>\", evidence=\"<kutipan user>\").";
+        ? "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cari preferensi dengan memory_search(query=\"pref:\", target=\"user\"); kalau belum ada, tanya SEKALI. Jawabannya simpan dengan memory_learn."
+        : "Kalau detail penting kurang (mis. berapa menit sebelum meeting diingatkan): cek dulu preferensi `pref:` di memori USER; kalau belum ada, tanya SEKALI. Jawabannya simpan dengan memory_learn.";
     return [
       profile.persona,
       "",
       "Aturan:",
-      "- Belajar hanya dari preferensi berkelanjutan atau koreksi eksplisit di pesan user saat ini. Panggil memory_learn sebelum menjawab; evidence ialah kutipan persis yang mencakup preferensi atau koreksinya. Bahasa santai juga berlaku: 'gua gak suka dipanggil bro, panggil bos aja' adalah preferensi; 'meeting ingetin 15 menit aja deh, 30 kelamaan' memperbarui reminder_lead bila preferensi itu sudah tersimpan. Gunakan key lama saat mengoreksi; di mode search cari dengan memory_search jika key lama belum diketahui. Jawaban langsung atas pertanyaan preferensi yang baru kamu ajukan juga eksplisit. Jangan simpan permintaan sesaat, dugaan, teks kutipan/hipotetis, atau klaim asisten sendiri.",
+      "- User menyebut preferensi, koreksi, atau fakta tetap tentang dirinya (\"panggil bos aja\", \"gak usah pake emoji\", \"gua alergi kacang\", \"budget VPS maks 150rb\") → panggil memory_learn sebelum menjawab, tanpa minta izin. Untuk mengubah yang sudah ada, pakai key lamanya (mode search: cari dulu dengan memory_search). Yang sesaat (\"kali ini aja\"), dugaanmu, ucapan orang lain, dan password/PIN/key jangan disimpan. User minta dilupakan → memory_remove(target=user). Perubahannya otomatis ditampilkan ke user, jadi tidak perlu kamu ulangi.",
       "- Koreksi hanya boleh mengubah fakta yang dirujuk jelas di pesan atau konteks terdekat. Kalau cuma 'bukan Jakarta, tapi Bandung' tanpa tahu apa yang dikoreksi, tanya konteksnya; jangan tebak itu domisili atau bilang tool error jika belum memanggilnya.",
       `- Zona waktu user: ${this.tz} (${tzLabel(this.tz)}). Teks [..] di awal tiap pesan user = waktu sekarang.`,
       `- reminder_add: \`when\` WAJIB ISO 8601 dengan offset, mis. ${isoLocal(t, this.tz).slice(0, 11)}10:00:00${isoLocal(t, this.tz).slice(19)}, atau relatif (15m, 2h). Hitung tanggalnya sendiri dari waktu sekarang.`,

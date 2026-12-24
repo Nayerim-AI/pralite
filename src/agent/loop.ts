@@ -15,6 +15,15 @@ import { resetWebGuard, toolsFor, validateArgs, webCameUpEmpty, type Tool, type 
 const CHAT_TOOL_FAILURE = /\b(?:tool(?:-?nya)?(?:\s+(?:\w+_\w+|pencarian(?:\s+catatan)?|penyimpan(?:an)?(?:\s+(?:catatan|memori|preferensi))?))?|pencarian(?:nya)?|penyimpanan(?:nya)?)\s*(?:\([a-z_]+\)\s*)?(?:(?:lagi|masih|tadi|tetap|sedang)\s+)*(?:error|galat|gagal|bermasalah|(?:tidak|tak|gak|nggak|enggak|belum)\s+(?:tersedia|bisa\s+(?:dipakai|digunakan|diakses|jalan)))\b/i;
 const CHAT_SEARCH_FAILURE = /\b(?:gua|gue|gw|aku|saya)\s+(?:(?:sempat|sudah|udah|tadi|juga)\s+)*(?:coba\s+)?(?:cari|nyari|mencari|cek)\b[^.!?\n]{0,240}\b(?:error|galat|gagal)\b/i;
 
+/** kalimat pengandaian ("kalau pencariannya gagal, …") bukan laporan */
+const HYPOTHETICAL = /\b(?:kalau|kalo|jika|bila|misal(?:nya)?|seandainya|if)\b/i;
+/** hasil tool yang memang membicarakan kegagalan (log, status layanan, kuota): laporan "gagal" punya dasar */
+const FAILURE_TALK = /\b(?:error|galat|gagal|fail(?:ed|ure|s)?|bermasalah|denied|time(?:d )?out|(?:tidak|tak|gak|nggak|enggak|belum)\s+(?:tersedia|bisa))\b/i;
+/** jawaban melaporkan tool/pencarian gagal (belum tentu salah: bisa juga soal log, layanan lain, atau cerita user) */
+export function claimsToolFailure(text: string, searchedNotes = false): boolean {
+  return text.split(/(?<=[.!?])\s+|\n+/).some((s) => !HYPOTHETICAL.test(s) && (CHAT_TOOL_FAILURE.test(s) || (searchedNotes && CHAT_SEARCH_FAILURE.test(s))));
+}
+
 const CHAT_TOOL_REPORT = "\n\nLaporkan hasil tool hanya dari pesan tool yang benar-benar tercatat pada giliran user ini. Hasil kosong (mis. []) berarti pencarian berhasil tanpa kecocokan, bukan error. Jangan mengaku sudah mencoba kueri, mengulang tool, atau mengalami error tanpa hasil tool yang membuktikannya.";
 
 export interface RunSpec {
@@ -366,8 +375,8 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
     let wrapped = false;
     let lastText = "";
     let correctingReply = false;
-    // pencarian/halaman web kosong atau diblokir di giliran ini → "pencariannya gagal" itu laporan yang benar
-    let webEmpty = false;
+    // hasil tool giliran ini memang memuat kegagalan (web kosong/diblokir, log berisi error) → "gagal" itu laporan yang benar
+    let failureSeen = false;
     while (step < maxSteps) {
       if (controller.signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
       const halt = spec.goalId && spec.kind !== "chat" ? budgetHalt(h, spec.goalId) : null;
@@ -402,8 +411,8 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
           system += "\nBelum ada tool yang dijalankan pada giliran ini.";
         }
         if (correctingReply) {
-          system += "\nDraf jawaban tadi ditolak karena melaporkan error tool yang tidak tercatat. " +
-            (chatOutcomes.size ? "Jawab ulang berdasarkan hasil yang sudah ada, tanpa memanggil tool lagi." : "Jika perlu menjalankan tindakan yang diminta user, panggil tool yang sesuai sekarang; jangan mengaku tindakan itu sudah dicoba.");
+          system += "\nDraf jawaban tadi melaporkan kegagalan yang tidak tercatat di giliran ini. Kalau yang dimaksud kejadian lain (log, layanan, cerita user), jawab lagi dan sebut jelas kejadian mana. Kalau yang dimaksud tool-mu sendiri: " +
+            (chatOutcomes.size ? "jawab ulang berdasarkan hasil yang sudah ada, tanpa memanggil tool lagi." : "panggil tool yang sesuai sekarang; jangan mengaku tindakan itu sudah dicoba.");
         }
       }
       const t0 = Date.now();
@@ -421,9 +430,8 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
       step++;
       h.db.query("UPDATE runs SET provider=?, model=?, step=?, progress_at=? WHERE id=?").run(res.provider, res.model, step, Date.now(), runId);
       const acc = account(h, runId, spec.goalId, res, { latencyMs: Date.now() - t0 });
-      const unsupportedFailure = chatOutcomes && !webEmpty && !res.toolCalls.length && tools.length > 0 &&
-        (TOOL_MISFIRE.test(res.text) || CHAT_TOOL_FAILURE.test(res.text) ||
-          (chatOutcomes.has("note_search") && CHAT_SEARCH_FAILURE.test(res.text))) &&
+      const unsupportedFailure = chatOutcomes && !failureSeen && !res.toolCalls.length && tools.length > 0 &&
+        (TOOL_MISFIRE.test(res.text) || claimsToolFailure(res.text, chatOutcomes.has("note_search"))) &&
         ![...chatOutcomes.values()].includes("error");
       const repeatAfterCorrection = correctingReply && res.toolCalls.length > 0 && !!chatOutcomes?.size;
       if (chatOutcomes && (unsupportedFailure || repeatAfterCorrection)) {
@@ -434,7 +442,10 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
         const successes = [...chatOutcomes].filter(([, state]) => state !== "error").map(([name]) => name);
         const reply = successes.length === 1 && chatOutcomes.get("note_search") === "empty"
           ? "Pencarian catatan selesai. Tidak ada hasil yang cocok dengan kata kunci terakhir."
-          : successes.length ? `Tool yang tercatat berhasil: ${successes.join(", ")}.` : "Belum ada tool yang dijalankan untuk permintaan ini.";
+          : repeatAfterCorrection || TOOL_MISFIRE.test(res.text)
+            ? successes.length ? `Tool yang tercatat berhasil: ${successes.join(", ")}.` : "Belum ada tool yang dijalankan untuk permintaan ini."
+            // sudah ditegur dan tetap pada jawabannya: bisa jadi benar (soal log atau layanan lain) → sampaikan, dengan faktanya
+            : `${res.text.trim()}\n\n(Catatan Pralite: ${successes.length ? "tidak ada tool yang error" : "belum ada tool yang dijalankan"} di giliran ini.)`;
         addMessage(h, runId, { role: "assistant", content: reply });
         return finish("done", reply);
       }
@@ -476,7 +487,7 @@ export async function runAgent(h: Harness, spec: RunSpec): Promise<RunResult> {
           out = `ERROR: ${e?.message ?? e}`;
         }
         addMessage(h, runId, { role: "tool", toolCallId: call.id, name: call.name, content: out });
-        if (webCameUpEmpty(call.name, out)) webEmpty = true;
+        if (webCameUpEmpty(call.name, out) || FAILURE_TALK.test(out)) failureSeen = true;
         chatOutcomes?.set(call.name, !ok ? "error" : out === "[]" ? "empty" : "ok");
         h.db.query("UPDATE runs SET progress_at=? WHERE id=?").run(Date.now(), runId);
         h.bus.emit("tool.end", ref, { name: call.name, ok, result: out.slice(0, 400) });

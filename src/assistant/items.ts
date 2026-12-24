@@ -18,6 +18,7 @@
 import type { DB } from "../db.ts";
 import { now, shortId } from "../db.ts";
 import { alertTimes, firstOccurrence, nextOccurrence, normalizeRepeat, parseAlerts, ruleOf } from "../recur.ts";
+import { partialNote, rank } from "../search.ts";
 
 export type ItemKind = "reminder" | "todo" | "note";
 export type ItemStatus = "pending" | "sending" | "sent" | "done" | "cancelled";
@@ -347,7 +348,7 @@ export class Items {
       .all(...sp) as Item[];
   }
 
-  searchNotes(q: string, limit = 10, scope?: ItemScope): Item[] {
+  searchNotes(q: string, limit = 10, scope?: ItemScope): (Item & { cocok?: string })[] {
     const [sw, sp] = scopeSql(scope);
     const query = q.trim();
     if (!query) return [];
@@ -356,11 +357,15 @@ export class Items {
     const patterns = terms.map((term) => `%${term.replace(/[\\%_]/g, "\\$&")}%`);
     const text = "(title || ' ' || coalesce(body,'') || ' ' || coalesce(tags,''))";
     const matches = terms.map(() => `${text} LIKE ? ESCAPE '\\'`).join(" AND ");
-    return this.db.query(
+    const found = this.db.query(
       `SELECT * FROM items WHERE kind='note' AND status<>'cancelled'
        AND ${matches}${sw}
        ORDER BY (title = ? COLLATE NOCASE) DESC, updated_at DESC, rowid DESC LIMIT ?`,
     ).all(...patterns, ...sp, query, limit) as Item[];
+    if (found.length || terms.length < 2) return found;
+    // tidak ada yang memuat semua kata → yang paling mendekati
+    const recent = this.db.query(`SELECT * FROM items WHERE kind='note' AND status<>'cancelled'${sw} ORDER BY updated_at DESC, rowid DESC LIMIT 1000`).all(...sp) as Item[];
+    return rank(query, recent.map((n) => ({ item: n, text: `${n.title} ${n.body ?? ""} ${n.tags ?? ""}` })), limit).map((r) => ({ ...r.item, ...partialNote(r) }));
   }
 
   // ---------- pengiriman reminder ----------
