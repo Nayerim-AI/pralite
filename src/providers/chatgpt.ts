@@ -11,7 +11,7 @@
  */
 import { stampLogin, type AuthStore, type ChatgptAuth } from "./auth-store.ts";
 import { pickImages } from "./images.ts";
-import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider, type ToolCall } from "./types.ts";
+import { classifyHttp, ProviderError, type ChatRequest, type ChatResponse, type Effort, type Msg, type Provider, type RawContent, type ToolCall } from "./types.ts";
 
 const ISSUER = "https://auth.openai.com";
 const AUTHORIZE = `${ISSUER}/api/accounts/authorize`;
@@ -243,6 +243,7 @@ export async function logoutChatgpt(store: AuthStore) {
 export class ChatgptProvider implements Provider {
   readonly name = "chatgpt";
   private refreshing?: Promise<string>;
+  private refused = new Map<string, number>();
   constructor(private store: AuthStore, private modelOverride?: string, readonly cheapModel?: string, readonly effort?: Effort) {}
 
   /** skala Pralite → `reasoning.effort` Responses API (tanpa "max") */
@@ -297,20 +298,35 @@ export class ChatgptProvider implements Provider {
     return t.access_token as string;
   }
 
-  static toInput(messages: Msg[]) {
+  /**
+   * `keep` = provider/model tujuan: penalaran (terenkripsi) dari giliran sebelumnya ikut dikirim kalau berasal dari model
+   * yang sama. Tanpa itu model harus berpikir dari awal di tiap langkah, dan prefix-nya tidak cocok dengan cache.
+   */
+  static toInput(messages: Msg[], keep?: { provider: string; model: string }, withImages = true) {
     const out: any[] = [];
-    const imgs = pickImages(messages);
+    const imgs = withImages ? pickImages(messages) : new Map();
     for (const m of messages) {
       if (m.role === "user") {
         const im = imgs.get(m);
         out.push({
           role: "user",
-          content: im ? [{ type: "input_text", text: m.content }, ...im.map((i) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.data}` }))] : m.content,
+          content: im ? [{ type: "input_text", text: m.content }, ...im.map((i: { mime: string; data: string }) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.data}` }))] : m.content,
         });
       }
       else if (m.role === "assistant") {
-        if (m.content) out.push({ role: "assistant", content: m.content });
-        for (const c of m.toolCalls ?? []) out.push({ type: "function_call", call_id: c.id, name: c.name, arguments: c.args || "{}" });
+        const calls = [...(m.toolCalls ?? [])];
+        let text = m.content;
+        const say = () => { if (text) out.push({ role: "assistant", content: text }); text = ""; };
+        const callOut = (c: ToolCall) => out.push({ type: "function_call", call_id: c.id, name: c.name, arguments: c.args || "{}" });
+        // urutan asli penting: item penalaran harus tepat di depan pesan/tool yang dihasilkannya
+        if (keep && m.raw?.provider === keep.provider && m.raw.model === keep.model)
+          for (const it of m.raw.content as ResponseTrace[]) {
+            if (it.type === "reasoning") out.push({ type: "reasoning", summary: it.summary, encrypted_content: it.encrypted_content });
+            else if (it.type === "text") say();
+            else { const i = calls.findIndex((c) => c.id === it.id); if (i >= 0) callOut(calls.splice(i, 1)[0]!); }
+          }
+        say();
+        for (const c of calls) callOut(c);
       } else out.push({ type: "function_call_output", call_id: m.toolCallId, output: m.content });
     }
     return out;
@@ -318,42 +334,71 @@ export class ChatgptProvider implements Provider {
 
   async chat(req: ChatRequest): Promise<ChatResponse> {
     const access = await this.token();
-    let res: Response;
-    try {
-      res = await fetch(`${API}/responses`, {
-        method: "POST",
-        signal: req.signal,
-        headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json", Accept: "text/event-stream" },
-        body: JSON.stringify({
-          model: req.model ?? this.model,
-          instructions: req.system,
-          input: ChatgptProvider.toInput(req.messages),
-          ...(req.tools.length ? { tools: req.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters })) } : {}),
-          ...((req.effort ?? this.effort) ? { reasoning: { effort: ChatgptProvider.reasoningEffort(req.effort ?? this.effort) } } : {}),
-          store: false,
-          stream: true,
-          // arahkan request dengan prefix sama ke cache yang sama
-          prompt_cache_key: req.sessionId,
-        }),
-      });
-    } catch (e: any) {
-      if (e?.name === "AbortError") throw e;
-      throw new ProviderError(`ChatGPT: ${e?.message ?? e}`, "transient", this.name);
-    }
-    if (!res.ok || !res.body) {
-      const t = await res.text();
-      throw new ProviderError(`ChatGPT HTTP ${res.status}: ${t.slice(0, 300)}`, classifyHttp(res.status, t), this.name);
-    }
-    return parseResponsesStream(res.body, req.onDelta, this.name);
+    const model = req.model ?? this.model;
+    const effort = ChatgptProvider.reasoningEffort(req.effort ?? this.effort);
+    const send = async (keep: boolean) => {
+      try {
+        return await fetch(`${API}/responses`, {
+          method: "POST",
+          signal: req.signal,
+          headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json", Accept: "text/event-stream" },
+          body: JSON.stringify(responsesBody(req, { provider: this.name, model, effort, keep })),
+        });
+      } catch (e: any) {
+        if (e?.name === "AbortError") throw e;
+        throw new ProviderError(`ChatGPT: ${e?.message ?? e}`, "transient", this.name);
+      }
+    };
+    const { res, text } = await withReasoning(this.refused, model, send);
+    if (!res.ok || !res.body) throw new ProviderError(`ChatGPT HTTP ${res.status}: ${text.slice(0, 300)}`, classifyHttp(res.status, text), this.name);
+    return parseResponsesStream(res.body, req.onDelta, this.name, model);
   }
 }
 
+/** Jejak satu giliran Responses API, urut seperti ditulis model; teks & argumen tool-nya sendiri ada di pesan. */
+type ResponseTrace = { type: "reasoning"; summary: unknown[]; encrypted_content: string } | { type: "text" } | { type: "call"; id: string };
+
+/** Body Responses API (ChatGPT, dan model OpenCode Go yang memakai API ini). `keep` = minta & kirim balik penalaran. */
+export function responsesBody(req: ChatRequest, o: { provider: string; model: string; effort?: string; keep: boolean; withImages?: boolean }) {
+  return {
+    model: o.model,
+    instructions: req.system,
+    input: ChatgptProvider.toInput(req.messages, o.keep ? { provider: o.provider, model: o.model } : undefined, o.withImages),
+    ...(req.tools.length ? { tools: req.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters })) } : {}),
+    ...(o.effort ? { reasoning: { effort: o.effort } } : {}),
+    ...(o.keep ? { include: ["reasoning.encrypted_content"] } : {}),
+    store: false,
+    stream: true,
+    // arahkan request dengan prefix sama ke cache yang sama
+    prompt_cache_key: req.sessionId,
+  };
+}
+
+/**
+ * Kirim dengan penalaran; kalau server menolaknya (HTTP 400), coba sekali lagi tanpa penalaran.
+ * `refused` mencatat penolakan per model: kalau pesannya jelas soal penalaran, atau sudah tiga kali, berikutnya langsung
+ * dikirim tanpa itu (sampai proses dimulai ulang). `text` = isi respons error.
+ */
+export async function withReasoning(refused: Map<string, number>, model: string, send: (keep: boolean) => Promise<Response>): Promise<{ res: Response; text: string }> {
+  const keep = (refused.get(model) ?? 0) < 3;
+  const res = await send(keep);
+  if (res.ok) return { res, text: "" };
+  const text = await res.text();
+  if (!keep || res.status !== 400 || classifyHttp(400, text) !== "fatal") return { res, text };
+  const again = await send(false);
+  if (!again.ok) return { res, text };
+  refused.set(model, (refused.get(model) ?? 0) + (/reasoning|encrypted|thinking/i.test(text) ? 3 : 1));
+  return { res: again, text: "" };
+}
+
 /** Parser SSE Responses API. `response.completed` satu-satunya tanda sukses. */
-export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onDelta?: (t: string) => void, provider = "chatgpt"): Promise<ChatResponse> {
+export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onDelta?: (t: string) => void, provider = "chatgpt", model?: string): Promise<ChatResponse> {
+  const label = provider === "chatgpt" ? "ChatGPT" : "OpenCode Go";
   const dec = new TextDecoder();
   let buf = "";
   let text = "";
   const calls: ToolCall[] = [];
+  const trace: ResponseTrace[] = [];
   let usage: ChatResponse["usage"] = { input: 0, output: 0 };
   let completed = false;
   const handle = (data: string) => {
@@ -365,7 +410,12 @@ export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onD
         onDelta?.(e.delta);
         break;
       case "response.output_item.done":
-        if (e.item?.type === "function_call") calls.push({ id: e.item.call_id, name: e.item.name, args: e.item.arguments ?? "{}" });
+        if (e.item?.type === "function_call") {
+          calls.push({ id: e.item.call_id, name: e.item.name, args: e.item.arguments ?? "{}" });
+          trace.push({ type: "call", id: e.item.call_id });
+        } else if (e.item?.type === "message") trace.push({ type: "text" });
+        // tanpa id: dengan store=false server tidak menyimpannya, dan rujukan ke id itu ditolak
+        else if (e.item?.type === "reasoning" && e.item.encrypted_content) trace.push({ type: "reasoning", summary: e.item.summary ?? [], encrypted_content: e.item.encrypted_content });
         break;
       case "response.completed":
         completed = true;
@@ -381,7 +431,7 @@ export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onD
         const err = e.response?.error ?? e.error ?? e;
         const code = String(err?.code ?? "");
         const kind = /usage_limit|usage_unavailable|rate_limit/.test(code) ? "limit" : e.type === "error" ? "transient" : "fatal";
-        throw new ProviderError(`ChatGPT ${e.type}: ${code} ${err?.message ?? ""}`.trim(), kind, provider);
+        throw new ProviderError(`${label} ${e.type}: ${code} ${err?.message ?? ""}`.trim(), kind, provider);
       }
     }
   };
@@ -395,6 +445,7 @@ export async function parseResponsesStream(body: ReadableStream<Uint8Array>, onD
       handle(data);
     }
   }
-  if (!completed) throw new ProviderError("stream ChatGPT berakhir tanpa response.completed", "transient", provider);
-  return { text, toolCalls: calls, usage };
+  if (!completed) throw new ProviderError(`stream ${label} berakhir tanpa response.completed`, "transient", provider);
+  const raw: RawContent | undefined = model && trace.some((x) => x.type === "reasoning") ? { provider, model, content: trace } : undefined;
+  return { text, toolCalls: calls, usage, ...(raw ? { raw } : {}) };
 }
