@@ -237,8 +237,7 @@ describe("model dihentikan provider", () => {
 test("tugas ringan bisa dipilih dari Discord", async () => {
   expect(Discord.commandLine("goal", { judul: "Cek log", profile: "ops", ukuran: "ringan" })).toBe("goal --ringan @ops Cek log");
   expect(Discord.commandLine("goal", { judul: "Cek log", ukuran: "biasa" })).toBe("goal Cek log");
-  const { h } = setup(() => res("ok"));
-  h.cfg.discord.allowUsers = ["7"];
+  const { h } = setup(() => res("ok"), { discord: { allowUsers: ["7"] } });
   await new Discord(h, "x").handle("goal --ringan @ops Cek log | tahu penyebabnya", "7");
   const [g] = h.goals.list();
   expect(g).toMatchObject({ title: "Cek log", criteria: "tahu penyebabnya", profile: "ops" });
