@@ -39,6 +39,8 @@ export interface AuthData {
   claude?: { apiKey?: string };
   /** key pencarian & baca web, diisi dari dashboard (lihat web-keys.ts) */
   web?: { braveKey?: string; jinaKey?: string };
+  /** konfigurasi & API key STT voice note (opsional, lihat assistant/stt.ts) */
+  stt?: { apiKey?: string; baseUrl?: string; model?: string; language?: string };
   discord?: { token: string };
   telegram?: { token: string };
   /** waktu login terakhir per provider (epoch ms) — lihat stampLogin() */

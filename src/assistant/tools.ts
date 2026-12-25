@@ -15,7 +15,9 @@ import { describeOffset, describeRepeat, parseAlerts, repeatWarnings } from "../
 import { inScope, isSharedChat, isUserSpaceChat, noteImages, planReminder, previewEvents, type Item, type ItemScope } from "./items.ts";
 import { imageById } from "./media.ts";
 import { groupMemory, groupMemoryAdd, groupMemoryRemove, groupMemoryReplace } from "./group-memory.ts";
-import { groupAsk, groupDigest, groupSubject, loggedGroups, parseRange } from "./group-log.ts";
+import { groupAsk, groupDigest, groupDigestAll, groupDisplayName, groupSearch, groupSubject, loggedGroups, parseRange } from "./group-log.ts";
+import { isOwnerChat, resolveOwnerIds, saveDraft } from "./group-triage.ts";
+import { readGroupMeta } from "../wa-groups.ts";
 import { listWorkspaces } from "./workspaces.ts";
 import { DELEGATION_TOOLS, type DelegationScope } from "../profiles.ts";
 import { CHECK_TOPICS, serverCheck } from "./server-check.ts";
@@ -318,13 +320,13 @@ const noteTools: Tool[] = [
     def: {
       name: "group_digest",
       description:
-        "Rangkum atau tanya isi obrolan grup WhatsApp tempat bot berada (bot mencatat obrolan grup beberapa hari terakhir + rangkuman harian). Pakai kalau user tanya \"ada apa di grup X?\", minta rangkuman grup, " +
+        "Rangkum atau tanya isi obrolan grup WhatsApp tempat bot berada (bot mencatat obrolan grup beberapa hari terakhir + rangkuman harian). Pakai kalau user tanya \"ada apa di grup X?\", \"hari ini gua ketinggalan apa di semua grup?\" (isi group=\"all\"), minta rangkuman grup, " +
         "atau tanya hal spesifik soal isi grup (\"kapan meeting diputusin?\", \"link figma yang dikirim kemarin?\", \"tugas gua di grup apa?\") — isi `question` untuk yang terakhir. " +
-        "Tanpa `since`: sejak user terakhir bicara di grup itu atau sejak rangkuman terakhir. Tanpa `group` padahal ada beberapa grup → hasilnya daftar grup; tanyakan user mau yang mana. " +
+        "Tanpa `since`: sejak user terakhir bicara di grup itu atau sejak rangkuman terakhir. Tanpa `group` padahal ada beberapa grup → hasilnya daftar grup; pakai `group=\"all\"` untuk rekap semua grup sekaligus. " +
         "Di chat grup WhatsApp: hanya untuk grup itu sendiri (parameter `group` diabaikan; default 24 jam terakhir). " +
         "Hasilnya sudah berupa rangkuman — sampaikan apa adanya (boleh dipersingkat), jangan mengarang tambahan.",
       parameters: obj({
-        group: str("nama grup (sebagian boleh) atau ID-nya; kosongkan kalau user tidak menyebut"),
+        group: str("nama/alias grup (sebagian boleh), ID-nya, atau \"all\" untuk semua grup sekaligus; kosongkan kalau user tidak menyebut"),
         question: str("opsional: pertanyaan spesifik soal isi grup (dijawab dari catatan obrolan); kosongkan untuk rangkuman"),
         since: str("opsional: awal rentang — ISO 8601 dengan offset, atau mundur dari sekarang: 3h, 1d, \"hari ini\", \"kemarin\", \"seminggu\""),
       }),
@@ -336,18 +338,12 @@ const noteTools: Tool[] = [
       // di chat grup: hanya grup itu sendiri (bukan grup lain), tanpa personalisasi pemilik
       const own = shared && /^wa:[\w.-]+@g\.us$/.test(ctx.chatId!) ? ctx.chatId!.slice(3) : undefined;
       if (shared && !own) throw new Error("rangkuman grup hanya lewat chat pribadi pemilik atau di grup WhatsApp itu sendiri");
-      const groups = loggedGroups(db).map((g) => ({ ...g, subject: groupSubject(db, g.gid) || g.gid })).filter((g) => !own || g.gid === own);
+      const metaAll = readGroupMeta(A.cfg.homeDir);
+      const groups = loggedGroups(db)
+        .map((g) => ({ ...g, subject: groupSubject(db, g.gid) || g.gid, alias: metaAll[g.gid]?.alias ?? "", role: metaAll[g.gid]?.role ?? "" }))
+        .filter((g) => !own || g.gid === own);
       if (own && !groups.length) return "Belum ada catatan obrolan di grup ini.";
       if (!groups.length) return "Belum ada catatan obrolan grup (bot belum ada di grup yang dilayani, atau grupnya belum ramai).";
-      const q = String(a.group ?? "").trim().toLowerCase();
-      const hits = own ? groups : q ? groups.filter((g) => g.gid.toLowerCase() === q || g.gid.split("@")[0] === q || g.subject.toLowerCase().includes(q)) : groups;
-      if (hits.length !== 1)
-        return JSON.stringify({
-          pilih_grup: true,
-          note: hits.length ? "ada beberapa grup — tanyakan user mau yang mana" : `tidak ada grup yang cocok dengan "${a.group}"`,
-          groups: groups.map((g) => ({ group: g.subject, id: g.gid, pesan: g.n, terakhir: A.fmt(g.last) })),
-        });
-      const g = hits[0];
       const at = Date.now();
       let since: number | undefined;
       if (a.since) {
@@ -355,14 +351,128 @@ const noteTools: Tool[] = [
         since = hasOffset(s) ? Date.parse(s) : parseRange(s, at, lastBoundary(at, A.tz, 0));
         if (since === undefined || !Number.isFinite(since)) throw new Error(`since "${s}" tidak dikenali — pakai ISO dengan offset atau 3h / 1d / hari ini / kemarin`);
       }
+      const q = String(a.group ?? "").trim().toLowerCase();
+      if (!own && (q === "all" || q === "semua" || q === "*")) {
+        const ids = resolveOwnerIds(db, A.cfg);
+        return groupDigestAll(A, { gids: groups.map((g) => g.gid), ids, who: "owner", name: "pemilik", since, at });
+      }
+      const hits = own
+        ? groups
+        : q
+          ? groups.filter((g) => g.gid.toLowerCase() === q || g.gid.split("@")[0] === q || g.subject.toLowerCase().includes(q) || (g.alias && g.alias.toLowerCase().includes(q)))
+          : groups;
+      if (hits.length !== 1)
+        return JSON.stringify({
+          pilih_grup: true,
+          note: hits.length ? "ada beberapa grup — tanyakan user mau yang mana, atau panggil lagi dengan group='all' kalau user mau semua grup" : `tidak ada grup yang cocok dengan "${a.group}"`,
+          groups: groups.map((g) => ({ group: g.alias || g.subject, subject: g.subject, ...(g.role ? { role: g.role } : {}), id: g.gid, pesan: g.n, terakhir: A.fmt(g.last) })),
+        });
+      const g = hits[0];
+      const label = g.alias || g.subject;
       if (own) {
         if (since === undefined) since = at - 24 * 3600_000;
-        if (String(a.question ?? "").trim()) return groupAsk(A, { gid: g.gid, subject: g.subject, question: String(a.question), ids: [], name: "anggota grup" });
-        return groupDigest(A, { gid: g.gid, subject: g.subject, ids: [], who: "group", since });
+        if (String(a.question ?? "").trim()) return groupAsk(A, { gid: g.gid, subject: label, question: String(a.question), ids: [], name: "anggota grup" });
+        return groupDigest(A, { gid: g.gid, subject: label, ids: [], who: "group", since });
       }
-      const ids = A.cfg.whatsapp.allowNumbers.map((n) => String(n).replace(/\D/g, "")).filter(Boolean);
-      if (String(a.question ?? "").trim()) return groupAsk(A, { gid: g.gid, subject: g.subject, question: String(a.question), ids, name: "pemilik" });
-      return groupDigest(A, { gid: g.gid, subject: g.subject, ids, who: "owner", since });
+      const ids = resolveOwnerIds(db, A.cfg);
+      if (String(a.question ?? "").trim()) return groupAsk(A, { gid: g.gid, subject: label, question: String(a.question), ids, name: "pemilik" });
+      return groupDigest(A, { gid: g.gid, subject: label, ids, who: "owner", since });
+    },
+  },
+  {
+    def: {
+      name: "group_search",
+      description:
+        "Cari pesan, keputusan, atau konteks lintas SEMUA grup WhatsApp (atau grup tertentu) berdasarkan kata kunci. Khusus chat pribadi pemilik — pakai untuk melacak topik lintas grup atau mengambil konteks sebelum koordinasi ke grup sebelah.",
+      parameters: obj({
+        query: str("kata kunci pencarian (mis. 'revisi login', 'invoice', 'Andi')"),
+        group: str("opsional: batasi ke nama/alias/ID grup tertentu"),
+        days: num("opsional: rentang hari ke belakang (default 30, maks 180)"),
+      }, ["query"]),
+    },
+    run(a, ctx: Ctx) {
+      const A = ctx.assistant;
+      if (!ctx.chatId || isSharedChat(ctx.chatId) || A.profile(ctx.chatId).shared || !isOwnerChat(A, ctx.chatId))
+        throw new Error("group_search hanya tersedia di chat pribadi pemilik");
+      const db = A.h.db;
+      const metaAll = readGroupMeta(A.cfg.homeDir);
+      let gids: string[] | undefined;
+      const q = String(a.group ?? "").trim().toLowerCase();
+      if (q) {
+        const all = loggedGroups(db).map((g) => ({ gid: g.gid, subject: groupSubject(db, g.gid), alias: metaAll[g.gid]?.alias ?? "" }));
+        gids = all.filter((g) => g.gid.toLowerCase() === q || g.gid.split("@")[0] === q || g.subject.toLowerCase().includes(q) || (g.alias && g.alias.toLowerCase().includes(q))).map((g) => g.gid);
+        if (!gids.length) return JSON.stringify({ hits: [], note: `tidak ada grup yang cocok dengan "${a.group}"` });
+      }
+      const res = groupSearch(db, A, { query: String(a.query ?? ""), gids, days: a.days ? Number(a.days) : undefined });
+      return JSON.stringify(res);
+    },
+  },
+  {
+    def: {
+      name: "group_draft_send",
+      description:
+        "Siapkan draf pesan untuk membalas atau berkoordinasi ke sebuah grup WhatsApp (TIDAK pernah mengirim langsung ke grup!). " +
+        "Sistem menyimpan draf sementara dan mengirim kartu pratinjau bertombol ke pemilik untuk disetujui (kirim via bot jika grup diizinkan, atau ambil teks siap copy-paste). " +
+        "Khusus chat pribadi pemilik.",
+      parameters: obj({
+        target_group: str("nama, alias, atau ID grup tujuan (mis. 'Tim Dev', 'Klien Alpha', atau '1203…@g.us')"),
+        text: str("isi pesan draf yang sudah rapi, siap kirim/salin"),
+        reply_to_msg_id: str("opsional: msg_id pesan asal di grup tujuan jika ingin quote-reply pesan tersebut"),
+      }, ["target_group", "text"]),
+    },
+    sideEffect: true,
+    async run(a, ctx: Ctx) {
+      const A = ctx.assistant;
+      if (!ctx.chatId || isSharedChat(ctx.chatId) || A.profile(ctx.chatId).shared || !isOwnerChat(A, ctx.chatId))
+        throw new Error("group_draft_send hanya tersedia di chat pribadi pemilik");
+      const db = A.h.db;
+      const metaAll = readGroupMeta(A.cfg.homeDir);
+      const allGids = new Set<string>([...loggedGroups(db).map((g) => g.gid), ...Object.keys(metaAll)]);
+      const groups = [...allGids].map((gid) => ({ gid, subject: groupSubject(db, gid) || gid, alias: metaAll[gid]?.alias ?? "", role: metaAll[gid]?.role ?? "" }));
+      const q = String(a.target_group ?? "").trim().toLowerCase();
+      const hits = groups.filter((g) => g.gid.toLowerCase() === q || g.gid.split("@")[0] === q || g.subject.toLowerCase().includes(q) || (g.alias && g.alias.toLowerCase().includes(q)));
+      if (hits.length !== 1) {
+        return JSON.stringify({
+          pilih_grup: true,
+          note: hits.length ? "ada beberapa grup cocok — tanyakan user grup mana yang dimaksud" : `grup "${a.target_group}" tidak ditemukan`,
+          groups: groups.map((g) => ({ group: g.alias || g.subject, subject: g.subject, id: g.gid, ...(g.role ? { role: g.role } : {}) })),
+        });
+      }
+      const g = hits[0]!;
+      const body = String(a.text ?? "").trim();
+      if (!body) throw new Error("isi draf tidak boleh kosong");
+      const meta = metaAll[g.gid];
+      let replyToMsgId: string | null = null;
+      let replyToJid: string | null = null;
+      let replyToQuote: string | null = null;
+      if (a.reply_to_msg_id) {
+        const row = db.query("SELECT msg_id, sender_jid, user, text FROM group_log WHERE gid=? AND msg_id=?").get(g.gid, String(a.reply_to_msg_id)) as { msg_id: string; sender_jid: string | null; user: string; text: string } | null;
+        if (row) {
+          replyToMsgId = row.msg_id;
+          replyToJid = row.sender_jid || `${row.user}@s.whatsapp.net`;
+          replyToQuote = row.text.slice(0, 180);
+        }
+      }
+      const label = groupDisplayName(db, A.cfg.homeDir, g.gid);
+      const draft = saveDraft(db, {
+        ownerChatId: ctx.chatId,
+        targetGid: g.gid,
+        targetName: label,
+        text: body.slice(0, 3500),
+        replyToMsgId,
+        replyToJid,
+        replyToQuote,
+        allowSend: !!meta?.allowApprovedSend,
+        botPrefix: meta?.botPrefix,
+      });
+      await A.sendDraftCard(ctx.chatId, draft);
+      return JSON.stringify({
+        id: draft.id,
+        target: label,
+        allow_send: draft.allowSend,
+        status: "pending_approval",
+        note: "Kartu pratinjau draf bertombol sudah dikirim ke chat ini dan itulah balasanmu — jangan ulangi isi draf atau mengirim teks tambahan.",
+      });
     },
   },
   {

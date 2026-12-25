@@ -75,6 +75,10 @@ export interface Item {
   chat_id: string | null;
   /** JSON array ID gambar (catatan) */
   attachments?: string | null;
+  /** referensi sumber eksternal (mis. `wa:<gid>:<msg_id>`) untuk deduplikasi & tautan konteks */
+  source_ref?: string | null;
+  /** metadata sumber (JSON ringan: `{ gid, group, msg_id, sender, pic, quote, at }`) */
+  meta?: string | null;
   attempts: number;
   retry_at: number;
   claimed_at: number;
@@ -205,26 +209,32 @@ export class Items {
   get(id: string) {
     return this.db.query("SELECT * FROM items WHERE id=?").get(id) as Item | null;
   }
+  findBySourceRef(sourceRef: string): Item | null {
+    if (!sourceRef) return null;
+    return this.db.query("SELECT * FROM items WHERE source_ref=? AND status<>'cancelled' ORDER BY created_at DESC LIMIT 1").get(sourceRef) as Item | null;
+  }
   must(id: string, kind?: ItemKind) {
     const it = this.get(id);
     if (!it || (kind && it.kind !== kind)) throw new Error(`${kind ?? "item"} ${id} tidak ditemukan`);
     return it;
   }
 
-  addReminder(r: { title: string; dueAt: number; tz: string; repeat?: string | null; alerts?: string | null; chatId?: string | null; body?: string; nagEvery?: number | null; nagMax?: number | null }, at = Date.now()) {
+  addReminder(r: { title: string; dueAt: number; tz: string; repeat?: string | null; alerts?: string | null; chatId?: string | null; body?: string; nagEvery?: number | null; nagMax?: number | null; sourceRef?: string | null; meta?: Record<string, unknown> | null }, at = Date.now()) {
     const p = planReminder(r, at);
     const id = shortId("r");
+    const meta = r.meta ? JSON.stringify(r.meta) : null;
     this.db
-      .query("INSERT INTO items (id,kind,title,body,due_at,repeat,alerts,alerts_sent,fire_at,tz,status,chat_id,nag_every,nag_max,created_at,updated_at) VALUES (?,'reminder',?,?,?,?,?,?,?,?,'pending',?,?,?,?,?)")
-      .run(id, r.title, r.body ?? null, p.due_at, p.repeat, p.alerts, p.alerts_sent, p.fire_at, r.tz, r.chatId ?? null, nagNum(r.nagEvery), nagNum(r.nagMax), now(), now());
+      .query("INSERT INTO items (id,kind,title,body,due_at,repeat,alerts,alerts_sent,fire_at,tz,status,chat_id,nag_every,nag_max,source_ref,meta,created_at,updated_at) VALUES (?,'reminder',?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)")
+      .run(id, r.title, r.body ?? null, p.due_at, p.repeat, p.alerts, p.alerts_sent, p.fire_at, r.tz, r.chatId ?? null, nagNum(r.nagEvery), nagNum(r.nagMax), r.sourceRef ?? null, meta, now(), now());
     return this.get(id)!;
   }
 
-  addTodo(t: { title: string; body?: string; tags?: string; chatId?: string | null }) {
+  addTodo(t: { title: string; body?: string; tags?: string; chatId?: string | null; sourceRef?: string | null; meta?: Record<string, unknown> | null }) {
     const id = shortId("t");
+    const meta = t.meta ? JSON.stringify(t.meta) : null;
     this.db
-      .query("INSERT INTO items (id,kind,title,body,tags,status,chat_id,created_at,updated_at) VALUES (?,'todo',?,?,?,'pending',?,?,?)")
-      .run(id, t.title, t.body ?? null, t.tags ?? null, t.chatId ?? null, now(), now());
+      .query("INSERT INTO items (id,kind,title,body,tags,status,chat_id,source_ref,meta,created_at,updated_at) VALUES (?,'todo',?,?,?,'pending',?,?,?,?,?)")
+      .run(id, t.title, t.body ?? null, t.tags ?? null, t.chatId ?? null, t.sourceRef ?? null, meta, now(), now());
     return this.get(id)!;
   }
 

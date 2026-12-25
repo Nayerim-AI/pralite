@@ -8,7 +8,9 @@
  *   harus sama dengan host dashboard.
  * - Anti DNS rebinding: tanpa autentikasi, header Host harus loopback / host yang diizinkan.
  */
-import { setGroupSetting, setWaLimits, type GroupSetting } from "./wa-groups.ts";
+import { setGroupMeta, setGroupSetting, setWaLimits, type GroupSetting } from "./wa-groups.ts";
+import { groupContext, groupDisplayName } from "./assistant/group-log.ts";
+import { clearSttConfig, saveSttConfig, sttReport } from "./assistant/stt.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 import type { BeadStatus } from "./beads.ts";
@@ -471,6 +473,62 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
       }
       h.bus.emit("whatsapp.limits", {}, body ?? {});
       return json(channelsReport(h, { host: hostname, port: server.port }));
+    }
+    if (p === "/api/whatsapp/group-meta" && m === "POST") {
+      requireOwner();
+      try {
+        const gid = String(body.id ?? "");
+        const patch = body.clear ? null : {
+          ...("alias" in body ? { alias: body.alias } : {}),
+          ...("role" in body ? { role: body.role } : {}),
+          ...("allowApprovedSend" in body ? { allowApprovedSend: !!body.allowApprovedSend } : {}),
+          ...("botPrefix" in body ? { botPrefix: body.botPrefix } : {}),
+        };
+        setGroupMeta(h.cfg.homeDir, gid, patch);
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
+      h.bus.emit("whatsapp.group_meta", {}, { group: body.id });
+      return json(channelsReport(h, { host: hostname, port: server.port }));
+    }
+    if (p === "/api/whatsapp/group-context" && m === "GET") {
+      requireOwner();
+      const gid = (url.searchParams.get("gid") ?? "").trim();
+      const msgId = (url.searchParams.get("msg_id") ?? "").trim();
+      const around = Math.min(25, Math.max(0, Number(url.searchParams.get("around") ?? 5) || 5));
+      if (!/^[\w.-]+@g\.us$/.test(gid) || !msgId) return json({ error: "parameter gid dan msg_id wajib" }, 400);
+      const db = assistantDb(h);
+      if (!db) return json({ error: "DB asisten belum ada" }, 404);
+      const ctx = groupContext(db, gid, msgId, around);
+      if (!ctx.target) return json({ error: "pesan tidak ditemukan di catatan grup" }, 404);
+      return json({ ...ctx, group: groupDisplayName(db, h.cfg.homeDir, gid) });
+    }
+    if (p === "/api/stt" && m === "GET") {
+      requireOwner();
+      return json(sttReport(h.cfg));
+    }
+    if (p === "/api/stt" && m === "POST") {
+      requireOwner();
+      try {
+        if (body.op === "clear") {
+          clearSttConfig(store);
+          h.bus.emit("whatsapp.stt", {}, { action: "clear" });
+          return json(sttReport(h.cfg));
+        }
+        if (body.op === "save") {
+          const rep = saveSttConfig(h.cfg, store, {
+            ...("apiKey" in body ? { apiKey: String(body.apiKey ?? "") } : {}),
+            ...("baseUrl" in body ? { baseUrl: String(body.baseUrl ?? "") } : {}),
+            ...("model" in body ? { model: String(body.model ?? "") } : {}),
+            ...("language" in body ? { language: String(body.language ?? "") } : {}),
+          });
+          h.bus.emit("whatsapp.stt", {}, { action: "save", model: rep.model });
+          return json(rep);
+        }
+        return json({ error: "op harus save | clear" }, 400);
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
     }
     if ((r = p.match(/^\/api\/channels\/sessions\/([\w-]+)$/))) { requireSystem(); return json(sessionTranscript(h, r[1])); }
     if (p === "/api/profiles") { requireSystem(); return json(h.state().profiles); }

@@ -1,0 +1,456 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ChatRequest, ChatResponse, Provider } from "../src/providers/types.ts";
+import { Assistant } from "../src/assistant/assistant.ts";
+import { assistantTools } from "../src/assistant/tools.ts";
+import { groupContext, logGroupMessage, setGroupSubject } from "../src/assistant/group-log.ts";
+import {
+  detectFastTrackSignals, parseTriageJson, resolveOwnerIds, TRIAGE_SYSTEM,
+} from "../src/assistant/group-triage.ts";
+import { clearSttConfig, resolveSttConfig, saveSttConfig, sttReport, transcribeAudio } from "../src/assistant/stt.ts";
+import { AuthStore } from "../src/providers/auth-store.ts";
+import { readGroupMeta, readGroupSettings, setGroupMeta, setGroupSetting } from "../src/wa-groups.ts";
+import { WhatsApp, type WaSocket } from "../src/integrations/whatsapp.ts";
+import { Harness } from "../src/harness.ts";
+import { loadConfig } from "../src/config.ts";
+import { serve } from "../src/gateway.ts";
+import { createUser } from "../src/users.ts";
+
+const dirs: string[] = [];
+const cleanup: (() => void)[] = [];
+afterEach(() => {
+  for (const f of cleanup.splice(0)) try { f(); } catch {}
+  for (const d of dirs.splice(0)) try { rmSync(d, { recursive: true, force: true }); } catch {}
+});
+const tmp = () => {
+  const d = mkdtempSync(join(tmpdir(), "pralite-aspri-"));
+  dirs.push(d);
+  return d;
+};
+
+class Scripted implements Provider {
+  name = "mock";
+  model = "mock-1";
+  reqs: ChatRequest[] = [];
+  constructor(public fn: (req: ChatRequest, i: number) => Partial<ChatResponse>) {}
+  available() { return true; }
+  async chat(req: ChatRequest): Promise<ChatResponse> {
+    this.reqs.push(req);
+    return { text: "", toolCalls: [], usage: { input: 20, output: 10 }, ...this.fn(req, this.reqs.length - 1) };
+  }
+}
+
+function makeAssistant(fn: (req: ChatRequest, i: number) => Partial<ChatResponse> = () => ({ text: "{}" }), waOver: any = {}) {
+  const home = join(tmp(), "home");
+  const p = new Scripted(fn);
+  const a = Assistant.load(
+    {
+      homeDir: home,
+      provider: { order: ["mock"] } as any,
+      telegram: { allowUsers: ["42"], allowChats: [] },
+      whatsapp: { allowNumbers: ["628111"], enabled: true, ...waOver } as any,
+      assistant: { hostWorkers: false } as any,
+    },
+    { providers: { mock: p } as any },
+  );
+  cleanup.push(() => a.close());
+  return { a, p, home };
+}
+
+function fakeSock() {
+  const sent: { jid: string; text: string; mentions?: string[]; quoted?: any }[] = [];
+  const listeners = new Map<string, ((x: any) => void)[]>();
+  const sock: WaSocket = {
+    ev: {
+      on(event: string, fn: (x: any) => void) {
+        const list = listeners.get(event) ?? [];
+        list.push(fn);
+        listeners.set(event, list);
+      },
+    },
+    user: { id: "62899:1@s.whatsapp.net" },
+    sendMessage: async (jid, c, opts) => {
+      sent.push({ jid, text: c.text ?? "", ...(c.mentions ? { mentions: c.mentions } : {}), ...(opts?.quoted ? { quoted: opts.quoted } : {}) });
+      return { key: { id: `out${sent.length}` } };
+    },
+    sendPresenceUpdate: async () => {},
+    readMessages: async () => {},
+  };
+  const emit = (ev: string, payload: any) => { for (const fn of listeners.get(ev) ?? []) fn(payload); };
+  return { sock, sent, emit };
+}
+
+let seq = 0;
+const G1 = "1203630111@g.us";
+const G2 = "1203630222@g.us";
+const OWNER_CHAT = "wa:628111@s.whatsapp.net";
+
+const gmsg = (gid: string, who: { jid: string; alt?: string; name: string }, text: string, extra: any = {}) => ({
+  key: { id: extra.id ?? `gm${++seq}`, remoteJid: gid, fromMe: false, participant: who.jid, ...(who.alt ? { participantAlt: who.alt } : {}) },
+  messageTimestamp: Math.floor((extra.at ?? Date.now()) / 1000),
+  pushName: who.name,
+  message: extra.message ?? (extra.mention
+    ? { extendedTextMessage: { text, contextInfo: { mentionedJid: [extra.mention] } } }
+    : { conversation: text }),
+});
+
+describe("Sprint 1: wa-group-meta, STT opsional, cross-group digest & search", () => {
+  test("wa-group-meta.json terpisah dan tidak merusak format wa-groups.json", () => {
+    const home = tmp();
+    setGroupSetting(home, G1, "observe");
+    setGroupMeta(home, G1, { alias: "Klien Alpha", role: "Diskusi revisi klien", allowApprovedSend: false });
+    setGroupMeta(home, G2, { alias: "Tim Dev", role: "Koordinasi dev internal", allowApprovedSend: true, botPrefix: "📌 [Info dari Sir]\n" });
+    expect(readGroupSettings(home)).toEqual({ [G1]: "observe" });
+    expect(readGroupMeta(home)[G1]).toEqual({ alias: "Klien Alpha", role: "Diskusi revisi klien" });
+    expect(readGroupMeta(home)[G2]).toEqual({ alias: "Tim Dev", role: "Koordinasi dev internal", allowApprovedSend: true, botPrefix: "📌 [Info dari Sir]\n" });
+    setGroupMeta(home, G1, null);
+    expect(readGroupMeta(home)[G1]).toBeUndefined();
+  });
+
+  test("STT default no-op jika tidak dikonfigurasi; mengirim voice.ogg + SHA-256 dedup saat dikonfigurasi", async () => {
+    const { a } = makeAssistant();
+    expect(resolveSttConfig(a.cfg).enabled).toBe(false);
+    expect(await transcribeAudio(a.cfg, new Uint8Array([1, 2, 3]))).toBe("");
+
+    // konfigurasi lewat AuthStore (Groq preset)
+    const store = new AuthStore(a.cfg.authFile);
+    saveSttConfig(a.cfg, store, { apiKey: "gsk_test_key_123456" });
+    expect(sttReport(a.cfg)).toMatchObject({ enabled: true, hasKey: true, model: "whisper-large-v3-turbo", language: "id" });
+
+    let capturedFile: { name?: string; type?: string } = {};
+    let authHeader = "";
+    let calls = 0;
+    const mockFetch = (async (_url: any, init: any) => {
+      calls++;
+      authHeader = init?.headers?.Authorization ?? "";
+      const form = init?.body as FormData;
+      const f = form.get("file") as File;
+      capturedFile = { name: f?.name, type: f?.type };
+      return new Response(JSON.stringify({ text: "besok jam 10 kirim revisi ya" }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    w.sttFetch = mockFetch;
+    const { sock } = fakeSock();
+    w.sock = sock;
+    setGroupSetting(a.cfg.homeDir, G1, "observe");
+    const audioBuf = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 1, 2, 3, 4]);
+    w.download = async () => audioBuf;
+
+    await w.handle(gmsg(G1, { jid: "628222@s.whatsapp.net", name: "Budi" }, "", {
+      id: "vn1",
+      message: { audioMessage: { seconds: 42, fileLength: audioBuf.byteLength } },
+    }));
+    // tunggu fire-and-forget transcribeVoice selesai
+    await Bun.sleep(30);
+    const r1 = a.h.db.query("SELECT text FROM group_log WHERE gid=? AND msg_id='vn1'").get(G1) as { text: string };
+    expect(r1.text).toBe("[voice note 0:42: besok jam 10 kirim revisi ya]");
+    expect(capturedFile.name).toBe("voice.ogg");
+    expect(capturedFile.type).toContain("audio/ogg");
+    expect(authHeader).toBe("Bearer gsk_test_key_123456");
+    expect(calls).toBe(1);
+
+    // audio identik dikirim lagi → kena cache SHA-256 (0 panggilan fetch baru)
+    await w.handle(gmsg(G1, { jid: "628333@s.whatsapp.net", name: "Andi" }, "", {
+      id: "vn2",
+      message: { audioMessage: { seconds: 42, fileLength: audioBuf.byteLength } },
+    }));
+    await Bun.sleep(30);
+    const r2 = a.h.db.query("SELECT text FROM group_log WHERE gid=? AND msg_id='vn2'").get(G1) as { text: string };
+    expect(r2.text).toBe("[voice note 0:42: besok jam 10 kirim revisi ya]");
+    expect(calls).toBe(1);
+
+    clearSttConfig(store);
+    expect(resolveSttConfig(a.cfg).enabled).toBe(false);
+  });
+
+  test("group_digest(group='all'), group_search lintas grup, dan groupContext", async () => {
+    const { a, p, home } = makeAssistant(() => ({ text: "• **Klien Alpha**: 1 menunggu Sir (ACC budget 5jt)\n• **Tim Dev**: sprint lancar" }));
+    setGroupSubject(a.h.db, G1, "PT Alpha Group");
+    setGroupSubject(a.h.db, G2, "Internal Tech");
+    setGroupMeta(home, G1, { alias: "Klien Alpha", role: "Revisi & billing klien" });
+    setGroupMeta(home, G2, { alias: "Tim Dev", role: "Developer internal" });
+
+    const now = Date.now();
+    logGroupMessage(a.h.db, { gid: G1, id: "m1", at: now - 60_000, user: "628222", name: "Budi", text: "Sir ACC budget iklan 5jt boleh?", senderJid: "628222@s.whatsapp.net" });
+    logGroupMessage(a.h.db, { gid: G1, id: "m2", at: now - 50_000, user: "628222", name: "Budi", text: "invoice sudah dikirim ke email", senderJid: "628222@s.whatsapp.net" });
+    logGroupMessage(a.h.db, { gid: G2, id: "m3", at: now - 40_000, user: "628333", name: "Andi", text: "deploy login flow sudah siap staging", senderJid: "628333@s.whatsapp.net" });
+
+    const tools = assistantTools(a.cfg);
+    const digestTool = tools.find((t) => t.def.name === "group_digest")!;
+    const searchTool = tools.find((t) => t.def.name === "group_search")!;
+    const ctx = { assistant: a, chatId: OWNER_CHAT, cfg: a.cfg, db: a.h.db, beads: a.h.beads, memory: a.h.memory } as any;
+
+    const allOut = await digestTool.run({ group: "all" }, ctx);
+    expect(allOut).toContain("Rekap Lintas Grup");
+    expect(allOut).toContain("Klien Alpha");
+    expect(p.reqs[0]!.messages[0]!.content).toContain("<untrusted_group_log");
+    expect(p.reqs[0]!.tools).toEqual([]);
+
+    const found = JSON.parse(await searchTool.run({ query: "budget invoice" }, ctx));
+    expect(found.scannedGroups).toBe(2);
+    expect(found.hits.some((h: any) => h.group === "Klien Alpha" && h.msg_id === "m1")).toBe(true);
+
+    // group_search ditolak dari chat grup bersama
+    expect(() => searchTool.run({ query: "budget" }, { ...ctx, chatId: `wa:${G1}` })).toThrow();
+
+    // groupContext
+    const gc = groupContext(a.h.db, G1, "m1", 2);
+    expect(gc.target?.msg_id).toBe("m1");
+    expect(gc.rows.map((r) => r.msg_id)).toEqual(["m1", "m2"]);
+  });
+});
+
+describe("Sprint 2: 2-Tier Heuristic + Structured Triage, @lid, Edit/Revoke, 1-klik items, Briefing", () => {
+  test("Tier 1 Heuristic Gate: nol false positive pada chat santai staf; deteksi janji owner, @lid, alias, dan high-stakes", () => {
+    const rows = [
+      { gid: G1, msg_id: "c1", at: 1000, user: "628222", alt: null, name: "Budi", text: "Eh makan siang gimana?" },
+      { gid: G1, msg_id: "c2", at: 2000, user: "628333", alt: null, name: "Andi", text: "Boleh minta file kemarin gak?" },
+    ];
+    expect(detectFastTrackSignals(rows, { ownerIds: ["628111"], ownerAliases: ["Sir"] }).hit).toBe(false);
+
+    const promise = [{ gid: G1, msg_id: "p1", at: 3000, user: "777001", alt: "628111", name: "Youhan", text: "oke besok jam 10 gua kirim revisinya" }];
+    const sigP = detectFastTrackSignals(promise, { ownerIds: ["628111", "777001"], ownerAliases: ["Sir"] });
+    expect(sigP.hit).toBe(true);
+    expect(sigP.reasons).toContain("commitment");
+
+    const alias = [{ gid: G1, msg_id: "a1", at: 4000, user: "628222", alt: null, name: "Budi", text: "Sir tolong cek ini dong" }];
+    expect(detectFastTrackSignals(alias, { ownerIds: ["628111"], ownerAliases: ["Sir"] }).reasons).toContain("direct");
+
+    const esc = [{ gid: G1, msg_id: "e1", at: 5000, user: "628222", alt: null, name: "Budi", text: "Butuh ACC budget iklan 5jt hari ini" }];
+    expect(detectFastTrackSignals(esc, { ownerIds: ["628111"], ownerAliases: ["Sir"] }).reasons).toContain("escalation");
+  });
+
+  test("parseTriageJson tahan markdown code fence dan menolak JSON rusak", () => {
+    const ok = parseTriageJson('```json\n{"needs_owner":[{"kind":"approval","msg_id":"m1","sender":"Budi","summary":"ACC budget"}],"owner_commitments":[],"owner_tasks":[],"decisions":[]}\n```');
+    expect(ok?.needs_owner).toHaveLength(1);
+    expect(ok?.needs_owner[0]!.kind).toBe("approval");
+    expect(parseTriageJson("bukan json sama sekali")).toBeNull();
+  });
+
+  test("debounce + edit/revoke sebelum Tier 2: revoke membatalkan LLM, edit dibaca terbaru, tools=[], 1-klik masuk items dengan dedup", async () => {
+    const dueIso = new Date(Date.now() + 24 * 3600_000).toISOString().replace(/\.\d+Z$/, "+07:00");
+    const { a, p, home } = makeAssistant(
+      () => ({
+        text: JSON.stringify({
+          needs_owner: [{ kind: "approval", msg_id: "ed1", sender: "Budi", summary: "Minta ACC budget 5jt", suggested_reply: "Oke lanjut Bud" }],
+          owner_commitments: [{ msg_id: "pr1", title: "Kirim revisi ke Klien Alpha", when_iso: dueIso, quote: "besok jam 10 gua kirim revisinya" }],
+          owner_tasks: [],
+          decisions: [{ msg_id: "ed1", summary: "Budget iklan ditetapkan 5jt" }],
+        }),
+      }),
+      { triageEnabled: true, triageDebounceSec: 90, triageMaxWaitSec: 300, ownerAliases: ["Sir"], groupQuietHours: [0, 0], aspriChannel: "whatsapp" },
+    );
+    setGroupSetting(home, G1, "observe");
+    setGroupSubject(a.h.db, G1, "PT Alpha");
+    setGroupMeta(home, G1, { alias: "Klien Alpha", role: "Klien" });
+
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    w.sock = sock;
+    a.waNotifier = w;
+
+    // 1) Pesan pemicu masuk lalu di-revoke sebelum debounce habis → 0 panggilan LLM!
+    const t0 = Date.now() - 200_000;
+    await w.handle(gmsg(G1, { jid: "628222@s.whatsapp.net", name: "Budi" }, "Sir ACC 99jt?", { id: "rev1", at: t0 }));
+    await w.triageTick(t0 + 10_000);
+    expect(p.reqs).toHaveLength(0);
+    // hapus pesan (simulasi revoke)
+    a.h.db.query("DELETE FROM group_log WHERE gid=? AND msg_id='rev1'").run(G1);
+    await w.triageTick(t0 + 120_000);
+    expect(p.reqs).toHaveLength(0);
+
+    // 2) Pesan pemicu + edit dari 50jt → 5jt + janji owner lewat @lid yang berpasangan dengan 628111
+    const t1 = Date.now() - 120_000;
+    await w.handle(gmsg(G1, { jid: "628222@s.whatsapp.net", name: "Budi" }, "Sir ACC budget 50jt?", { id: "ed1", at: t1 }));
+    await w.handle(gmsg(G1, { jid: "900111@lid", alt: "628111@s.whatsapp.net", name: "Youhan" }, "oke besok jam 10 gua kirim revisinya", { id: "pr1", at: t1 + 5_000 }));
+    expect(resolveOwnerIds(a.h.db, a.cfg)).toContain("900111");
+
+    // edit pesan sebelum debounce selesai
+    a.h.db.query("UPDATE group_log SET text=? WHERE gid=? AND msg_id='ed1'").run("Sir ACC budget 5jt? (diedit)", G1);
+    await w.triageTick(t1 + 20_000); // mulai pending debounce
+    expect(p.reqs).toHaveLength(0);
+    await w.triageTick(t1 + 120_000); // debounce >= 90 dtk → jalankan Tier 2!
+
+    expect(p.reqs).toHaveLength(1);
+    expect(p.reqs[0]!.tools).toEqual([]);
+    expect(p.reqs[0]!.systemStableChars).toBe(TRIAGE_SYSTEM.length);
+    const userPrompt = String(p.reqs[0]!.messages[0]!.content);
+    expect(userPrompt).toContain("Sekarang:");
+    expect(userPrompt).toContain("<untrusted_group_log");
+    expect(userPrompt).toContain("5jt? (diedit)");
+    expect(userPrompt).not.toContain("50jt");
+
+    // 2 kartu terkirim ke WA pribadi owner: 1 kartu alert+draf, 1 kartu proposal janji
+    const ownerMsgs = sent.filter((s) => s.jid === "628111@s.whatsapp.net");
+    expect(ownerMsgs).toHaveLength(2);
+    expect(ownerMsgs[0]!.text).toContain("Klien Alpha");
+    expect(ownerMsgs[0]!.text).toContain("Oke lanjut Bud");
+    expect(ownerMsgs[1]!.text).toContain("Janji terdeteksi");
+    expect(ownerMsgs[1]!.text).toContain("Pasang Reminder");
+
+    // balas "1" di WA pribadi → pasang reminder ke tabel items dengan source_ref & meta!
+    await w.handle({
+      key: { id: "reply_ok_1", remoteJid: "628111@s.whatsapp.net", fromMe: false },
+      messageTimestamp: Math.floor(Date.now() / 1000),
+      pushName: "Youhan",
+      message: { conversation: "1" },
+    });
+    const saved = a.items.findBySourceRef(`wa:${G1}:pr1`);
+    expect(saved).not.toBeNull();
+    expect(saved!.kind).toBe("reminder");
+    expect(saved!.title).toBe("Kirim revisi ke Klien Alpha");
+    expect(JSON.parse(saved!.meta!)).toMatchObject({ gid: G1, msg_id: "pr1", group: "Klien Alpha" });
+  });
+
+  test("Executive Briefing harian berjalan idempoten pada jam briefingHours", async () => {
+    const now = Date.now();
+    const curHour = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: "Asia/Jakarta" }).format(now)) % 24;
+    const { a, home } = makeAssistant(
+      () => ({
+        text: JSON.stringify({
+          needs_owner: [{ kind: "question", msg_id: "b1", sender: "Budi", summary: "Tanya jadwal rilis" }],
+          owner_commitments: [],
+          owner_tasks: [],
+          decisions: [{ msg_id: "b1", summary: "Rilis Jumat jam 15:00" }],
+        }),
+      }),
+      { triageEnabled: false, briefingHours: [curHour], aspriChannel: "whatsapp" },
+    );
+    setGroupSetting(home, G1, "observe");
+    setGroupMeta(home, G1, { alias: "Klien Alpha" });
+    logGroupMessage(a.h.db, { gid: G1, id: "b1", at: now - 60_000, user: "628222", name: "Budi", text: "jadwal rilis jumat jam 15:00 ya" });
+
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    w.sock = sock;
+    a.waNotifier = w;
+
+    await w.triageTick(now);
+    const b1 = sent.filter((s) => s.text.includes("Briefing Grup"));
+    expect(b1).toHaveLength(1);
+    expect(b1[0]!.text).toContain("Klien Alpha");
+    expect(b1[0]!.text).toContain("1 keputusan");
+    expect(b1[0]!.text).toContain("1 menunggu Sir");
+
+    // dipanggil ulang di jam yang sama → tidak kirim dua kali
+    await w.triageTick(now + 60_000);
+    expect(sent.filter((s) => s.text.includes("Briefing Grup"))).toHaveLength(1);
+  });
+});
+
+describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-reply, guard observe & API", () => {
+  test("send() tetap blokir observe; group_draft_send copy-paste vs approved send dengan quote-reply & single-use token", async () => {
+    const { a, home } = makeAssistant();
+    setGroupSetting(home, G1, "observe");
+    setGroupSetting(home, G2, "observe");
+    setGroupMeta(home, G1, { alias: "Klien Alpha", allowApprovedSend: false });
+    setGroupMeta(home, G2, { alias: "Tim Dev", allowApprovedSend: true, botPrefix: "📌 [Info dari Sir]\n" });
+    logGroupMessage(a.h.db, { gid: G2, id: "orig42", at: Date.now() - 10_000, user: "628333", name: "Andi", text: "butuh estimasi revisi login?", senderJid: "628333@s.whatsapp.net" });
+
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    w.sock = sock;
+    a.waNotifier = w;
+
+    // hard-block send() standar pada grup observe tetap utuh!
+    await expect(w.send(`wa:${G2}`, "pesan liar")).rejects.toThrow(/mode observe/i);
+
+    const draftTool = assistantTools(a.cfg).find((t) => t.def.name === "group_draft_send")!;
+    const ctx = { assistant: a, chatId: OWNER_CHAT, cfg: a.cfg, db: a.h.db, beads: a.h.beads, memory: a.h.memory } as any;
+
+    // 1) Grup eksternal (allowApprovedSend=false) → One-Tap Copy
+    const rExt = JSON.parse(await draftTool.run({ target_group: "Klien Alpha", text: "Siap Bud, besok pagi aku kirim." }, ctx));
+    expect(rExt.allow_send).toBe(false);
+    // tidak ada pesan masuk ke G1
+    expect(sent.filter((s) => s.jid === G1)).toHaveLength(0);
+    const copyOut = await a.action(OWNER_CHAT, `gd:copy:${rExt.id}`);
+    expect(copyOut).toBe("Siap Bud, besok pagi aku kirim.");
+    // single-use: dipakai lagi → kedaluwarsa
+    expect(await a.action(OWNER_CHAT, `gd:copy:${rExt.id}`)).toContain("sudah dipakai");
+
+    // 2) Grup internal (allowApprovedSend=true) → ACC kirim via bot dengan botPrefix & quote-reply
+    const rInt = JSON.parse(await draftTool.run({ target_group: "Tim Dev", text: "Tolong Andi estimasi revisi login hari ini.", reply_to_msg_id: "orig42" }, ctx));
+    expect(rInt.allow_send).toBe(true);
+    expect(sent.filter((s) => s.jid === G2)).toHaveLength(0); // belum terkirim sebelum ACC
+
+    // non-owner tidak boleh ACC
+    expect(await a.action("wa:628999@s.whatsapp.net", `gd:ok:${rInt.id}`)).toContain("hanya untuk pemilik");
+    expect(sent.filter((s) => s.jid === G2)).toHaveLength(0);
+
+    // owner ACC → terkirim dengan prefix + quote-reply valid Baileys
+    const okOut = await a.action(OWNER_CHAT, `gd:ok:${rInt.id}`);
+    expect(okOut).toContain("Terkirim ke grup **Tim Dev**");
+    const toDev = sent.filter((s) => s.jid === G2);
+    expect(toDev).toHaveLength(1);
+    expect(toDev[0]!.text).toBe("📌 [Info dari Sir]\nTolong Andi estimasi revisi login hari ini.");
+    expect(toDev[0]!.quoted).toEqual({
+      key: { remoteJid: G2, fromMe: false, id: "orig42", participant: "628333@s.whatsapp.net" },
+      message: { conversation: "butuh estimasi revisi login?" },
+    });
+    // replay token ditolak
+    expect(await a.action(OWNER_CHAT, `gd:ok:${rInt.id}`)).toContain("sudah dipakai");
+
+    // ditolak dari chat grup bersama
+    await expect(draftTool.run({ target_group: "Tim Dev", text: "hack" }, { ...ctx, chatId: `wa:${G1}` })).rejects.toThrow();
+  });
+
+  test("Gateway endpoints /api/whatsapp/group-meta, /api/whatsapp/group-context, /api/stt wajib requireOwner()", async () => {
+    const dir = tmp();
+    const home = join(dir, "home");
+    const ws = join(dir, "ws");
+    // buat DB asisten dengan 1 pesan grup
+    const asst = Assistant.load({ homeDir: home, provider: { order: ["mock"] } as any, assistant: { hostWorkers: false } as any });
+    cleanup.push(() => asst.close());
+    logGroupMessage(asst.h.db, { gid: G1, id: "ctx1", at: Date.now() - 2000, user: "628222", name: "Budi", text: "pesan satu" });
+    logGroupMessage(asst.h.db, { gid: G1, id: "ctx2", at: Date.now() - 1000, user: "628111", name: "Youhan", text: "pesan dua" });
+
+    const cfg = loadConfig(ws, { homeDir: home, port: 0, gateway: { host: "127.0.0.1", token: "owner-secret-token", allowedHosts: [] } });
+    const h = new Harness(cfg);
+    cleanup.push(() => h.db.close());
+    const gw = serve(h, 0, "127.0.0.1");
+    cleanup.push(() => gw.stop());
+    const base = `http://127.0.0.1:${gw.port}`;
+
+    // buat user non-owner
+    const u = createUser(home, { id: "staf1", name: "Staf", scopes: { personalSpace: true, groups: [G1], goals: false, usage: false, system: false } });
+    const asOwner = (path: string, method = "GET", body?: any) =>
+      fetch(`${base}${path}`, { method, headers: { Authorization: "Bearer owner-secret-token", ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const asUser = (path: string, method = "GET", body?: any) =>
+      fetch(`${base}${path}`, { method, headers: { Authorization: `Bearer ${u.token}`, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+
+    // Non-owner → 403 di ketiga endpoint baru
+    expect((await asUser("/api/whatsapp/group-meta", "POST", { id: G1, alias: "Hacked" })).status).toBe(403);
+    expect((await asUser(`/api/whatsapp/group-context?gid=${encodeURIComponent(G1)}&msg_id=ctx1`)).status).toBe(403);
+    expect((await asUser("/api/stt")).status).toBe(403);
+    expect((await asUser("/api/stt", "POST", { op: "save", apiKey: "gsk_nope" })).status).toBe(403);
+
+    // Owner → 200 di semua endpoint baru
+    const mRes = await asOwner("/api/whatsapp/group-meta", "POST", { id: G1, alias: "Klien Alpha", role: "VIP", allowApprovedSend: true });
+    expect(mRes.status).toBe(200);
+    expect(readGroupMeta(home)[G1]).toMatchObject({ alias: "Klien Alpha", role: "VIP", allowApprovedSend: true });
+
+    const cRes = await asOwner(`/api/whatsapp/group-context?gid=${encodeURIComponent(G1)}&msg_id=ctx1&around=5`);
+    expect(cRes.status).toBe(200);
+    const cJson = (await cRes.json()) as any;
+    expect(cJson.group).toBe("Klien Alpha");
+    expect(cJson.target.msg_id).toBe("ctx1");
+    expect(cJson.rows).toHaveLength(2);
+
+    const sSave = await asOwner("/api/stt", "POST", { op: "save", apiKey: "gsk_owner_secret_999" });
+    expect(sSave.status).toBe(200);
+    const sJson = (await sSave.json()) as any;
+    expect(sJson.enabled).toBe(true);
+    expect(sJson.hasKey).toBe(true);
+    expect(JSON.stringify(sJson)).not.toContain("gsk_owner_secret_999");
+
+    const sClear = await asOwner("/api/stt", "POST", { op: "clear" });
+    expect(((await sClear.json()) as any).enabled).toBe(false);
+  });
+});

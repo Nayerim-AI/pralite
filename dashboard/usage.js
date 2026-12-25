@@ -256,7 +256,7 @@ export function createUsageController({ get, api, esc, toast }) {
       if (r.error) throw new Error(r.error);
       const open = body.querySelector("details.c-groups")?.open;
       const openLim = body.querySelector("details.c-limits")?.open;
-      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus, input[data-wa-group-limit]:focus")) return; // jangan ganggu yang sedang mengisi
+      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus, input[data-wa-group-limit]:focus, input[data-wa-meta-alias]:focus, input[data-wa-meta-role]:focus")) return; // jangan ganggu yang sedang mengisi
       body.innerHTML = connHtml(r);
       if (open) body.querySelector("details.c-groups")?.setAttribute("open", "");
       if (openLim) body.querySelector("details.c-limits")?.setAttribute("open", "");
@@ -292,9 +292,15 @@ export function createUsageController({ get, api, esc, toast }) {
         const opts = [["", def], ...Object.entries(GMODE_LABEL)].map(([v, l]) => `<option value="${v}"${(g.setting ?? "") === v ? " selected" : ""}>${esc(l)}</option>`).join("");
         // batas tanya hanya berlaku di grup aktif (observe dibalas lewat chat pribadi, dihitung per orang)
         const name = esc(g.subject || g.id);
+        const meta = g.meta || {};
         const lim = g.mode === "active" ? `<label class="c-lim"><input type="number" min="0" step="1" data-wa-group-limit="${esc(g.id)}" value="${g.limit ?? ""}" placeholder="${perDay || "∞"}" aria-label="batas tanya per hari di grup ${name}" title="kosong = ikut jatah umum (${perDay || "tanpa batas"}); 0 = tanpa batas"> tanya/hari</label>` : "";
-        return `<div class="c-group"><span>${icon(g.mode ?? "off")} ${esc(g.subject || "(tanpa nama)")} <code>${esc(g.id)}</code></span>
-          <span class="c-gset">${lim}<select data-wa-group="${esc(g.id)}" aria-label="mode grup ${name}">${opts}</select></span></div>`;
+        const metaRow = `<div class="c-group small muted" style="padding-left:1.2em;gap:.4em;flex-wrap:wrap">
+          <input type="text" data-wa-meta-alias="${esc(g.id)}" value="${esc(meta.alias || "")}" placeholder="alias (mis. Tim Dev)" style="width:10em" aria-label="alias grup ${name}">
+          <input type="text" data-wa-meta-role="${esc(g.id)}" value="${esc(meta.role || "")}" placeholder="peran grup untuk aspri" style="flex:1;min-width:12em" aria-label="peran grup ${name}">
+          <label title="izinkan bot mengirim draf yang sudah di-ACC pemilik ke grup ini"><input type="checkbox" data-wa-meta-send="${esc(g.id)}"${meta.allowApprovedSend ? " checked" : ""}> izinkan kirim draf</label>
+        </div>`;
+        return `<div class="c-group"><span>${icon(g.mode ?? "off")} ${esc(g.subject || "(tanpa nama)")}${meta.alias ? ` <strong>(${esc(meta.alias)})</strong>` : ""} <code>${esc(g.id)}</code></span>
+          <span class="c-gset">${lim}<select data-wa-group="${esc(g.id)}" aria-label="mode grup ${name}">${opts}</select></span></div>${g.mode ? metaRow : ""}`;
       })
       .join("");
     const n = (m) => groups.filter((g) => (g.mode ?? "off") === m).length;
@@ -394,6 +400,23 @@ export function createUsageController({ get, api, esc, toast }) {
       } catch (e) {
         toast?.(e);
         inp.disabled = false;
+      }
+      return;
+    }
+    const metaInp = ev.target.closest?.("input[data-wa-meta-alias], input[data-wa-meta-role], input[data-wa-meta-send]");
+    if (metaInp) {
+      const gid = metaInp.dataset.waMetaAlias || metaInp.dataset.waMetaRole || metaInp.dataset.waMetaSend;
+      const patch = metaInp.dataset.waMetaAlias ? { alias: metaInp.value }
+        : metaInp.dataset.waMetaRole ? { role: metaInp.value }
+        : { allowApprovedSend: metaInp.checked };
+      metaInp.disabled = true;
+      try {
+        await api("/api/whatsapp/group-meta", { id: gid, ...patch });
+        metaInp.blur();
+        await loadConn();
+      } catch (e) {
+        toast?.(e);
+        metaInp.disabled = false;
       }
       return;
     }

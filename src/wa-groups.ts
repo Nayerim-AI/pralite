@@ -112,3 +112,89 @@ export function setWaLimits(homeDir: string, patch: Record<string, unknown>): Wa
   limitsCache.delete(limitsFile(homeDir));
   return readWaLimits(homeDir);
 }
+
+/**
+ * Metadata per grup WhatsApp yang diatur dari dashboard / config tambahan: ~/.pralite/wa-group-meta.json
+ * Terpisah dari wa-groups.json agar format lama `{ "<gid>": "active"|"observe"|"off" }` tetap 100% kompatibel.
+ * - alias: nama pendek grup (mis. "Klien Alpha", "Tim Dev")
+ * - role: 1 kalimat peran grup untuk konteks aspri & koordinasi lintas grup
+ * - allowApprovedSend: izinkan bot mengirim draf yang sudah di-ACC pemilik ke grup ini (default false = copy-paste)
+ * - botPrefix: prefiks opsional saat bot mengirim draf terotorisasi (mis. "📌 [Info dari Sir]\n")
+ */
+export interface GroupMeta {
+  alias?: string;
+  role?: string;
+  allowApprovedSend?: boolean;
+  botPrefix?: string;
+}
+
+const metaFile = (homeDir: string) => join(homeDir, "wa-group-meta.json");
+const metaCache = new Map<string, { mtime: number; data: Record<string, GroupMeta> }>();
+
+function cleanMeta(raw: unknown): GroupMeta | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const out: GroupMeta = {};
+  if (typeof r.alias === "string" && r.alias.trim()) out.alias = r.alias.trim().slice(0, 60);
+  if (typeof r.role === "string" && r.role.trim()) out.role = r.role.trim().slice(0, 240);
+  if (typeof r.allowApprovedSend === "boolean") out.allowApprovedSend = r.allowApprovedSend;
+  if (typeof r.botPrefix === "string" && r.botPrefix.length) out.botPrefix = r.botPrefix.slice(0, 120);
+  return Object.keys(out).length ? out : null;
+}
+
+export function readGroupMeta(homeDir: string): Record<string, GroupMeta> {
+  const f = metaFile(homeDir);
+  let mtime = 0;
+  try { mtime = existsSync(f) ? statSync(f).mtimeMs : 0; } catch {}
+  const c = metaCache.get(f);
+  if (c && c.mtime === mtime) return c.data;
+  const data: Record<string, GroupMeta> = {};
+  if (mtime) {
+    try {
+      const raw = JSON.parse(readFileSync(f, "utf8"));
+      for (const [k, v] of Object.entries(raw ?? {})) {
+        if (!GROUP_ID.test(k)) continue;
+        const m = cleanMeta(v);
+        if (m) data[k] = m;
+      }
+    } catch {}
+  }
+  metaCache.set(f, { mtime, data });
+  return data;
+}
+
+/** atur metadata satu grup; patch null atau kosong = hapus entri grup */
+export function setGroupMeta(homeDir: string, gid: string, patch: Partial<GroupMeta> | null): Record<string, GroupMeta> {
+  if (!GROUP_ID.test(gid)) throw new Error(`ID grup tidak valid: ${gid}`);
+  const all = { ...readGroupMeta(homeDir) };
+  if (patch === null) {
+    delete all[gid];
+  } else {
+    const cur = { ...(all[gid] ?? {}) };
+    if ("alias" in patch) {
+      const v = typeof patch.alias === "string" ? patch.alias.trim().slice(0, 60) : "";
+      if (v) cur.alias = v;
+      else delete cur.alias;
+    }
+    if ("role" in patch) {
+      const v = typeof patch.role === "string" ? patch.role.trim().slice(0, 240) : "";
+      if (v) cur.role = v;
+      else delete cur.role;
+    }
+    if ("allowApprovedSend" in patch) {
+      if (patch.allowApprovedSend === true) cur.allowApprovedSend = true;
+      else delete cur.allowApprovedSend;
+    }
+    if ("botPrefix" in patch) {
+      const v = typeof patch.botPrefix === "string" ? patch.botPrefix.slice(0, 120) : "";
+      if (v) cur.botPrefix = v;
+      else delete cur.botPrefix;
+    }
+    const cleaned = cleanMeta(cur);
+    if (cleaned) all[gid] = cleaned;
+    else delete all[gid];
+  }
+  writeAtomic(metaFile(homeDir), JSON.stringify(all, null, 2));
+  metaCache.delete(metaFile(homeDir));
+  return readGroupMeta(homeDir);
+}

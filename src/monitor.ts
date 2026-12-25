@@ -494,10 +494,14 @@ export function assistantItems(h: Harness, actor?: AuthActor, chatFilter?: strin
     }
     return s;
   };
-  const withSource = (r: any) => ({ ...r, source: sourceOf(r.chat_id) });
+  const parseMeta = (raw: unknown) => {
+    if (typeof raw !== "string" || !raw) return null;
+    try { return JSON.parse(raw); } catch { return null; }
+  };
+  const withSource = (r: any) => ({ ...r, source: sourceOf(r.chat_id), ...(r.meta ? { group_meta: parseMeta(r.meta) } : {}) });
   // label manusia + alert berikutnya dihitung di server supaya dashboard tidak perlu parser RRULE
   const label = (r: any) => {
-    const out: any = { ...r, source: sourceOf(r.chat_id), repeat_label: r.repeat ? describeRepeat(r.repeat) : "", alerts_label: "" };
+    const out: any = { ...r, source: sourceOf(r.chat_id), ...(r.meta ? { group_meta: parseMeta(r.meta) } : {}), repeat_label: r.repeat ? describeRepeat(r.repeat) : "", alerts_label: "" };
     try { out.alerts_label = parseAlerts(r.alerts).list.map((o) => `${describeOffset(o)} sebelum`).join(", "); } catch {}
     try {
       if (r.due_at != null && r.alerts != null) {

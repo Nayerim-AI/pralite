@@ -232,11 +232,15 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
     "ALTER TABLE items ADD COLUMN attachments TEXT",
     "ALTER TABLE goals ADD COLUMN auto_extensions INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE delegations ADD COLUMN size TEXT",
+    "ALTER TABLE items ADD COLUMN source_ref TEXT",
+    "ALTER TABLE items ADD COLUMN meta TEXT",
+    "ALTER TABLE group_log ADD COLUMN sender_jid TEXT",
   ]) {
     try { db.exec(sql); } catch {}
   }
   db.exec("CREATE INDEX IF NOT EXISTS items_fire ON items(kind, status, fire_at)");
   db.exec("CREATE INDEX IF NOT EXISTS items_chat_open ON items(chat_id, kind, due_at) WHERE status IN ('pending','sending')");
+  db.exec("CREATE INDEX IF NOT EXISTS items_source_ref ON items(source_ref) WHERE source_ref IS NOT NULL");
   // laporan pemakaian & riwayat run memfilter per waktu — tanpa indeks jadi full scan tiap refresh dashboard
   try { db.exec("CREATE INDEX IF NOT EXISTS messages_created ON messages(created_at)"); } catch {}
   try { db.exec("CREATE INDEX IF NOT EXISTS runs_started ON runs(started_at)"); } catch {}
