@@ -1,29 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import {
-  Platform,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
-import { fmtTokens, fmtUsd } from "@/components/format";
+import { Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { WaLimitKey, WaLimitsPatch } from "@/api/types";
 import { LimitInput } from "@/components/fields";
+import { fmtTokens, fmtUsd } from "@/components/format";
 import { Column, Columns, Sheet } from "@/components/layout";
 import { ProviderLoginSection } from "@/components/ProviderLoginSection";
-import { WebKeysSection } from "@/components/WebKeysSection";
 import { ActionButton, Badge, Card, ErrorBanner, SectionLabel, StatusDot } from "@/components/ui";
+import { ConfirmSheet } from "@/components/ui/ConfirmSheet";
+import { useToast } from "@/components/ui/Toast";
+import { WebKeysSection } from "@/components/WebKeysSection";
+import { ModelPickerSheet } from "@/features/system/ModelPickerSheet";
 import { useApi } from "@/hooks/useApi";
 import { useMe } from "@/hooks/useMe";
 import { useMobileUpdate } from "@/hooks/useMobileUpdate";
+import { usePreferencesStore, type ThemeMode } from "@/store/preferences";
 import { useActiveServer } from "@/store/servers";
 import { useSseStore } from "@/store/sse";
-import { colors, contentWidth, radii, spacing } from "@/theme/tokens";
+import { useTheme } from "@/theme/ThemeContext";
+import { contentWidth, radii, spacing } from "@/theme/tokens";
+import { copyOrShareText } from "@/utils/clipboard";
 
 const EFFORTS = [
   { label: "default", value: null },
@@ -46,12 +43,22 @@ const WA_LIMITS: { key: WaLimitKey; label: string; hint: string }[] = [
   { key: "groupDigestPerDay", label: "Chat pribadi anggota grup /orang/hari", hint: "0 = anggota tidak bisa pakai" },
 ];
 
+const THEME_OPTIONS: { id: ThemeMode; label: string }[] = [
+  { id: "carbon", label: "Carbon Dark" },
+  { id: "oled", label: "OLED Black" },
+  { id: "light", label: "Clean Light" },
+];
+
 export default function SistemScreen() {
+  const palette = useTheme();
+  const themeMode = usePreferencesStore((s) => s.theme);
+  const setTheme = usePreferencesStore((s) => s.setTheme);
   const api = useApi();
   const server = useActiveServer();
   const { data: me } = useMe();
   const update = useMobileUpdate();
   const router = useRouter();
+  const toast = useToast();
   const queryClient = useQueryClient();
   const sseStatus = useSseStore((s) => s.status);
   const sseError = useSseStore((s) => s.lastError);
@@ -60,15 +67,21 @@ export default function SistemScreen() {
   const canUsage = isOwner || !!me?.scopes.usage;
   const canSystem = isOwner || !!me?.scopes.system;
 
-  // Modal buat user baru (khusus owner)
+  // Picker model worker / asisten
+  const [modelPicker, setModelPicker] = useState<"worker" | "assistant" | null>(null);
+
+  // Modal buat user baru / hasil rotasi token (khusus owner)
   const [userModal, setUserModal] = useState(false);
   const [newUserId, setNewUserId] = useState("");
   const [newUserName, setNewUserName] = useState("");
   const [newUserGroups, setNewUserGroups] = useState("");
   const [newUserPersonal, setNewUserPersonal] = useState(true);
   const [newUserGoals, setNewUserGoals] = useState(false);
-  const [createdResult, setCreatedResult] = useState<{ token: string; pairingUri?: string } | null>(null);
+  const [createdResult, setCreatedResult] = useState<{ title?: string; token: string; pairingUri?: string } | null>(null);
   const [userFormErr, setUserFormErr] = useState<string | null>(null);
+
+  // Konfirmasi aksi berisiko pada user
+  const [userConfirm, setUserConfirm] = useState<{ kind: "revoke" | "delete" | "rotate"; id: string; name: string } | null>(null);
 
   const usageQuery = useQuery({
     queryKey: ["usage-report", server?.id, 7],
@@ -96,18 +109,26 @@ export default function SistemScreen() {
 
   const effortMut = useMutation({
     mutationFn: (effort: string | null) => api!.setEffort(effort),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["models", server?.id] }),
+    onSuccess: (_r, effort) => {
+      void queryClient.invalidateQueries({ queryKey: ["models", server?.id] });
+      toast.show({ message: `Effort diubah ke ${effort ?? "default"}`, tone: "accent" });
+    },
   });
 
   const waGroupMut = useMutation({
     mutationFn: ({ id, mode }: { id: string; mode: string | null }) => api!.setWhatsappGroup(id, mode),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["channels", server?.id] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["channels", server?.id] });
+      toast.show("Mode grup diperbarui");
+    },
   });
 
   const waLimitMut = useMutation({
     mutationFn: (patch: WaLimitsPatch) => api!.setWhatsappLimits(patch),
-    // balasannya laporan channel terbaru → langsung tampil tanpa berkedip ke nilai lama
-    onSuccess: (report) => queryClient.setQueryData(["channels", server?.id], report),
+    onSuccess: (report) => {
+      queryClient.setQueryData(["channels", server?.id], report);
+      toast.show("Jatah harian disimpan");
+    },
   });
 
   const overviewQuery = useQuery({
@@ -135,7 +156,7 @@ export default function SistemScreen() {
         },
       }),
     onSuccess: (res) => {
-      setCreatedResult({ token: res.token, pairingUri: res.pairingUri });
+      setCreatedResult({ title: "User Mobile Dibuat", token: res.token, pairingUri: res.pairingUri });
       setNewUserId("");
       setNewUserName("");
       setNewUserGroups("");
@@ -146,7 +167,32 @@ export default function SistemScreen() {
 
   const revokeMut = useMutation({
     mutationFn: (id: string) => api!.userRevoke(id),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["users", server?.id] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["users", server?.id] });
+      toast.show({ message: "Akses user dicabut", tone: "warn" });
+    },
+  });
+
+  const rotateMut = useMutation({
+    mutationFn: (id: string) => api!.userRotate(id),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ["users", server?.id] });
+      const pairingUri = server?.url
+        ? `pralite://connect?url=${encodeURIComponent(server.url)}&token=${encodeURIComponent(res.token)}&name=${encodeURIComponent(res.user.name)}`
+        : undefined;
+      setCreatedResult({ title: `Token Baru · ${res.user.name}`, token: res.token, pairingUri });
+      setUserModal(true);
+    },
+    onError: (e) => toast.show({ message: e instanceof Error ? e.message : "Gagal rotasi token", tone: "danger" }),
+  });
+
+  const deleteUserMut = useMutation({
+    mutationFn: (id: string) => api!.userDelete(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["users", server?.id] });
+      toast.show({ message: "User dihapus permanen", tone: "warn" });
+    },
+    onError: (e) => toast.show({ message: e instanceof Error ? e.message : "Gagal menghapus user", tone: "danger" }),
   });
 
   const isRefreshing =
@@ -162,7 +208,7 @@ export default function SistemScreen() {
 
   return (
     <ScrollView
-      style={styles.screen}
+      style={[styles.screen, { backgroundColor: palette.bg }]}
       contentContainerStyle={styles.content}
       refreshControl={
         <RefreshControl
@@ -175,7 +221,7 @@ export default function SistemScreen() {
             }
             if (isOwner) void usersQuery.refetch();
           }}
-          tintColor={colors.accent}
+          tintColor={palette.accent}
         />
       }
     >
@@ -186,10 +232,10 @@ export default function SistemScreen() {
           <SectionLabel>Akun Aktif</SectionLabel>
           <Card>
             <View style={styles.rowBetween}>
-              <Text style={styles.title}>{me?.name ?? "Owner"}</Text>
+              <Text style={[styles.title, { color: palette.text }]}>{me?.name ?? "Owner"}</Text>
               <Badge label={me?.role ?? "owner"} tone="accent" />
             </View>
-            <Text style={styles.muted}>
+            <Text style={[styles.muted, { color: palette.textMuted }]}>
               Profile: {me?.profile ?? "asisten"}
               {me?.scopes.personalSpace ? " · Ruang pribadi aktif" : ""}
             </Text>
@@ -202,12 +248,39 @@ export default function SistemScreen() {
             ) : null}
           </Card>
 
+          <SectionLabel>Tampilan</SectionLabel>
+          <Card>
+            <Text style={[styles.muted, { color: palette.textMuted }]}>Tema Warna</Text>
+            <View style={styles.presetRow}>
+              {THEME_OPTIONS.map((t) => {
+                const active = themeMode === t.id;
+                return (
+                  <Pressable
+                    key={t.id}
+                    onPress={() => void setTheme(t.id)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? palette.accentDim : palette.bg,
+                        borderColor: active ? palette.accent : palette.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: active ? palette.accent : palette.textMuted }]}>
+                      {t.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </Card>
+
           {canUsage ? (
             <>
               <SectionLabel
                 right={
                   <Pressable onPress={() => router.push("/usage")}>
-                    <Text style={styles.link}>Detail →</Text>
+                    <Text style={[styles.link, { color: palette.accent }]}>Detail →</Text>
                   </Pressable>
                 }
               >
@@ -217,12 +290,12 @@ export default function SistemScreen() {
                 <Card>
                   <View style={styles.rowBetween}>
                     <View>
-                      <Text style={styles.dim}>Total Biaya</Text>
-                      <Text style={styles.bigVal}>{fmtUsd(totals?.cost_usd)}</Text>
+                      <Text style={[styles.dim, { color: palette.textDim }]}>Total Biaya</Text>
+                      <Text style={[styles.bigVal, { color: palette.accent }]}>{fmtUsd(totals?.cost_usd)}</Text>
                     </View>
                     <View style={{ alignItems: "flex-end" }}>
-                      <Text style={styles.dim}>Total Token</Text>
-                      <Text style={styles.medVal}>{fmtTokens(totalTokens)}</Text>
+                      <Text style={[styles.dim, { color: palette.textDim }]}>Total Token</Text>
+                      <Text style={[styles.medVal, { color: palette.text }]}>{fmtTokens(totalTokens)}</Text>
                     </View>
                   </View>
                   <View style={styles.metaRow}>
@@ -238,7 +311,17 @@ export default function SistemScreen() {
             <>
               <SectionLabel>Model & Effort Default</SectionLabel>
               <Card>
-                <Text style={styles.muted}>Model: {modelsQuery.data?.current ?? "otomatis (failover)"}</Text>
+                <Text style={[styles.muted, { color: palette.textMuted }]}>
+                  Worker: {modelsQuery.data?.current ?? "otomatis (failover)"}
+                </Text>
+                <Text style={[styles.muted, { color: palette.textMuted }]}>
+                  Asisten: {modelsQuery.data?.assistant?.model ?? modelsQuery.data?.assistant?.profileModel ?? "otomatis"}
+                </Text>
+                <View style={styles.presetRow}>
+                  <ActionButton label="Pilih Model Worker" compact onPress={() => setModelPicker("worker")} />
+                  <ActionButton label="Pilih Model Asisten" compact onPress={() => setModelPicker("assistant")} />
+                </View>
+                <Text style={[styles.dim, { color: palette.textDim, marginTop: 4 }]}>Effort Default</Text>
                 <View style={styles.presetRow}>
                   {EFFORTS.map((ef) => {
                     const active = (modelsQuery.data?.effort ?? null) === ef.value;
@@ -246,9 +329,17 @@ export default function SistemScreen() {
                       <Pressable
                         key={ef.label}
                         onPress={() => effortMut.mutate(ef.value)}
-                        style={[styles.chip, active && styles.chipActive]}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? palette.accentDim : palette.bg,
+                            borderColor: active ? palette.accent : palette.border,
+                          },
+                        ]}
                       >
-                        <Text style={[styles.chipText, active && styles.chipTextActive]}>{ef.label}</Text>
+                        <Text style={[styles.chipText, { color: active ? palette.accent : palette.textMuted }]}>
+                          {ef.label}
+                        </Text>
                       </Pressable>
                     );
                   })}
@@ -271,7 +362,7 @@ export default function SistemScreen() {
                 {(channelsQuery.data?.channels ?? []).map((ch) => (
                   <Card key={ch.id}>
                     <View style={styles.rowBetween}>
-                      <Text style={styles.title}>{ch.label || ch.id}</Text>
+                      <Text style={[styles.title, { color: palette.text }]}>{ch.label || ch.id}</Text>
                       <StatusDot
                         tone={
                           ch.status === "online" || ch.status === "connected"
@@ -283,13 +374,13 @@ export default function SistemScreen() {
                         label={ch.status}
                       />
                     </View>
-                    {ch.bot ? <Text style={styles.muted}>{ch.bot}</Text> : null}
-                    {ch.detail ? <Text style={styles.muted}>{ch.detail}</Text> : null}
+                    {ch.bot ? <Text style={[styles.muted, { color: palette.textMuted }]}>{ch.bot}</Text> : null}
+                    {ch.detail ? <Text style={[styles.muted, { color: palette.textMuted }]}>{ch.detail}</Text> : null}
                     {isOwner && ch.groups && ch.groups.length > 0 ? (
-                      <View style={styles.groupList}>
+                      <View style={[styles.groupList, { borderColor: palette.border }]}>
                         {ch.groups.map((g) => (
                           <View key={g.id} style={styles.groupItem}>
-                            <Text style={styles.groupName} numberOfLines={1}>
+                            <Text style={[styles.groupName, { color: palette.text }]} numberOfLines={1}>
                               {g.subject || g.name || g.id}
                             </Text>
                             <View style={styles.presetRow}>
@@ -299,9 +390,17 @@ export default function SistemScreen() {
                                   <Pressable
                                     key={m.label}
                                     onPress={() => waGroupMut.mutate({ id: g.id, mode: m.value })}
-                                    style={[styles.miniChip, active && styles.chipActive]}
+                                    style={[
+                                      styles.miniChip,
+                                      {
+                                        backgroundColor: active ? palette.accentDim : palette.bg,
+                                        borderColor: active ? palette.accent : palette.border,
+                                      },
+                                    ]}
                                   >
-                                    <Text style={[styles.miniChipText, active && styles.chipTextActive]}>{m.label}</Text>
+                                    <Text style={[styles.miniChipText, { color: active ? palette.accent : palette.textMuted }]}>
+                                      {m.label}
+                                    </Text>
                                   </Pressable>
                                 );
                               })}
@@ -321,8 +420,8 @@ export default function SistemScreen() {
                       </View>
                     ) : null}
                     {isOwner && ch.limits ? (
-                      <View style={styles.groupList}>
-                        <Text style={styles.groupName}>Jatah harian</Text>
+                      <View style={[styles.groupList, { borderColor: palette.border }]}>
+                        <Text style={[styles.groupName, { color: palette.text }]}>Jatah harian</Text>
                         {WA_LIMITS.map((l) => (
                           <LimitInput
                             key={l.key}
@@ -356,7 +455,7 @@ export default function SistemScreen() {
                       setUserModal(true);
                     }}
                   >
-                    <Text style={styles.link}>+ Tambah User</Text>
+                    <Text style={[styles.link, { color: palette.accent }]}>+ Tambah User</Text>
                   </Pressable>
                 }
               >
@@ -364,7 +463,7 @@ export default function SistemScreen() {
               </SectionLabel>
               {(usersQuery.data?.users ?? []).length === 0 ? (
                 <Card>
-                  <Text style={styles.muted}>
+                  <Text style={[styles.muted, { color: palette.textMuted }]}>
                     Belum ada user tambahan. Tambahkan member untuk memberi akses ruang pribadi atau grup tertentu.
                   </Text>
                 </Card>
@@ -374,19 +473,38 @@ export default function SistemScreen() {
                     <Card key={u.id}>
                       <View style={styles.rowBetween}>
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.title}>
-                            {u.name} <Text style={styles.dim}>({u.id})</Text>
+                          <Text style={[styles.title, { color: palette.text }]}>
+                            {u.name} <Text style={[styles.dim, { color: palette.textDim }]}>({u.id})</Text>
                           </Text>
-                          <Text style={styles.dim}>
+                          <Text style={[styles.dim, { color: palette.textDim }]}>
                             role: {u.role} · {u.scopes.personalSpace ? "pribadi" : "tanpa pribadi"} ·{" "}
                             {u.scopes.groups.length} grup
                           </Text>
                         </View>
-                        {u.revokedAt ? (
-                          <Badge label="dicabut" tone="danger" />
-                        ) : (
-                          <ActionButton label="Cabut" compact tone="danger" onPress={() => revokeMut.mutate(u.id)} />
-                        )}
+                        {u.revokedAt ? <Badge label="dicabut" tone="danger" /> : null}
+                      </View>
+                      <View style={styles.presetRow}>
+                        {!u.revokedAt ? (
+                          <>
+                            <ActionButton
+                              label="Rotasi Token"
+                              compact
+                              onPress={() => setUserConfirm({ kind: "rotate", id: u.id, name: u.name })}
+                            />
+                            <ActionButton
+                              label="Cabut"
+                              compact
+                              tone="danger"
+                              onPress={() => setUserConfirm({ kind: "revoke", id: u.id, name: u.name })}
+                            />
+                          </>
+                        ) : null}
+                        <ActionButton
+                          label="Hapus"
+                          compact
+                          tone="danger"
+                          onPress={() => setUserConfirm({ kind: "delete", id: u.id, name: u.name })}
+                        />
                       </View>
                     </Card>
                   ))}
@@ -397,11 +515,13 @@ export default function SistemScreen() {
 
           <SectionLabel>Server Tunnel Aktif</SectionLabel>
           <Card>
-            <Text style={styles.title}>{server?.name ?? "Belum dipilih"}</Text>
-            <Text style={styles.muted}>{server?.url ?? "—"}</Text>
-            {overviewQuery.data?.version ? <Text style={styles.muted}>Pralite server v{overviewQuery.data.version}</Text> : null}
+            <Text style={[styles.title, { color: palette.text }]}>{server?.name ?? "Belum dipilih"}</Text>
+            <Text style={[styles.muted, { color: palette.textMuted }]}>{server?.url ?? "—"}</Text>
+            {overviewQuery.data?.version ? (
+              <Text style={[styles.muted, { color: palette.textMuted }]}>Pralite server v{overviewQuery.data.version}</Text>
+            ) : null}
             {isOwner || me?.scopes.goals ? (
-              <Text style={styles.dim}>
+              <Text style={[styles.dim, { color: palette.textDim }]}>
                 Stream SSE: {sseStatus}
                 {sseError ? ` (${sseError})` : ""}
               </Text>
@@ -415,10 +535,11 @@ export default function SistemScreen() {
           <Card>
             <View style={styles.rowBetween}>
               <View style={{ flex: 1, gap: 2 }}>
-                <Text style={styles.title}>
-                  Pralite Mobile v{update.currentVersion} <Text style={styles.dim}>(rv {update.runtimeVersion})</Text>
+                <Text style={[styles.title, { color: palette.text }]}>
+                  Pralite Mobile v{update.currentVersion}{" "}
+                  <Text style={[styles.dim, { color: palette.textDim }]}>(rv {update.runtimeVersion})</Text>
                 </Text>
-                <Text style={styles.muted}>
+                <Text style={[styles.muted, { color: palette.textMuted }]}>
                   {update.otaReady
                     ? "Update OTA terbaru siap diterapkan!"
                     : update.otaPhase === "downloading"
@@ -430,7 +551,7 @@ export default function SistemScreen() {
                           : "Terhubung ke OTA server Pralite"}
                 </Text>
                 {update.updateId ? (
-                  <Text style={styles.dim}>
+                  <Text style={[styles.dim, { color: palette.textDim }]}>
                     Build: {update.isEmbedded ? "embedded" : "OTA"} · {update.updateId.slice(0, 8)}
                   </Text>
                 ) : null}
@@ -442,7 +563,7 @@ export default function SistemScreen() {
               ) : null}
             </View>
             {update.otaPhase === "error" && update.otaMessage ? (
-              <Text style={styles.dim}>OTA: {update.otaMessage}</Text>
+              <Text style={[styles.dim, { color: palette.textDim }]}>OTA: {update.otaMessage}</Text>
             ) : null}
             <View style={styles.presetRow}>
               <ActionButton
@@ -472,58 +593,97 @@ export default function SistemScreen() {
         </Column>
       </Columns>
 
-      <Sheet visible={userModal} title="Tambah User Mobile" onClose={() => setUserModal(false)}>
+      <Sheet
+        visible={userModal}
+        title={createdResult?.title ?? "Tambah User Mobile"}
+        onClose={() => setUserModal(false)}
+      >
         {createdResult ? (
           <>
-            <Text style={styles.muted}>
+            <Text style={[styles.muted, { color: palette.textMuted }]}>
               Bagikan URI pairing atau token di bawah ini ke perangkat user (hanya tampil sekali):
             </Text>
             <Card>
-              <Text selectable style={styles.mono}>
+              <Text selectable style={[styles.mono, { color: palette.accent }]}>
                 {createdResult.pairingUri ?? createdResult.token}
               </Text>
             </Card>
-            <ActionButton label="Selesai" tone="primary" onPress={() => setUserModal(false)} />
+            <View style={styles.presetRow}>
+              <ActionButton
+                label="Salin / Bagikan URI"
+                tone="primary"
+                compact
+                onPress={async () => {
+                  const res = await copyOrShareText(
+                    createdResult.pairingUri ?? createdResult.token,
+                    "Pairing URI Pralite",
+                  );
+                  if (res === "copied") toast.show({ message: "Pairing URI disalin", tone: "accent" });
+                }}
+              />
+              <ActionButton label="Selesai" compact onPress={() => setUserModal(false)} />
+            </View>
           </>
         ) : (
           <>
             <TextInput
-              style={styles.input}
+              style={[
+                styles.input,
+                { backgroundColor: palette.bg, borderColor: palette.borderStrong, color: palette.text },
+              ]}
               value={newUserId}
               onChangeText={setNewUserId}
               placeholder="ID user (huruf kecil, mis. budi)"
-              placeholderTextColor={colors.textDim}
+              placeholderTextColor={palette.textDim}
               autoCapitalize="none"
             />
             <TextInput
-              style={styles.input}
+              style={[
+                styles.input,
+                { backgroundColor: palette.bg, borderColor: palette.borderStrong, color: palette.text },
+              ]}
               value={newUserName}
               onChangeText={setNewUserName}
               placeholder="Nama tampilan (mis. Budi)"
-              placeholderTextColor={colors.textDim}
+              placeholderTextColor={palette.textDim}
             />
             <TextInput
-              style={styles.input}
+              style={[
+                styles.input,
+                { backgroundColor: palette.bg, borderColor: palette.borderStrong, color: palette.text },
+              ]}
               value={newUserGroups}
               onChangeText={setNewUserGroups}
               placeholder="ID Grup WA dipisah koma (opsional)"
-              placeholderTextColor={colors.textDim}
+              placeholderTextColor={palette.textDim}
               autoCapitalize="none"
             />
             <View style={styles.presetRow}>
               <Pressable
                 onPress={() => setNewUserPersonal((v) => !v)}
-                style={[styles.chip, newUserPersonal && styles.chipActive]}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: newUserPersonal ? palette.accentDim : palette.bg,
+                    borderColor: newUserPersonal ? palette.accent : palette.border,
+                  },
+                ]}
               >
-                <Text style={[styles.chipText, newUserPersonal && styles.chipTextActive]}>
+                <Text style={[styles.chipText, { color: newUserPersonal ? palette.accent : palette.textMuted }]}>
                   {newUserPersonal ? "✓ " : ""}Ruang Pribadi
                 </Text>
               </Pressable>
               <Pressable
                 onPress={() => setNewUserGoals((v) => !v)}
-                style={[styles.chip, newUserGoals && styles.chipActive]}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: newUserGoals ? palette.accentDim : palette.bg,
+                    borderColor: newUserGoals ? palette.accent : palette.border,
+                  },
+                ]}
               >
-                <Text style={[styles.chipText, newUserGoals && styles.chipTextActive]}>
+                <Text style={[styles.chipText, { color: newUserGoals ? palette.accent : palette.textMuted }]}>
                   {newUserGoals ? "✓ " : ""}Akses Goals
                 </Text>
               </Pressable>
@@ -547,55 +707,85 @@ export default function SistemScreen() {
           </>
         )}
       </Sheet>
+
+      <ConfirmSheet
+        visible={!!userConfirm}
+        title={
+          userConfirm?.kind === "rotate"
+            ? "Rotasi Token User?"
+            : userConfirm?.kind === "delete"
+              ? "Hapus User Permanen?"
+              : "Cabut Akses User?"
+        }
+        message={
+          userConfirm?.kind === "rotate"
+            ? `Token lama milik ${userConfirm.name} akan langsung tidak berlaku dan diganti token baru.`
+            : userConfirm?.kind === "delete"
+              ? `Akun ${userConfirm.name} (${userConfirm.id}) akan dihapus permanen dari daftar.`
+              : `Akses perangkat milik ${userConfirm?.name ?? ""} akan langsung dicabut (401).`
+        }
+        confirmLabel={
+          userConfirm?.kind === "rotate" ? "Rotasi Token" : userConfirm?.kind === "delete" ? "Hapus" : "Cabut Akses"
+        }
+        tone={userConfirm?.kind === "rotate" ? "primary" : "danger"}
+        loading={revokeMut.isPending || rotateMut.isPending || deleteUserMut.isPending}
+        onClose={() => setUserConfirm(null)}
+        onConfirm={() => {
+          const target = userConfirm;
+          setUserConfirm(null);
+          if (!target) return;
+          if (target.kind === "revoke") revokeMut.mutate(target.id);
+          else if (target.kind === "rotate") rotateMut.mutate(target.id);
+          else deleteUserMut.mutate(target.id);
+        }}
+      />
+
+      <ModelPickerSheet
+        visible={!!modelPicker}
+        target={modelPicker ?? "worker"}
+        data={modelsQuery.data}
+        onClose={() => setModelPicker(null)}
+      />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg },
+  screen: { flex: 1 },
   content: { ...contentWidth.page, padding: spacing.lg, paddingBottom: 36, gap: spacing.sm },
   rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
   metaRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginTop: spacing.xs },
   presetRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
   list: { gap: spacing.sm },
-  title: { color: colors.text, fontSize: 14, fontWeight: "600" },
-  bigVal: { color: colors.accent, fontSize: 22, fontWeight: "800" },
-  medVal: { color: colors.text, fontSize: 18, fontWeight: "700" },
-  muted: { color: colors.textMuted, fontSize: 12 },
-  dim: { color: colors.textDim, fontSize: 11 },
-  link: { color: colors.accent, fontSize: 12, fontWeight: "600" },
+  title: { fontSize: 14, fontWeight: "600" },
+  bigVal: { fontSize: 22, fontWeight: "800" },
+  medVal: { fontSize: 18, fontWeight: "700" },
+  muted: { fontSize: 12 },
+  dim: { fontSize: 11 },
+  link: { fontSize: 12, fontWeight: "600" },
   chip: {
     paddingHorizontal: spacing.md,
     paddingVertical: 6,
     borderRadius: radii.full,
-    backgroundColor: colors.bg,
     borderWidth: 1,
-    borderColor: colors.border,
   },
-  chipActive: { backgroundColor: colors.accentDim, borderColor: colors.accent },
-  chipText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
-  chipTextActive: { color: colors.accent },
-  groupList: { gap: spacing.sm, marginTop: spacing.xs, paddingTop: spacing.xs, borderTopWidth: 1, borderColor: colors.border },
+  chipText: { fontSize: 12, fontWeight: "600" },
+  groupList: { gap: spacing.sm, marginTop: spacing.xs, paddingTop: spacing.xs, borderTopWidth: 1 },
   groupItem: { gap: 6 },
-  groupName: { color: colors.text, fontSize: 13, fontWeight: "500" },
+  groupName: { fontSize: 13, fontWeight: "500" },
   miniChip: {
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: radii.full,
-    backgroundColor: colors.bg,
     borderWidth: 1,
-    borderColor: colors.border,
   },
-  miniChipText: { color: colors.textMuted, fontSize: 11, fontWeight: "600" },
-  mono: { color: colors.accent, fontSize: 12, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" },
+  miniChipText: { fontSize: 11, fontWeight: "600" },
+  mono: { fontSize: 12, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" },
   input: {
-    backgroundColor: colors.bg,
     borderWidth: 1,
-    borderColor: colors.borderStrong,
     borderRadius: radii.md,
     paddingHorizontal: spacing.md,
     paddingVertical: 10,
-    color: colors.text,
     fontSize: 14,
   },
   modalActions: { flexDirection: "row", justifyContent: "flex-end", gap: spacing.sm },

@@ -13,10 +13,15 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PraliteApiClient } from "@/api/client";
 import { ActionButton, Badge, Card, ErrorBanner, SectionLabel } from "@/components/ui";
+import { ConfirmSheet } from "@/components/ui/ConfirmSheet";
+import { useToast } from "@/components/ui/Toast";
 import { parsePairingPayload, useServersStore } from "@/store/servers";
+import { useTheme } from "@/theme/ThemeContext";
 import { colors, contentWidth, radii, spacing } from "@/theme/tokens";
 
 export default function ConnectScreen() {
+  const palette = useTheme();
+  const toast = useToast();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const servers = useServersStore((s) => s.servers);
@@ -24,6 +29,7 @@ export default function ConnectScreen() {
   const addServer = useServersStore((s) => s.addServer);
   const setActiveServer = useServersStore((s) => s.setActiveServer);
   const removeServer = useServersStore((s) => s.removeServer);
+  const [confirmRemove, setConfirmRemove] = useState<{ id: string; name: string } | null>(null);
 
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -166,7 +172,12 @@ export default function ConnectScreen() {
                           }}
                         />
                       ) : null}
-                      <ActionButton label="Hapus" compact tone="danger" onPress={() => void removeServer(srv.id)} />
+                      <ActionButton
+                        label="Hapus"
+                        compact
+                        tone="danger"
+                        onPress={() => setConfirmRemove({ id: srv.id, name: srv.name })}
+                      />
                     </View>
                   </View>
                 </Card>
@@ -283,6 +294,22 @@ export default function ConnectScreen() {
           </View>
         </View>
       </Modal>
+
+      <ConfirmSheet
+        visible={!!confirmRemove}
+        title="Hapus Server?"
+        message={`Profil server "${confirmRemove?.name ?? ""}" beserta token tersimpannya akan dihapus dari perangkat ini.`}
+        confirmLabel="Hapus Server"
+        onClose={() => setConfirmRemove(null)}
+        onConfirm={() => {
+          const target = confirmRemove;
+          setConfirmRemove(null);
+          if (target) {
+            void removeServer(target.id);
+            toast.show({ message: `Server "${target.name}" dihapus`, tone: "warn" });
+          }
+        }}
+      />
     </ScrollView>
   );
 }

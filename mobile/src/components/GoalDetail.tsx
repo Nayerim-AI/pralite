@@ -1,25 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Stack } from "expo-router";
 import { useState } from "react";
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import type { RunRecord } from "@/api/types";
+import { FilePreviewModal, type FilePreviewData } from "@/components/content/FilePreviewModal";
+import { MarkdownRenderer } from "@/components/content/MarkdownRenderer";
 import { fmtAgo, fmtTokens, fmtUsd, GOAL_STATUS_LABEL } from "@/components/format";
+import { SmartComposer } from "@/components/forms/SmartComposer";
+import { Sheet } from "@/components/layout";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner, SectionLabel, type Tone } from "@/components/ui";
+import { ConfirmSheet } from "@/components/ui/ConfirmSheet";
+import { useToast } from "@/components/ui/Toast";
+import { RunInspectorSheet } from "@/features/goals/RunInspectorSheet";
 import { useApi } from "@/hooks/useApi";
 import { useDraft } from "@/store/drafts";
 import { useActiveServer } from "@/store/servers";
 import { useSseStore } from "@/store/sse";
-import { colors, contentWidth, radii, spacing } from "@/theme/tokens";
+import { useTheme } from "@/theme/ThemeContext";
+import { contentWidth, radii, spacing } from "@/theme/tokens";
+import { copyOrShareText } from "@/utils/clipboard";
 
 type DetailTab = "hasil" | "proses" | "runs";
 
@@ -37,16 +36,28 @@ const BEAD_ORDER: Record<string, number> = {
   closed: 3,
 };
 
+const BUDGET_PRESETS = [
+  { label: "+100k tok", tokens: 100_000 },
+  { label: "+250k tok", tokens: 250_000 },
+  { label: "+500k tok", tokens: 500_000 },
+  { label: "+1M tok", tokens: 1_000_000 },
+];
+
 /** `embedded`: tampil di panel kanan tablet, jadi tidak menyentuh header layar. */
 export function GoalDetail({ goalId, embedded = false }: { goalId: string; embedded?: boolean }) {
+  const palette = useTheme();
   const api = useApi();
   const server = useActiveServer();
+  const toast = useToast();
   const queryClient = useQueryClient();
-  const insets = useSafeAreaInsets();
   const recentEvents = useSseStore((s) => s.recentEvents);
 
   const [tab, setTab] = useState<DetailTab>("hasil");
   const [instruction, setInstruction] = useDraft(`goal/${goalId}`);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [budgetOpen, setBudgetOpen] = useState(false);
+  const [inspectedRun, setInspectedRun] = useState<RunRecord | null>(null);
+  const [filePreview, setFilePreview] = useState<FilePreviewData | null>(null);
 
   const stateQuery = useQuery({
     queryKey: ["state", server?.id],
@@ -69,7 +80,24 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
 
   const actionMut = useMutation({
     mutationFn: (action: "pause" | "resume" | "cancel") => api!.goalAction(goalId!, action),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["state", server?.id] }),
+    onSuccess: (_r, action) => {
+      void queryClient.invalidateQueries({ queryKey: ["state", server?.id] });
+      toast.show({
+        message: action === "pause" ? "Goal dijeda" : action === "resume" ? "Goal dilanjutkan" : "Goal dibatalkan",
+        tone: action === "cancel" ? "warn" : "accent",
+      });
+    },
+    onError: (e) => toast.show({ message: e instanceof Error ? e.message : "Aksi gagal", tone: "danger" }),
+  });
+
+  const budgetMut = useMutation({
+    mutationFn: (nextTokens: number) => api!.goalAction(goalId!, "budget", { budget_tokens: nextTokens }),
+    onSuccess: () => {
+      setBudgetOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ["state", server?.id] });
+      toast.show({ message: "Budget token diperbarui", tone: "accent" });
+    },
+    onError: (e) => toast.show({ message: e instanceof Error ? e.message : "Gagal menambah budget", tone: "danger" }),
   });
 
   const instructMut = useMutation({
@@ -77,26 +105,65 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
     onSuccess: () => {
       setInstruction("");
       void queryClient.invalidateQueries({ queryKey: ["state", server?.id] });
+      toast.show({ message: "Instruksi dikirim ke agen", tone: "accent" });
     },
   });
 
   const beadMut = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) => api!.beadUpdate(id, { status }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["state", server?.id] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["state", server?.id] });
+      toast.show("Status langkah diperbarui");
+    },
   });
 
   const stopRunMut = useMutation({
     mutationFn: (runId: string) => api!.runStop(runId),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["state", server?.id] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["state", server?.id] });
+      toast.show({ message: "Run dihentikan", tone: "warn" });
+    },
   });
+
+  async function openOutputFile(path: string, mode: "file" | "diff") {
+    if (!api) return;
+    setFilePreview({ path, title: mode === "diff" ? `diff: ${path}` : path, content: "", isDiff: mode === "diff", loading: true });
+    try {
+      if (mode === "diff") {
+        const res = await api.gitDiff(path);
+        setFilePreview({
+          path,
+          title: `diff: ${path}`,
+          content: res.binary ? "(File biner)" : res.diff || res.patch || "(Tidak ada perubahan diff)",
+          isDiff: true,
+        });
+      } else {
+        const res = await api.fsRead(path);
+        setFilePreview({
+          path,
+          title: path,
+          content: res.binary ? "(File biner — tidak dapat ditampilkan sebagai teks)" : res.content,
+          isDiff: false,
+        });
+      }
+    } catch (e) {
+      setFilePreview({
+        path,
+        title: path,
+        content: e instanceof Error ? e.message : "Gagal membuka file",
+        isDiff: false,
+      });
+    }
+  }
 
   const total = goal?.progress?.total ?? beads.length;
   const closed = goal?.progress?.closed ?? beads.filter((b) => b.status === "closed").length;
   const pct = total > 0 ? Math.min(100, Math.round((closed / total) * 100)) : 0;
+  const hasilText = hasilQuery.data?.final || hasilQuery.data?.draft || "";
 
   return (
     <KeyboardAvoidingView
-      style={styles.screen}
+      style={[styles.screen, { backgroundColor: palette.bg }]}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
       keyboardVerticalOffset={90}
     >
@@ -111,7 +178,7 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
               void stateQuery.refetch();
               void hasilQuery.refetch();
             }}
-            tintColor={colors.accent}
+            tintColor={palette.accent}
           />
         }
       >
@@ -120,25 +187,25 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
         {goal ? (
           <Card>
             <View style={styles.rowBetween}>
-              <Text style={styles.title}>{goal.title}</Text>
+              <Text style={[styles.title, { color: palette.text }]}>{goal.title}</Text>
               <Badge
                 label={GOAL_STATUS_LABEL[goal.status] ?? goal.status}
                 tone={goal.status === "done" || goal.status === "active" ? "accent" : goal.status === "failed" ? "danger" : "warn"}
               />
             </View>
-            {goal.criteria ? <Text style={styles.muted}>{goal.criteria}</Text> : null}
+            {goal.criteria ? <Text style={[styles.muted, { color: palette.textMuted }]}>{goal.criteria}</Text> : null}
             {total > 0 ? (
               <View style={{ gap: 4 }}>
-                <View style={styles.track}>
-                  <View style={[styles.fill, { width: `${pct}%` }]} />
+                <View style={[styles.track, { backgroundColor: palette.surfaceElevated }]}>
+                  <View style={[styles.fill, { width: `${pct}%`, backgroundColor: palette.accent }]} />
                 </View>
-                <Text style={styles.dim}>
+                <Text style={[styles.dim, { color: palette.textDim }]}>
                   {closed}/{total} langkah ({pct}%) · {fmtTokens(goal.used_tokens)}/{fmtTokens(goal.budget_tokens)} tok ·{" "}
                   {fmtUsd(goal.used_cost_usd)}
                 </Text>
               </View>
             ) : null}
-            {goal.last_error ? <Text style={styles.errText}>{goal.last_error}</Text> : null}
+            {goal.last_error ? <Text style={[styles.errText, { color: palette.danger }]}>{goal.last_error}</Text> : null}
             <View style={styles.actions}>
               {goal.status === "active" ? (
                 <ActionButton label="Jeda" compact onPress={() => actionMut.mutate("pause")} />
@@ -147,13 +214,16 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
                 <ActionButton label="Lanjutkan" compact tone="primary" onPress={() => actionMut.mutate("resume")} />
               ) : null}
               {goal.status !== "done" && goal.status !== "cancelled" ? (
-                <ActionButton label="Batalkan" compact tone="danger" onPress={() => actionMut.mutate("cancel")} />
+                <ActionButton label="+ Budget" compact onPress={() => setBudgetOpen(true)} />
+              ) : null}
+              {goal.status !== "done" && goal.status !== "cancelled" ? (
+                <ActionButton label="Batalkan" compact tone="danger" onPress={() => setConfirmCancel(true)} />
               ) : null}
             </View>
           </Card>
         ) : null}
 
-        <View style={styles.segment}>
+        <View style={[styles.segment, { backgroundColor: palette.surface, borderColor: palette.border }]}>
           {(
             [
               ["hasil", "Hasil"],
@@ -161,18 +231,32 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
               ["runs", `Runs (${runs.length})`],
             ] as [DetailTab, string][]
           ).map(([k, label]) => (
-            <Pressable key={k} onPress={() => setTab(k)} style={[styles.segBtn, tab === k && styles.segActive]}>
-              <Text style={[styles.segText, tab === k && styles.segTextActive]}>{label}</Text>
+            <Pressable
+              key={k}
+              onPress={() => setTab(k)}
+              style={[styles.segBtn, tab === k && { backgroundColor: palette.surfaceElevated }]}
+            >
+              <Text style={[styles.segText, { color: tab === k ? palette.accent : palette.textMuted }]}>{label}</Text>
             </Pressable>
           ))}
         </View>
 
         {tab === "hasil" ? (
           <>
-            {hasilQuery.data?.final || hasilQuery.data?.draft ? (
+            {hasilText ? (
               <Card>
-                <Badge label={hasilQuery.data.final ? "Hasil Akhir" : "Draf Terakhir"} tone="accent" />
-                <Text style={styles.bodyText}>{hasilQuery.data.final || hasilQuery.data.draft}</Text>
+                <View style={styles.rowBetween}>
+                  <Badge label={hasilQuery.data?.final ? "Hasil Akhir" : "Draf Terakhir"} tone="accent" />
+                  <ActionButton
+                    label="Salin"
+                    compact
+                    onPress={async () => {
+                      const res = await copyOrShareText(hasilText, goal?.title ?? "Hasil Goal");
+                      if (res === "copied") toast.show({ message: "Hasil disalin", tone: "accent" });
+                    }}
+                  />
+                </View>
+                <MarkdownRenderer content={hasilText} />
               </Card>
             ) : (
               <EmptyState title="Belum ada ringkasan hasil" description="Hasil kerja agen akan tampil di sini begitu tersedia." />
@@ -183,7 +267,13 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
                 <SectionLabel>{`File Output (${hasilQuery.data.files.length})`}</SectionLabel>
                 {hasilQuery.data.files.map((f) => (
                   <Card key={f.path}>
-                    <Text style={styles.mono}>{f.path}</Text>
+                    <Pressable onPress={() => void openOutputFile(f.path, "file")}>
+                      <Text style={[styles.mono, { color: palette.accent }]}>{f.path}</Text>
+                    </Pressable>
+                    <View style={styles.actions}>
+                      <ActionButton label="Lihat Isi" compact onPress={() => void openOutputFile(f.path, "file")} />
+                      <ActionButton label="Git Diff" compact onPress={() => void openOutputFile(f.path, "diff")} />
+                    </View>
                   </Card>
                 ))}
               </>
@@ -198,11 +288,11 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
             beads.map((b) => (
               <Card key={b.id}>
                 <View style={styles.rowBetween}>
-                  <Text style={styles.itemTitle}>{b.title}</Text>
+                  <Text style={[styles.itemTitle, { color: palette.text }]}>{b.title}</Text>
                   <Badge label={b.status} tone={BEAD_TONE[b.status] ?? "neutral"} />
                 </View>
-                <Text style={styles.dim}>{b.id}</Text>
-                {b.description ? <Text style={styles.muted}>{b.description}</Text> : null}
+                <Text style={[styles.dim, { color: palette.textDim }]}>{b.id}</Text>
+                {b.description ? <Text style={[styles.muted, { color: palette.textMuted }]}>{b.description}</Text> : null}
                 <View style={styles.actions}>
                   {b.status !== "closed" ? (
                     <ActionButton
@@ -230,27 +320,34 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
               <EmptyState title="Belum ada riwayat run" />
             ) : (
               runs.map((r) => (
-                <Card key={r.id}>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.itemTitle}>
-                      {r.kind} · step {r.step}
-                    </Text>
-                    <Badge
-                      label={r.status}
-                      tone={r.status === "running" ? "info" : r.status === "done" ? "accent" : "danger"}
-                    />
-                  </View>
-                  <Text style={styles.dim}>
-                    {r.provider}/{r.model} · {fmtTokens(r.tokens_in + r.tokens_out)} tok · {fmtUsd(r.cost_usd)} ·{" "}
-                    {fmtAgo(r.started_at)}
-                  </Text>
-                  {r.error ? <Text style={styles.errText}>{r.error}</Text> : null}
-                  {r.status === "running" ? (
-                    <View style={styles.actions}>
-                      <ActionButton label="Stop Run" compact tone="danger" onPress={() => stopRunMut.mutate(r.id)} />
+                <Pressable key={r.id} onPress={() => setInspectedRun(r)}>
+                  <Card>
+                    <View style={styles.rowBetween}>
+                      <Text style={[styles.itemTitle, { color: palette.text }]}>
+                        {r.kind} · step {r.step}
+                      </Text>
+                      <Badge
+                        label={r.status}
+                        tone={r.status === "running" ? "info" : r.status === "done" ? "accent" : "danger"}
+                      />
                     </View>
-                  ) : null}
-                </Card>
+                    <Text style={[styles.dim, { color: palette.textDim }]}>
+                      {r.provider}/{r.model} · {fmtTokens(r.tokens_in + r.tokens_out)} tok · {fmtUsd(r.cost_usd)} ·{" "}
+                      {fmtAgo(r.started_at)}
+                    </Text>
+                    {r.error ? (
+                      <Text style={[styles.errText, { color: palette.danger }]} numberOfLines={3}>
+                        {r.error}
+                      </Text>
+                    ) : null}
+                    <View style={styles.actions}>
+                      <ActionButton label="Inspect Log" compact onPress={() => setInspectedRun(r)} />
+                      {r.status === "running" ? (
+                        <ActionButton label="Stop Run" compact tone="danger" onPress={() => stopRunMut.mutate(r.id)} />
+                      ) : null}
+                    </View>
+                  </Card>
+                </Pressable>
               ))
             )}
             {goalEvents.length > 0 ? (
@@ -260,7 +357,7 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
                   <Card key={`${ev.ts}-${idx}`}>
                     <View style={styles.rowBetween}>
                       <Badge label={ev.type} tone="info" />
-                      <Text style={styles.dim}>{ev.ts.slice(11, 19)}</Text>
+                      <Text style={[styles.dim, { color: palette.textDim }]}>{ev.ts.slice(11, 19)}</Text>
                     </View>
                   </Card>
                 ))}
@@ -276,71 +373,73 @@ export function GoalDetail({ goalId, embedded = false }: { goalId: string; embed
         </View>
       ) : null}
 
-      <View style={[styles.composer, { paddingBottom: Math.max(spacing.md, insets.bottom + spacing.xs) }]}>
-        <View style={styles.composerRow}>
-          <TextInput
-            style={styles.input}
-            value={instruction}
-            onChangeText={setInstruction}
-            placeholder="Kirim instruksi ke agen goal ini…"
-            placeholderTextColor={colors.textDim}
-          />
-          <ActionButton
-            label="Kirim"
-            tone="primary"
-            compact
-            disabled={!instruction.trim()}
-            loading={instructMut.isPending}
-            onPress={() => instructMut.mutate(instruction.trim())}
-          />
+      <SmartComposer
+        value={instruction}
+        onChangeText={setInstruction}
+        onSend={() => {
+          if (instruction.trim()) instructMut.mutate(instruction.trim());
+        }}
+        placeholder="Kirim instruksi ke agen goal ini…"
+        sending={instructMut.isPending}
+      />
+
+      <ConfirmSheet
+        visible={confirmCancel}
+        title="Batalkan Goal?"
+        message={`Goal "${goal?.title ?? goalId}" akan dihentikan dan ditandai dibatalkan.`}
+        confirmLabel="Ya, Batalkan"
+        loading={actionMut.isPending}
+        onClose={() => setConfirmCancel(false)}
+        onConfirm={() => {
+          setConfirmCancel(false);
+          actionMut.mutate("cancel");
+        }}
+      />
+
+      <Sheet visible={budgetOpen} title="Tambah Budget Token" onClose={() => setBudgetOpen(false)}>
+        <Text style={[styles.muted, { color: palette.textMuted }]}>
+          Terpakai saat ini: {fmtTokens(goal?.used_tokens)} / {fmtTokens(goal?.budget_tokens)} token. Pilih tambahan
+          budget untuk melanjutkan pengerjaan goal:
+        </Text>
+        <View style={styles.actions}>
+          {BUDGET_PRESETS.map((p) => (
+            <ActionButton
+              key={p.label}
+              label={p.label}
+              tone="primary"
+              compact
+              loading={budgetMut.isPending}
+              onPress={() => budgetMut.mutate((goal?.budget_tokens ?? 0) + p.tokens)}
+            />
+          ))}
         </View>
-      </View>
+      </Sheet>
+
+      <RunInspectorSheet run={inspectedRun} onClose={() => setInspectedRun(null)} />
+      <FilePreviewModal preview={filePreview} onClose={() => setFilePreview(null)} />
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg },
+  screen: { flex: 1 },
   content: { ...contentWidth.reading, padding: spacing.lg, gap: spacing.sm, paddingBottom: 32 },
   rowBetween: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: spacing.sm },
-  title: { color: colors.text, fontSize: 16, fontWeight: "700", flex: 1 },
-  itemTitle: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },
-  bodyText: { color: colors.text, fontSize: 13, lineHeight: 20 },
-  muted: { color: colors.textMuted, fontSize: 12, lineHeight: 18 },
-  dim: { color: colors.textDim, fontSize: 11 },
-  errText: { color: colors.danger, fontSize: 12 },
-  mono: { color: colors.accent, fontSize: 12, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" },
-  track: { height: 6, borderRadius: radii.full, backgroundColor: colors.surfaceElevated, overflow: "hidden" },
-  fill: { height: "100%", backgroundColor: colors.accent },
+  title: { fontSize: 16, fontWeight: "700", flex: 1 },
+  itemTitle: { fontSize: 14, fontWeight: "600", flex: 1 },
+  muted: { fontSize: 12, lineHeight: 18 },
+  dim: { fontSize: 11 },
+  errText: { fontSize: 12 },
+  mono: { fontSize: 12, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" },
+  track: { height: 6, borderRadius: radii.full, overflow: "hidden" },
+  fill: { height: "100%" },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginTop: spacing.xs },
   segment: {
     flexDirection: "row",
     padding: 4,
-    backgroundColor: colors.surface,
     borderRadius: radii.md,
     borderWidth: 1,
-    borderColor: colors.border,
   },
   segBtn: { flex: 1, paddingVertical: 8, borderRadius: radii.sm, alignItems: "center" },
-  segActive: { backgroundColor: colors.surfaceElevated },
-  segText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
-  segTextActive: { color: colors.accent },
-  composer: {
-    padding: spacing.md,
-    backgroundColor: colors.surface,
-    borderTopWidth: 1,
-    borderColor: colors.border,
-  },
-  composerRow: { ...contentWidth.reading, flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  input: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 9,
-    color: colors.text,
-    fontSize: 14,
-  },
+  segText: { fontSize: 12, fontWeight: "600" },
 });

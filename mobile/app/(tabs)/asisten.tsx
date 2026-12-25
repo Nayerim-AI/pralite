@@ -1,23 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { useState } from "react";
-import {
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useState } from "react";
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import type { AssistantItem, ItemSource } from "@/api/types";
+import { MarkdownRenderer } from "@/components/content/MarkdownRenderer";
 import { fmtUsd, fmtWhen, GOAL_STATUS_LABEL } from "@/components/format";
+import { ReminderSchedulePicker } from "@/components/forms/DateTimeSheet";
 import { CardGrid, Sheet } from "@/components/layout";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner } from "@/components/ui";
-import type { ItemSource } from "@/api/types";
+import { ConfirmSheet } from "@/components/ui/ConfirmSheet";
+import { SkeletonList } from "@/components/ui/Skeleton";
+import { useToast } from "@/components/ui/Toast";
 import { useApi } from "@/hooks/useApi";
 import { useMe } from "@/hooks/useMe";
 import { useActiveServer } from "@/store/servers";
-import { colors, contentWidth, radii, spacing } from "@/theme/tokens";
+import { useTheme } from "@/theme/ThemeContext";
+import { contentWidth, radii, spacing } from "@/theme/tokens";
 
 type TabKey = "reminder" | "todo" | "catatan" | "memori" | "delegasi";
 
@@ -29,49 +27,55 @@ function formatItemSource(s?: ItemSource): string | null {
   return `${s.platform_label} · ${s.name}`;
 }
 
-const DUE_PRESETS = [
-  { label: "+15 mnt", getMs: () => Date.now() + 15 * 60_000 },
-  { label: "+1 jam", getMs: () => Date.now() + 60 * 60_000 },
-  { label: "+3 jam", getMs: () => Date.now() + 3 * 60 * 60_000 },
-  {
-    label: "Besok 09:00",
-    getMs: () => {
-      const d = new Date();
-      d.setDate(d.getDate() + 1);
-      d.setHours(9, 0, 0, 0);
-      return d.getTime();
-    },
-  },
-];
-
-const REPEAT_PRESETS = [
-  { label: "Sekali", value: "" },
-  { label: "Tiap hari", value: "FREQ=DAILY" },
-  { label: "Hari kerja", value: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR" },
-  { label: "Tiap minggu", value: "FREQ=WEEKLY" },
-];
-
 export default function AsistenScreen() {
+  const palette = useTheme();
   const api = useApi();
   const server = useActiveServer();
   const { data: me } = useMe();
   const router = useRouter();
+  const toast = useToast();
   const queryClient = useQueryClient();
+  const routeParams = useLocalSearchParams<{ add?: string }>();
 
   const isOwner = !me || me.role === "owner";
   const [tab, setTab] = useState<TabKey>("reminder");
   const [spaceFilter, setSpaceFilter] = useState<string>("");
   const [noteQuery, setNoteQuery] = useState("");
+  const [activeTag, setActiveTag] = useState<string>("");
   const [showDoneTodos, setShowDoneTodos] = useState(false);
 
-  // Modal Tambah Item (Reminder / Todo / Catatan / Memori)
+  // Modal Tambah / Edit Item
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<AssistantItem | null>(null);
   const [formTitle, setFormTitle] = useState("");
   const [formBody, setFormBody] = useState("");
   const [formTags, setFormTags] = useState("");
   const [formDueMs, setFormDueMs] = useState(() => Date.now() + 60 * 60_000);
   const [formRepeat, setFormRepeat] = useState("");
   const [formErr, setFormErr] = useState<string | null>(null);
+
+  // Konfirmasi hapus permanen (Catatan / Memori)
+  const [confirmDelete, setConfirmDelete] = useState<
+    | { kind: "note"; id: string; title: string }
+    | { kind: "memory"; text: string }
+    | null
+  >(null);
+
+  // Tangkap quick action dari Beranda (?add=reminder atau ?add=catatan)
+  useEffect(() => {
+    if (routeParams.add === "reminder" || routeParams.add === "catatan" || routeParams.add === "todo") {
+      setTab(routeParams.add);
+      setEditingItem(null);
+      setFormTitle("");
+      setFormBody("");
+      setFormTags("");
+      setFormDueMs(Date.now() + 60 * 60_000);
+      setFormRepeat("");
+      setFormErr(null);
+      setModalOpen(true);
+      router.setParams({ add: undefined });
+    }
+  }, [routeParams.add, router]);
 
   const spaces = isOwner
     ? [
@@ -109,6 +113,7 @@ export default function AsistenScreen() {
       void queryClient.invalidateQueries({ queryKey: ["assistant-items", server?.id] });
       void queryClient.invalidateQueries({ queryKey: ["overview", server?.id] });
     },
+    onError: (e) => toast.show({ message: e instanceof Error ? e.message : "Aksi gagal", tone: "danger" }),
   });
 
   const memMut = useMutation({
@@ -116,13 +121,32 @@ export default function AsistenScreen() {
       payload.op === "add"
         ? api!.memoryAdd("user", payload.text, me?.profile)
         : api!.memoryRemove("user", payload.text, me?.profile),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["memory", server?.id] }),
+    onSuccess: (_res, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["memory", server?.id] });
+      toast.show({
+        message: vars.op === "add" ? "Memori ditambahkan" : "Memori dihapus",
+        tone: "accent",
+      });
+    },
+    onError: (e) => toast.show({ message: e instanceof Error ? e.message : "Gagal mengubah memori", tone: "danger" }),
   });
 
   const reminders = itemsQuery.data?.reminders ?? [];
   const todos = itemsQuery.data?.todos ?? [];
   const todosDone = itemsQuery.data?.todosDone ?? [];
-  const notes = (itemsQuery.data?.notes ?? []).filter((n) => {
+  const rawNotes = itemsQuery.data?.notes ?? [];
+
+  const allNoteTags = Array.from(
+    new Set(
+      rawNotes
+        .flatMap((n) => (n.tags ? n.tags.split(/[,\s]+/) : []))
+        .map((t) => t.replace(/^#/, "").trim())
+        .filter(Boolean),
+    ),
+  ).slice(0, 12);
+
+  const notes = rawNotes.filter((n) => {
+    if (activeTag && !(n.tags ?? "").toLowerCase().includes(activeTag.toLowerCase())) return false;
     const q = noteQuery.trim().toLowerCase();
     return !q || `${n.title} ${n.body ?? ""} ${n.tags ?? ""}`.toLowerCase().includes(q);
   });
@@ -130,17 +154,29 @@ export default function AsistenScreen() {
   const tabs: [TabKey, string][] = [
     ["reminder", `Reminder (${reminders.length})`],
     ["todo", `Todo (${todos.length})`],
-    ["catatan", `Catatan (${itemsQuery.data?.notes.length ?? 0})`],
+    ["catatan", `Catatan (${rawNotes.length})`],
     ...(isOwner || me?.scopes.personalSpace ? ([["memori", "Memori"]] as [TabKey, string][]) : []),
     ...(isOwner ? ([["delegasi", "Delegasi"]] as [TabKey, string][]) : []),
   ];
 
   function openAddModal() {
+    setEditingItem(null);
     setFormTitle("");
     setFormBody("");
     setFormTags("");
     setFormDueMs(Date.now() + 60 * 60_000);
     setFormRepeat("");
+    setFormErr(null);
+    setModalOpen(true);
+  }
+
+  function openEditModal(item: AssistantItem) {
+    setEditingItem(item);
+    setFormTitle(item.title);
+    setFormBody(item.body ?? "");
+    setFormTags(item.tags ?? "");
+    setFormDueMs(item.due_at ?? Date.now() + 60 * 60_000);
+    setFormRepeat(item.repeat ?? "");
     setFormErr(null);
     setModalOpen(true);
   }
@@ -155,6 +191,16 @@ export default function AsistenScreen() {
     try {
       if (tab === "memori") {
         await memMut.mutateAsync({ op: "add", text: title });
+      } else if (editingItem) {
+        await itemMut.mutateAsync({
+          op: "update",
+          id: editingItem.id,
+          title,
+          body: formBody.trim(),
+          tags: formTags.trim(),
+          ...(editingItem.kind === "reminder" ? { due_at: formDueMs, repeat: formRepeat } : {}),
+        });
+        toast.show({ message: "Perubahan disimpan", tone: "accent" });
       } else {
         const targetChatId =
           spaceFilter && spaceFilter !== "private"
@@ -173,6 +219,7 @@ export default function AsistenScreen() {
           ...(tab === "reminder" ? { due_at: formDueMs, repeat: formRepeat || undefined } : {}),
           ...(targetChatId ? { chat_id: targetChatId } : {}),
         });
+        toast.show({ message: "Item ditambahkan", tone: "accent" });
       }
       setModalOpen(false);
     } catch (e) {
@@ -180,12 +227,32 @@ export default function AsistenScreen() {
     }
   }
 
+  function runUndoableAction(id: string, op: "done" | "cancel", label: string) {
+    itemMut.mutate(
+      { op, id },
+      {
+        onSuccess: () => {
+          toast.show({
+            message: label,
+            tone: op === "done" ? "accent" : "warn",
+            actionLabel: "Urungkan",
+            onAction: () => itemMut.mutate({ op: "reopen", id }),
+          });
+        },
+      },
+    );
+  }
+
   const isRefreshing = itemsQuery.isRefetching || memoryQuery.isRefetching || delegationsQuery.isRefetching;
   const activeErr =
     tab === "memori" ? memoryQuery.error : tab === "delegasi" ? delegationsQuery.error : itemsQuery.error;
+  const isInitialLoading =
+    (tab === "memori" && memoryQuery.isLoading && !memoryQuery.data) ||
+    (tab === "delegasi" && delegationsQuery.isLoading && !delegationsQuery.data) ||
+    (tab !== "memori" && tab !== "delegasi" && itemsQuery.isLoading && !itemsQuery.data);
 
   return (
-    <View style={styles.screen}>
+    <View style={[styles.screen, { backgroundColor: palette.bg }]}>
       {spaces.length > 1 && tab !== "memori" && tab !== "delegasi" ? (
         <ScrollView
           horizontal
@@ -199,9 +266,17 @@ export default function AsistenScreen() {
               <Pressable
                 key={sp.id || "all"}
                 onPress={() => setSpaceFilter(sp.id)}
-                style={[styles.chip, active && styles.chipActive]}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? palette.accentDim : palette.surface,
+                    borderColor: active ? palette.accent : palette.border,
+                  },
+                ]}
               >
-                <Text style={[styles.chipText, active && styles.chipTextActive]}>{sp.label}</Text>
+                <Text style={[styles.chipText, { color: active ? palette.accent : palette.textMuted }]}>
+                  {sp.label}
+                </Text>
               </Pressable>
             );
           })}
@@ -220,9 +295,15 @@ export default function AsistenScreen() {
             <Pressable
               key={key}
               onPress={() => setTab(key)}
-              style={[styles.tabBtn, active && styles.tabBtnActive]}
+              style={[
+                styles.tabBtn,
+                {
+                  backgroundColor: active ? palette.surfaceElevated : palette.surface,
+                  borderColor: active ? palette.accent : palette.border,
+                },
+              ]}
             >
-              <Text style={[styles.tabText, active && styles.tabTextActive]}>{label}</Text>
+              <Text style={[styles.tabText, { color: active ? palette.accent : palette.textMuted }]}>{label}</Text>
             </Pressable>
           );
         })}
@@ -238,261 +319,358 @@ export default function AsistenScreen() {
               if (tab === "memori") void memoryQuery.refetch();
               if (tab === "delegasi") void delegationsQuery.refetch();
             }}
-            tintColor={colors.accent}
+            tintColor={palette.accent}
           />
         }
       >
         {activeErr ? <ErrorBanner message={activeErr.message} onRetry={() => void itemsQuery.refetch()} /> : null}
 
-        {tab === "reminder" ? (
-          reminders.length === 0 ? (
-            <EmptyState
-              title="Tidak ada reminder aktif"
-              description="Tekan tombol + di kanan bawah untuk membuat reminder baru."
-            />
-          ) : (
-            <CardGrid>
-              {reminders.map((r) => {
-                const late = (r.due_at ?? 0) < Date.now();
-                return (
-                  <Card key={r.id} style={late ? styles.lateCard : undefined}>
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.title}>{r.title}</Text>
-                      <Badge label={fmtWhen(r.due_at)} tone={late ? "danger" : "accent"} />
-                    </View>
-                    <View style={styles.metaRow}>
-                      {formatItemSource(r.source) ? (
-                        <Badge label={formatItemSource(r.source)!} tone={r.source?.scope_type === "group" ? "accent" : "info"} />
-                      ) : null}
-                      {r.repeat_label ? <Badge label={`Ulang: ${r.repeat_label}`} tone="info" /> : null}
-                    </View>
-                    {r.body ? <Text style={styles.body}>{r.body}</Text> : null}
-                    <View style={styles.actions}>
-                      <ActionButton
-                        label="+10m"
-                        compact
-                        onPress={() => itemMut.mutate({ op: "snooze", id: r.id, minutes: 10 })}
-                      />
-                      <ActionButton
-                        label="+1j"
-                        compact
-                        onPress={() => itemMut.mutate({ op: "snooze", id: r.id, minutes: 60 })}
-                      />
-                      {!r.repeat ? (
-                        <ActionButton
-                          label="Selesai"
-                          compact
-                          tone="primary"
-                          onPress={() => itemMut.mutate({ op: "done", id: r.id })}
-                        />
-                      ) : null}
-                      <ActionButton
-                        label="Batal"
-                        compact
-                        tone="danger"
-                        onPress={() => itemMut.mutate({ op: "cancel", id: r.id })}
-                      />
-                    </View>
-                  </Card>
-                );
-              })}
-            </CardGrid>
-          )
-        ) : null}
-
-        {tab === "todo" ? (
+        {isInitialLoading ? (
+          <SkeletonList count={4} />
+        ) : (
           <>
-            {todos.length === 0 ? (
-              <EmptyState title="Todo kosong" description="Semua daftar tugas sudah beres." />
-            ) : (
-              <CardGrid>
-                {todos.map((t) => (
-                  <Card key={t.id}>
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.title}>{t.title}</Text>
-                      <ActionButton
-                        label="Selesai"
-                        compact
-                        tone="primary"
-                        onPress={() => itemMut.mutate({ op: "done", id: t.id })}
-                      />
-                    </View>
-                    <View style={styles.metaRow}>
-                      {formatItemSource(t.source) ? (
-                        <Badge label={formatItemSource(t.source)!} tone={t.source?.scope_type === "group" ? "accent" : "info"} />
-                      ) : null}
-                      {t.progress ? <Badge label={t.progress} tone="info" /> : null}
-                    </View>
-                    {t.body ? <Text style={styles.body}>{t.body}</Text> : null}
-                    <View style={styles.actions}>
-                      <ActionButton
-                        label="Hapus"
-                        compact
-                        tone="danger"
-                        onPress={() => itemMut.mutate({ op: "cancel", id: t.id })}
-                      />
-                    </View>
-                  </Card>
-                ))}
-              </CardGrid>
-            )}
-            {todosDone.length > 0 ? (
-              <Pressable onPress={() => setShowDoneTodos((v) => !v)} style={{ paddingVertical: spacing.sm }}>
-                <Text style={styles.link}>
-                  {showDoneTodos ? "▾" : "▸"} Riwayat selesai / batal ({todosDone.length})
-                </Text>
-              </Pressable>
+            {tab === "reminder" ? (
+              reminders.length === 0 ? (
+                <EmptyState
+                  title="Tidak ada reminder aktif"
+                  description="Tekan tombol + di kanan bawah untuk membuat reminder baru."
+                />
+              ) : (
+                <CardGrid>
+                  {reminders.map((r) => {
+                    const late = (r.due_at ?? 0) < Date.now();
+                    return (
+                      <Pressable key={r.id} onPress={() => openEditModal(r)}>
+                        <Card style={late ? { borderColor: palette.danger } : undefined}>
+                          <View style={styles.rowBetween}>
+                            <Text style={[styles.title, { color: palette.text }]}>{r.title}</Text>
+                            <Badge label={fmtWhen(r.due_at)} tone={late ? "danger" : "accent"} />
+                          </View>
+                          <View style={styles.metaRow}>
+                            {formatItemSource(r.source) ? (
+                              <Badge
+                                label={formatItemSource(r.source)!}
+                                tone={r.source?.scope_type === "group" ? "accent" : "info"}
+                              />
+                            ) : null}
+                            {r.repeat_label ? <Badge label={`Ulang: ${r.repeat_label}`} tone="info" /> : null}
+                          </View>
+                          {r.body ? <Text style={[styles.body, { color: palette.textMuted }]}>{r.body}</Text> : null}
+                          <View style={styles.actions}>
+                            <ActionButton
+                              label="+10m"
+                              compact
+                              onPress={() =>
+                                itemMut.mutate(
+                                  { op: "snooze", id: r.id, minutes: 10 },
+                                  { onSuccess: () => toast.show("Ditunda 10 menit") },
+                                )
+                              }
+                            />
+                            <ActionButton
+                              label="+1j"
+                              compact
+                              onPress={() =>
+                                itemMut.mutate(
+                                  { op: "snooze", id: r.id, minutes: 60 },
+                                  { onSuccess: () => toast.show("Ditunda 1 jam") },
+                                )
+                              }
+                            />
+                            {!r.repeat ? (
+                              <ActionButton
+                                label="Selesai"
+                                compact
+                                tone="primary"
+                                onPress={() => runUndoableAction(r.id, "done", "Reminder ditandai selesai")}
+                              />
+                            ) : null}
+                            <ActionButton
+                              label="Batal"
+                              compact
+                              tone="danger"
+                              onPress={() => runUndoableAction(r.id, "cancel", "Reminder dibatalkan")}
+                            />
+                          </View>
+                        </Card>
+                      </Pressable>
+                    );
+                  })}
+                </CardGrid>
+              )
             ) : null}
-            {showDoneTodos ? (
-              <CardGrid>
-                {todosDone.map((t) => (
-                  <Card key={t.id} style={{ opacity: 0.72 }}>
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.muted}>{t.title}</Text>
-                      <ActionButton
-                        label="Buka lagi"
-                        compact
-                        onPress={() => itemMut.mutate({ op: "reopen", id: t.id })}
-                      />
-                    </View>
-                  </Card>
-                ))}
-              </CardGrid>
+
+            {tab === "todo" ? (
+              <>
+                {todos.length === 0 ? (
+                  <EmptyState title="Todo kosong" description="Semua daftar tugas sudah beres." />
+                ) : (
+                  <CardGrid>
+                    {todos.map((t) => (
+                      <Pressable key={t.id} onPress={() => openEditModal(t)}>
+                        <Card>
+                          <View style={styles.rowBetween}>
+                            <Text style={[styles.title, { color: palette.text }]}>{t.title}</Text>
+                            <ActionButton
+                              label="Selesai"
+                              compact
+                              tone="primary"
+                              onPress={() => runUndoableAction(t.id, "done", "Todo selesai")}
+                            />
+                          </View>
+                          <View style={styles.metaRow}>
+                            {formatItemSource(t.source) ? (
+                              <Badge
+                                label={formatItemSource(t.source)!}
+                                tone={t.source?.scope_type === "group" ? "accent" : "info"}
+                              />
+                            ) : null}
+                            {t.progress ? <Badge label={t.progress} tone="info" /> : null}
+                          </View>
+                          {t.body ? <Text style={[styles.body, { color: palette.textMuted }]}>{t.body}</Text> : null}
+                          <View style={styles.actions}>
+                            <ActionButton label="Edit" compact onPress={() => openEditModal(t)} />
+                            <ActionButton
+                              label="Batal"
+                              compact
+                              tone="danger"
+                              onPress={() => runUndoableAction(t.id, "cancel", "Todo dibatalkan")}
+                            />
+                          </View>
+                        </Card>
+                      </Pressable>
+                    ))}
+                  </CardGrid>
+                )}
+                {todosDone.length > 0 ? (
+                  <Pressable onPress={() => setShowDoneTodos((v) => !v)} style={{ paddingVertical: spacing.sm }}>
+                    <Text style={[styles.link, { color: palette.accent }]}>
+                      {showDoneTodos ? "▾" : "▸"} Riwayat selesai / batal ({todosDone.length})
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {showDoneTodos ? (
+                  <CardGrid>
+                    {todosDone.map((t) => (
+                      <Card key={t.id} style={{ opacity: 0.72 }}>
+                        <View style={styles.rowBetween}>
+                          <Text style={[styles.muted, { color: palette.textMuted }]}>{t.title}</Text>
+                          <ActionButton
+                            label="Buka lagi"
+                            compact
+                            onPress={() =>
+                              itemMut.mutate(
+                                { op: "reopen", id: t.id },
+                                { onSuccess: () => toast.show("Todo dibuka kembali") },
+                              )
+                            }
+                          />
+                        </View>
+                      </Card>
+                    ))}
+                  </CardGrid>
+                ) : null}
+              </>
+            ) : null}
+
+            {tab === "catatan" ? (
+              <>
+                <TextInput
+                  style={[
+                    styles.searchInput,
+                    { backgroundColor: palette.surface, borderColor: palette.border, color: palette.text },
+                  ]}
+                  value={noteQuery}
+                  onChangeText={setNoteQuery}
+                  placeholder="Saring catatan (judul, isi, tag)…"
+                  placeholderTextColor={palette.textDim}
+                />
+                {allNoteTags.length > 0 ? (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tagRow}>
+                    <Pressable
+                      onPress={() => setActiveTag("")}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: !activeTag ? palette.accentDim : palette.surface,
+                          borderColor: !activeTag ? palette.accent : palette.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.chipText, { color: !activeTag ? palette.accent : palette.textMuted }]}>
+                        Semua tag
+                      </Text>
+                    </Pressable>
+                    {allNoteTags.map((tag) => {
+                      const active = activeTag === tag;
+                      return (
+                        <Pressable
+                          key={tag}
+                          onPress={() => setActiveTag(active ? "" : tag)}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: active ? palette.accentDim : palette.surface,
+                              borderColor: active ? palette.accent : palette.border,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.textMuted }]}>
+                            #{tag}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                ) : null}
+                {notes.length === 0 ? (
+                  <EmptyState title="Belum ada catatan" description="Tekan + untuk menyimpan catatan baru." />
+                ) : (
+                  <CardGrid>
+                    {notes.map((n) => (
+                      <Pressable key={n.id} onPress={() => openEditModal(n)}>
+                        <Card>
+                          <View style={styles.rowBetween}>
+                            <Text style={[styles.title, { color: palette.text }]}>{n.title}</Text>
+                            <ActionButton
+                              label="Hapus"
+                              compact
+                              tone="danger"
+                              onPress={() => setConfirmDelete({ kind: "note", id: n.id, title: n.title })}
+                            />
+                          </View>
+                          {formatItemSource(n.source) ? (
+                            <View style={styles.metaRow}>
+                              <Badge
+                                label={formatItemSource(n.source)!}
+                                tone={n.source?.scope_type === "group" ? "accent" : "info"}
+                              />
+                            </View>
+                          ) : null}
+                          {n.body ? <MarkdownRenderer content={n.body} /> : null}
+                          {n.tags ? <Text style={[styles.dim, { color: palette.textDim }]}>#{n.tags}</Text> : null}
+                        </Card>
+                      </Pressable>
+                    ))}
+                  </CardGrid>
+                )}
+              </>
+            ) : null}
+
+            {tab === "memori" ? (
+              <>
+                <Card>
+                  <Text style={[styles.title, { color: palette.text }]}>Memori Preferensi User</Text>
+                  <Text style={[styles.muted, { color: palette.textMuted }]}>
+                    {isOwner
+                      ? "Disimpan di ~/.pralite/USER.md (terpisah dari user non-owner)."
+                      : "Memori pribadimu terisolasi khusus untuk akunmu sendiri."}
+                  </Text>
+                </Card>
+                {(memoryQuery.data?.entries.user ?? []).length === 0 ? (
+                  <EmptyState
+                    title="Memori masih kosong"
+                    description="Tambahkan preferensi agar asisten selalu mengingatnya."
+                  />
+                ) : (
+                  <CardGrid>
+                    {(memoryQuery.data?.entries.user ?? []).map((entry, idx) => (
+                      <Card key={`${idx}-${entry.slice(0, 16)}`}>
+                        <Text selectable style={[styles.body, { color: palette.text }]}>
+                          {entry}
+                        </Text>
+                        <View style={styles.actions}>
+                          <ActionButton
+                            label="Hapus"
+                            compact
+                            tone="danger"
+                            onPress={() => setConfirmDelete({ kind: "memory", text: entry })}
+                          />
+                        </View>
+                      </Card>
+                    ))}
+                  </CardGrid>
+                )}
+              </>
+            ) : null}
+
+            {tab === "delegasi" && isOwner ? (
+              (delegationsQuery.data ?? []).length === 0 ? (
+                <EmptyState
+                  title="Belum ada delegasi"
+                  description="Delegasi pekerjaan dari chat asisten ke worker proyek akan muncul di sini."
+                />
+              ) : (
+                <CardGrid>
+                  {(delegationsQuery.data ?? []).map((d) => (
+                    <Pressable
+                      key={d.id}
+                      disabled={!d.goal || !d.local}
+                      onPress={() => {
+                        if (d.goal && d.local) {
+                          router.push({ pathname: "/goal/[goalId]", params: { goalId: d.goal.id } });
+                        }
+                      }}
+                    >
+                      <Card>
+                        <View style={styles.rowBetween}>
+                          <Text style={[styles.title, { color: palette.text }]}>{d.title}</Text>
+                          <Badge
+                            label={d.goal ? (GOAL_STATUS_LABEL[d.goal.status] ?? d.goal.status) : d.status}
+                            tone={d.goal?.status === "done" ? "accent" : d.goal?.status === "failed" ? "danger" : "warn"}
+                          />
+                        </View>
+                        <View style={styles.metaRow}>
+                          <Badge label={d.workspace} tone="info" />
+                          <Badge label={d.profile} />
+                          {d.goal?.used_cost_usd ? (
+                            <Text style={[styles.dim, { color: palette.textDim }]}>{fmtUsd(d.goal.used_cost_usd)}</Text>
+                          ) : null}
+                        </View>
+                        {d.goal?.last_error ? (
+                          <Text style={[styles.errText, { color: palette.danger }]}>{d.goal.last_error}</Text>
+                        ) : null}
+                      </Card>
+                    </Pressable>
+                  ))}
+                </CardGrid>
+              )
             ) : null}
           </>
-        ) : null}
-
-        {tab === "catatan" ? (
-          <>
-            <TextInput
-              style={styles.searchInput}
-              value={noteQuery}
-              onChangeText={setNoteQuery}
-              placeholder="Saring catatan (judul, isi, tag)…"
-              placeholderTextColor={colors.textDim}
-            />
-            {notes.length === 0 ? (
-              <EmptyState title="Belum ada catatan" description="Tekan + untuk menyimpan catatan baru." />
-            ) : (
-              <CardGrid>
-                {notes.map((n) => (
-                  <Card key={n.id}>
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.title}>{n.title}</Text>
-                      <ActionButton
-                        label="Hapus"
-                        compact
-                        tone="danger"
-                        onPress={() => itemMut.mutate({ op: "cancel", id: n.id })}
-                      />
-                    </View>
-                    {formatItemSource(n.source) ? (
-                      <View style={styles.metaRow}>
-                        <Badge label={formatItemSource(n.source)!} tone={n.source?.scope_type === "group" ? "accent" : "info"} />
-                      </View>
-                    ) : null}
-                    {n.body ? <Text style={styles.body}>{n.body}</Text> : null}
-                    {n.tags ? <Text style={styles.dim}>#{n.tags}</Text> : null}
-                  </Card>
-                ))}
-              </CardGrid>
-            )}
-          </>
-        ) : null}
-
-        {tab === "memori" ? (
-          <>
-            <Card>
-              <Text style={styles.title}>Memori Preferensi User</Text>
-              <Text style={styles.muted}>
-                {isOwner
-                  ? "Disimpan di ~/.pralite/USER.md (terpisah dari user non-owner)."
-                  : "Memori pribadimu terisolasi khusus untuk akunmu sendiri."}
-              </Text>
-            </Card>
-            {(memoryQuery.data?.entries.user ?? []).length === 0 ? (
-              <EmptyState title="Memori masih kosong" description="Tambahkan preferensi agar asisten selalu mengingatnya." />
-            ) : (
-              <CardGrid>
-                {(memoryQuery.data?.entries.user ?? []).map((entry, idx) => (
-                  <Card key={`${idx}-${entry.slice(0, 16)}`}>
-                    <Text style={styles.body}>{entry}</Text>
-                    <View style={styles.actions}>
-                      <ActionButton
-                        label="Hapus"
-                        compact
-                        tone="danger"
-                        onPress={() => memMut.mutate({ op: "remove", text: entry })}
-                      />
-                    </View>
-                  </Card>
-                ))}
-              </CardGrid>
-            )}
-          </>
-        ) : null}
-
-        {tab === "delegasi" && isOwner ? (
-          (delegationsQuery.data ?? []).length === 0 ? (
-            <EmptyState
-              title="Belum ada delegasi"
-              description="Delegasi pekerjaan dari chat asisten ke worker proyek akan muncul di sini."
-            />
-          ) : (
-            <CardGrid>
-              {(delegationsQuery.data ?? []).map((d) => (
-                <Pressable
-                  key={d.id}
-                  disabled={!d.goal || !d.local}
-                  onPress={() => {
-                    if (d.goal && d.local) {
-                      router.push({ pathname: "/goal/[goalId]", params: { goalId: d.goal.id } });
-                    }
-                  }}
-                >
-                  <Card>
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.title}>{d.title}</Text>
-                      <Badge
-                        label={d.goal ? (GOAL_STATUS_LABEL[d.goal.status] ?? d.goal.status) : d.status}
-                        tone={d.goal?.status === "done" ? "accent" : d.goal?.status === "failed" ? "danger" : "warn"}
-                      />
-                    </View>
-                    <View style={styles.metaRow}>
-                      <Badge label={d.workspace} tone="info" />
-                      <Badge label={d.profile} />
-                      {d.goal?.used_cost_usd ? <Text style={styles.dim}>{fmtUsd(d.goal.used_cost_usd)}</Text> : null}
-                    </View>
-                    {d.goal?.last_error ? <Text style={styles.errText}>{d.goal.last_error}</Text> : null}
-                  </Card>
-                </Pressable>
-              ))}
-            </CardGrid>
-          )
-        ) : null}
+        )}
       </ScrollView>
 
       {tab !== "delegasi" ? (
-        <Pressable onPress={openAddModal} style={styles.fab}>
-          <Text style={styles.fabText}>+</Text>
+        <Pressable
+          onPress={openAddModal}
+          style={[styles.fab, { backgroundColor: palette.accent }]}
+          accessibilityLabel="Tambah item baru"
+          accessibilityRole="button"
+        >
+          <Text style={[styles.fabText, { color: palette.accentText }]}>+</Text>
         </Pressable>
       ) : null}
 
       <Sheet
         visible={modalOpen}
         title={
-          tab === "reminder"
-            ? "Tambah Reminder"
-            : tab === "todo"
-              ? "Tambah Todo"
-              : tab === "catatan"
-                ? "Tambah Catatan"
-                : "Tambah Memori User"
+          editingItem
+            ? `Edit ${editingItem.kind === "note" ? "Catatan" : editingItem.kind === "todo" ? "Todo" : "Reminder"}`
+            : tab === "reminder"
+              ? "Tambah Reminder"
+              : tab === "todo"
+                ? "Tambah Todo"
+                : tab === "catatan"
+                  ? "Tambah Catatan"
+                  : "Tambah Memori User"
         }
         onClose={() => setModalOpen(false)}
       >
         <TextInput
-          style={styles.input}
+          style={[
+            styles.input,
+            { backgroundColor: palette.bg, borderColor: palette.borderStrong, color: palette.text },
+          ]}
           value={formTitle}
           onChangeText={setFormTitle}
           placeholder={
@@ -504,58 +682,48 @@ export default function AsistenScreen() {
                   ? "Judul catatan"
                   : "mis. Panggil saya Bos, gunakan bahasa Indonesia"
           }
-          placeholderTextColor={colors.textDim}
+          placeholderTextColor={palette.textDim}
         />
 
-        {tab === "reminder" ? (
-          <>
-            <Text style={styles.dim}>Jadwal: {fmtWhen(formDueMs)}</Text>
-            <View style={styles.presetRow}>
-              {DUE_PRESETS.map((p) => (
-                <Pressable
-                  key={p.label}
-                  onPress={() => setFormDueMs(p.getMs())}
-                  style={styles.chip}
-                >
-                  <Text style={styles.chipText}>{p.label}</Text>
-                </Pressable>
-              ))}
-            </View>
-            <Text style={styles.dim}>Pengulangan</Text>
-            <View style={styles.presetRow}>
-              {REPEAT_PRESETS.map((rp) => (
-                <Pressable
-                  key={rp.label}
-                  onPress={() => setFormRepeat(rp.value)}
-                  style={[styles.chip, formRepeat === rp.value && styles.chipActive]}
-                >
-                  <Text style={[styles.chipText, formRepeat === rp.value && styles.chipTextActive]}>
-                    {rp.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </>
+        {(editingItem ? editingItem.kind === "reminder" : tab === "reminder") ? (
+          <ReminderSchedulePicker
+            dueMs={formDueMs}
+            onChangeDueMs={setFormDueMs}
+            repeat={formRepeat}
+            onChangeRepeat={setFormRepeat}
+          />
         ) : null}
 
         {tab !== "memori" ? (
           <TextInput
-            style={[styles.input, { minHeight: 72, textAlignVertical: "top" }]}
+            style={[
+              styles.input,
+              {
+                minHeight: 80,
+                textAlignVertical: "top",
+                backgroundColor: palette.bg,
+                borderColor: palette.borderStrong,
+                color: palette.text,
+              },
+            ]}
             value={formBody}
             onChangeText={setFormBody}
-            placeholder="Detail / isi (opsional)"
-            placeholderTextColor={colors.textDim}
+            placeholder="Detail / isi (mendukung Markdown untuk catatan)"
+            placeholderTextColor={palette.textDim}
             multiline
           />
         ) : null}
 
-        {tab === "catatan" || tab === "todo" ? (
+        {(editingItem ? editingItem.kind !== "reminder" : tab === "catatan" || tab === "todo") ? (
           <TextInput
-            style={styles.input}
+            style={[
+              styles.input,
+              { backgroundColor: palette.bg, borderColor: palette.borderStrong, color: palette.text },
+            ]}
             value={formTags}
             onChangeText={setFormTags}
             placeholder="Tag opsional (mis. kantor, pribadi)"
-            placeholderTextColor={colors.textDim}
+            placeholderTextColor={palette.textDim}
           />
         ) : null}
 
@@ -564,64 +732,79 @@ export default function AsistenScreen() {
         <View style={styles.modalActions}>
           <ActionButton label="Batal" onPress={() => setModalOpen(false)} />
           <ActionButton
-            label="Simpan"
+            label={editingItem ? "Simpan Perubahan" : "Simpan"}
             tone="primary"
             onPress={() => void submitModal()}
             loading={itemMut.isPending || memMut.isPending}
           />
         </View>
       </Sheet>
+
+      <ConfirmSheet
+        visible={!!confirmDelete}
+        title={confirmDelete?.kind === "note" ? "Hapus Catatan?" : "Hapus Memori?"}
+        message={
+          confirmDelete?.kind === "note"
+            ? `Catatan "${confirmDelete.title}" akan dihapus permanen.`
+            : `Entri memori "${confirmDelete?.text.slice(0, 80) ?? ""}" akan dihapus permanen.`
+        }
+        confirmLabel="Hapus Permanen"
+        loading={itemMut.isPending || memMut.isPending}
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={() => {
+          const target = confirmDelete;
+          setConfirmDelete(null);
+          if (!target) return;
+          if (target.kind === "note") {
+            itemMut.mutate(
+              { op: "cancel", id: target.id },
+              { onSuccess: () => toast.show({ message: "Catatan dihapus", tone: "warn" }) },
+            );
+          } else {
+            memMut.mutate({ op: "remove", text: target.text });
+          }
+        }}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg },
+  screen: { flex: 1 },
   chipsWrap: { maxHeight: 46, flexGrow: 0, flexShrink: 0 },
   chips: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, gap: spacing.xs, alignItems: "center" },
+  tagRow: { gap: spacing.xs, paddingVertical: 2 },
   chip: {
     paddingHorizontal: spacing.md,
     paddingVertical: 6,
     borderRadius: radii.full,
-    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
   },
-  chipActive: { backgroundColor: colors.accentDim, borderColor: colors.accent },
-  chipText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
-  chipTextActive: { color: colors.accent },
+  chipText: { fontSize: 12, fontWeight: "600" },
   tabBarWrap: { maxHeight: 48, flexGrow: 0, flexShrink: 0 },
   tabRow: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, gap: spacing.xs, alignItems: "center" },
   tabBtn: {
     paddingHorizontal: spacing.md,
     paddingVertical: 7,
     borderRadius: radii.md,
-    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
   },
-  tabBtnActive: { backgroundColor: colors.surfaceElevated, borderColor: colors.accent },
-  tabText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
-  tabTextActive: { color: colors.accent },
+  tabText: { fontSize: 12, fontWeight: "600" },
   content: { ...contentWidth.page, padding: spacing.lg, paddingTop: spacing.xs, gap: spacing.sm, paddingBottom: 92 },
   rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
   metaRow: { flexDirection: "row", alignItems: "center", gap: spacing.xs, flexWrap: "wrap" },
-  title: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },
-  body: { color: colors.textMuted, fontSize: 13, lineHeight: 19 },
-  muted: { color: colors.textMuted, fontSize: 12 },
-  dim: { color: colors.textDim, fontSize: 11 },
-  errText: { color: colors.danger, fontSize: 12 },
-  link: { color: colors.accent, fontSize: 13, fontWeight: "600" },
+  title: { fontSize: 14, fontWeight: "600", flex: 1 },
+  body: { fontSize: 13, lineHeight: 19 },
+  muted: { fontSize: 12 },
+  dim: { fontSize: 11 },
+  errText: { fontSize: 12 },
+  link: { fontSize: 13, fontWeight: "600" },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginTop: spacing.xs },
-  lateCard: { borderColor: colors.danger },
   searchInput: {
-    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
     borderRadius: radii.md,
     paddingHorizontal: spacing.md,
     paddingVertical: 9,
-    color: colors.text,
     fontSize: 13,
   },
   fab: {
@@ -631,22 +814,17 @@ const styles = StyleSheet.create({
     width: 54,
     height: 54,
     borderRadius: radii.full,
-    backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
     elevation: 4,
   },
-  fabText: { color: colors.accentText, fontSize: 28, fontWeight: "700", lineHeight: 30 },
+  fabText: { fontSize: 28, fontWeight: "700", lineHeight: 30 },
   input: {
-    backgroundColor: colors.bg,
     borderWidth: 1,
-    borderColor: colors.borderStrong,
     borderRadius: radii.md,
     paddingHorizontal: spacing.md,
     paddingVertical: 10,
-    color: colors.text,
     fontSize: 14,
   },
-  presetRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
   modalActions: { flexDirection: "row", justifyContent: "flex-end", gap: spacing.sm, marginTop: spacing.xs },
 });

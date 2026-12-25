@@ -1,26 +1,38 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
-import { useState } from "react";
-import {
-  FlatList,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useState } from "react";
+import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { fmtTokens, fmtUsd, GOAL_STATUS_LABEL } from "@/components/format";
 import { GoalDetail } from "@/components/GoalDetail";
 import { Sheet, SplitView } from "@/components/layout";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner, type Tone } from "@/components/ui";
+import { SkeletonList } from "@/components/ui/Skeleton";
+import { useToast } from "@/components/ui/Toast";
 import { useApi } from "@/hooks/useApi";
 import { useLayout, useSelection } from "@/hooks/useLayout";
 import { useActiveServer } from "@/store/servers";
-import { colors, radii, spacing } from "@/theme/tokens";
+import { useTheme } from "@/theme/ThemeContext";
+import { radii, spacing } from "@/theme/tokens";
 
 type FilterKey = "all" | "active" | "attention" | "done";
+
+const GOAL_TEMPLATES = [
+  {
+    label: "Audit & Fix Bug",
+    criteria: "Temukan akar masalah, perbaiki bug secara bersih, dan pastikan seluruh unit test lulus.",
+    checkCmd: "bun test",
+  },
+  {
+    label: "Riset & Ringkas",
+    criteria: "Telusuri codebase/dokumen terkait dan tulis ringkasan temuan beserta rekomendasi konkret.",
+    checkCmd: "",
+  },
+  {
+    label: "Refactor Modul",
+    criteria: "Rapikan struktur modul tanpa mengubah perilaku publik, pastikan typecheck & test tetap hijau.",
+    checkCmd: "bunx tsc --noEmit && bun test",
+  },
+];
 
 function statusTone(status: string): Tone {
   if (status === "active" || status === "done") return "accent";
@@ -30,10 +42,13 @@ function statusTone(status: string): Tone {
 }
 
 export default function GoalsScreen() {
+  const palette = useTheme();
   const api = useApi();
   const server = useActiveServer();
   const router = useRouter();
+  const toast = useToast();
   const queryClient = useQueryClient();
+  const routeParams = useLocalSearchParams<{ create?: string }>();
 
   const { split } = useLayout();
   const [selectedId, select] = useSelection<string>();
@@ -48,7 +63,15 @@ export default function GoalsScreen() {
   const [profile, setProfile] = useState("");
   const [formErr, setFormErr] = useState<string | null>(null);
 
-  const { data, isRefetching, error, refetch } = useQuery({
+  useEffect(() => {
+    if (routeParams.create === "1") {
+      setFormErr(null);
+      setModalOpen(true);
+      router.setParams({ create: undefined });
+    }
+  }, [routeParams.create, router]);
+
+  const { data, isLoading, isRefetching, error, refetch } = useQuery({
     queryKey: ["state", server?.id],
     queryFn: () => api!.state(),
     enabled: !!api,
@@ -57,7 +80,11 @@ export default function GoalsScreen() {
 
   const goalMut = useMutation({
     mutationFn: ({ id, action }: { id: string; action: "pause" | "resume" }) => api!.goalAction(id, action),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["state", server?.id] }),
+    onSuccess: (_r, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["state", server?.id] });
+      toast.show({ message: vars.action === "pause" ? "Goal dijeda" : "Goal dilanjutkan", tone: "accent" });
+    },
+    onError: (e) => toast.show({ message: e instanceof Error ? e.message : "Aksi gagal", tone: "danger" }),
   });
 
   const createMut = useMutation({
@@ -74,6 +101,7 @@ export default function GoalsScreen() {
       setCriteria("");
       setCheckCmd("");
       void queryClient.invalidateQueries({ queryKey: ["state", server?.id] });
+      toast.show({ message: "Goal baru dimulai", tone: "accent" });
       openGoal(created.id);
     },
     onError: (e) => setFormErr(e instanceof Error ? e.message : "Gagal membuat goal"),
@@ -88,7 +116,7 @@ export default function GoalsScreen() {
   });
 
   const list = (
-    <View style={styles.screen}>
+    <View style={[styles.screen, { backgroundColor: palette.bg }]}>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -102,15 +130,24 @@ export default function GoalsScreen() {
             ["attention", "Perlu Aksi"],
             ["done", "Selesai"],
           ] as [FilterKey, string][]
-        ).map(([k, label]) => (
-          <Pressable
-            key={k}
-            onPress={() => setFilter(k)}
-            style={[styles.chip, filter === k && styles.chipActive]}
-          >
-            <Text style={[styles.chipText, filter === k && styles.chipTextActive]}>{label}</Text>
-          </Pressable>
-        ))}
+        ).map(([k, label]) => {
+          const active = filter === k;
+          return (
+            <Pressable
+              key={k}
+              onPress={() => setFilter(k)}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: active ? palette.accentDim : palette.surface,
+                  borderColor: active ? palette.accent : palette.border,
+                },
+              ]}
+            >
+              <Text style={[styles.chipText, { color: active ? palette.accent : palette.textMuted }]}>{label}</Text>
+            </Pressable>
+          );
+        })}
       </ScrollView>
 
       {error ? (
@@ -119,127 +156,178 @@ export default function GoalsScreen() {
         </View>
       ) : null}
 
-      <FlatList
-        data={goals}
-        keyExtractor={(g) => g.id}
-        contentContainerStyle={styles.list}
-        refreshControl={
-          <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={colors.accent} />
-        }
-        ListEmptyComponent={
-          <EmptyState
-            title="Tidak ada goal"
-            description="Tekan + di kanan bawah untuk membuat goal baru untuk agen worker."
-          />
-        }
-        renderItem={({ item }) => {
-          const total = item.progress?.total ?? 0;
-          const closed = item.progress?.closed ?? 0;
-          const pct = total > 0 ? Math.min(100, Math.round((closed / total) * 100)) : 0;
-          return (
-            <Pressable onPress={() => openGoal(item.id)}>
-              <Card style={split && selectedId === item.id ? styles.activeCard : undefined}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.title} numberOfLines={2}>
-                    {item.title}
-                  </Text>
-                  <Badge label={GOAL_STATUS_LABEL[item.status] ?? item.status} tone={statusTone(item.status)} />
-                </View>
+      {isLoading && !data ? (
+        <View style={styles.list}>
+          <SkeletonList count={4} />
+        </View>
+      ) : (
+        <FlatList
+          data={goals}
+          keyExtractor={(g) => g.id}
+          contentContainerStyle={styles.list}
+          refreshControl={
+            <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={palette.accent} />
+          }
+          ListEmptyComponent={
+            <EmptyState
+              title="Tidak ada goal"
+              description="Tekan + di kanan bawah untuk membuat goal baru untuk agen worker."
+            />
+          }
+          renderItem={({ item }) => {
+            const total = item.progress?.total ?? 0;
+            const closed = item.progress?.closed ?? 0;
+            const pct = total > 0 ? Math.min(100, Math.round((closed / total) * 100)) : 0;
+            return (
+              <Pressable onPress={() => openGoal(item.id)}>
+                <Card style={split && selectedId === item.id ? { borderColor: palette.accent } : undefined}>
+                  <View style={styles.rowBetween}>
+                    <Text style={[styles.title, { color: palette.text }]} numberOfLines={2}>
+                      {item.title}
+                    </Text>
+                    <Badge label={GOAL_STATUS_LABEL[item.status] ?? item.status} tone={statusTone(item.status)} />
+                  </View>
 
-                {total > 0 ? (
-                  <View style={styles.progressWrap}>
-                    <View style={styles.progressTrack}>
-                      <View style={[styles.progressFill, { width: `${pct}%` }]} />
+                  {total > 0 ? (
+                    <View style={styles.progressWrap}>
+                      <View style={[styles.progressTrack, { backgroundColor: palette.surfaceElevated }]}>
+                        <View style={[styles.progressFill, { width: `${pct}%`, backgroundColor: palette.accent }]} />
+                      </View>
+                      <Text style={[styles.dim, { color: palette.textDim }]}>
+                        {closed}/{total} langkah ({pct}%)
+                      </Text>
                     </View>
-                    <Text style={styles.dim}>
-                      {closed}/{total} langkah ({pct}%)
+                  ) : null}
+
+                  <View style={styles.metaRow}>
+                    {item.profile ? <Badge label={item.profile} /> : null}
+                    <Text style={[styles.dim, { color: palette.textDim }]}>
+                      {fmtTokens(item.used_tokens)}/{fmtTokens(item.budget_tokens)} tok · {fmtUsd(item.used_cost_usd)}
                     </Text>
                   </View>
-                ) : null}
 
-                <View style={styles.metaRow}>
-                  {item.profile ? <Badge label={item.profile} /> : null}
-                  <Text style={styles.dim}>
-                    {fmtTokens(item.used_tokens)}/{fmtTokens(item.budget_tokens)} tok · {fmtUsd(item.used_cost_usd)}
-                  </Text>
-                </View>
-
-                {item.last_error ? (
-                  <Text style={styles.errText} numberOfLines={2}>
-                    {item.last_error}
-                  </Text>
-                ) : null}
-
-                <View style={styles.actions}>
-                  {item.status === "active" ? (
-                    <ActionButton
-                      label="Jeda"
-                      compact
-                      onPress={() => goalMut.mutate({ id: item.id, action: "pause" })}
-                    />
+                  {item.last_error ? (
+                    <Text style={[styles.errText, { color: palette.danger }]} numberOfLines={2}>
+                      {item.last_error}
+                    </Text>
                   ) : null}
-                  {item.status === "paused" || item.status === "waiting" || item.status === "failed" ? (
-                    <ActionButton
-                      label="Lanjutkan"
-                      compact
-                      tone="primary"
-                      onPress={() => goalMut.mutate({ id: item.id, action: "resume" })}
-                    />
-                  ) : null}
-                </View>
-              </Card>
-            </Pressable>
-          );
-        }}
-      />
+
+                  <View style={styles.actions}>
+                    {item.status === "active" ? (
+                      <ActionButton
+                        label="Jeda"
+                        compact
+                        onPress={() => goalMut.mutate({ id: item.id, action: "pause" })}
+                      />
+                    ) : null}
+                    {item.status === "paused" || item.status === "waiting" || item.status === "failed" ? (
+                      <ActionButton
+                        label="Lanjutkan"
+                        compact
+                        tone="primary"
+                        onPress={() => goalMut.mutate({ id: item.id, action: "resume" })}
+                      />
+                    ) : null}
+                  </View>
+                </Card>
+              </Pressable>
+            );
+          }}
+        />
+      )}
 
       <Pressable
         onPress={() => {
           setFormErr(null);
           setModalOpen(true);
         }}
-        style={styles.fab}
+        style={[styles.fab, { backgroundColor: palette.accent }]}
+        accessibilityLabel="Buat goal baru"
+        accessibilityRole="button"
       >
-        <Text style={styles.fabText}>+</Text>
+        <Text style={[styles.fabText, { color: palette.accentText }]}>+</Text>
       </Pressable>
 
       <Sheet visible={modalOpen} title="Goal Baru" onClose={() => setModalOpen(false)}>
+        <View style={{ gap: 6 }}>
+          <Text style={[styles.dim, { color: palette.textDim }]}>Template Cepat</Text>
+          <View style={styles.presetRow}>
+            {GOAL_TEMPLATES.map((tpl) => (
+              <Pressable
+                key={tpl.label}
+                onPress={() => {
+                  setCriteria(tpl.criteria);
+                  setCheckCmd(tpl.checkCmd);
+                }}
+                style={[styles.chip, { backgroundColor: palette.bg, borderColor: palette.border }]}
+              >
+                <Text style={[styles.chipText, { color: palette.textMuted }]}>{tpl.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
         <TextInput
-          style={styles.input}
+          style={[
+            styles.input,
+            { backgroundColor: palette.bg, borderColor: palette.borderStrong, color: palette.text },
+          ]}
           value={title}
           onChangeText={setTitle}
           placeholder="Judul goal (mis. Tambah endpoint export CSV)"
-          placeholderTextColor={colors.textDim}
+          placeholderTextColor={palette.textDim}
         />
         <TextInput
-          style={[styles.input, { minHeight: 72, textAlignVertical: "top" }]}
+          style={[
+            styles.input,
+            {
+              minHeight: 72,
+              textAlignVertical: "top",
+              backgroundColor: palette.bg,
+              borderColor: palette.borderStrong,
+              color: palette.text,
+            },
+          ]}
           value={criteria}
           onChangeText={setCriteria}
           placeholder="Kriteria selesai (opsional)"
-          placeholderTextColor={colors.textDim}
+          placeholderTextColor={palette.textDim}
           multiline
         />
         <TextInput
-          style={styles.input}
+          style={[
+            styles.input,
+            { backgroundColor: palette.bg, borderColor: palette.borderStrong, color: palette.text },
+          ]}
           value={checkCmd}
           onChangeText={setCheckCmd}
           placeholder="Perintah cek, mis. bun test (opsional)"
-          placeholderTextColor={colors.textDim}
+          placeholderTextColor={palette.textDim}
           autoCapitalize="none"
         />
         {workerProfiles.length > 0 ? (
           <View style={{ gap: 6 }}>
-            <Text style={styles.dim}>Profile Worker</Text>
+            <Text style={[styles.dim, { color: palette.textDim }]}>Profile Worker</Text>
             <View style={styles.presetRow}>
-              {workerProfiles.map((p) => (
-                <Pressable
-                  key={p.name}
-                  onPress={() => setProfile(profile === p.name ? "" : p.name)}
-                  style={[styles.chip, profile === p.name && styles.chipActive]}
-                >
-                  <Text style={[styles.chipText, profile === p.name && styles.chipTextActive]}>{p.name}</Text>
-                </Pressable>
-              ))}
+              {workerProfiles.map((p) => {
+                const active = profile === p.name;
+                return (
+                  <Pressable
+                    key={p.name}
+                    onPress={() => setProfile(active ? "" : p.name)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? palette.accentDim : palette.bg,
+                        borderColor: active ? palette.accent : palette.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: active ? palette.accent : palette.textMuted }]}>
+                      {p.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
           </View>
         ) : null}
@@ -278,35 +366,29 @@ export default function GoalsScreen() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg },
+  screen: { flex: 1 },
   chipsWrap: { maxHeight: 48, flexGrow: 0, flexShrink: 0 },
   chips: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, gap: spacing.xs, alignItems: "center" },
   chip: {
     paddingHorizontal: spacing.md,
     paddingVertical: 6,
     borderRadius: radii.full,
-    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
   },
-  chipActive: { backgroundColor: colors.accentDim, borderColor: colors.accent },
-  chipText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
-  chipTextActive: { color: colors.accent },
+  chipText: { fontSize: 12, fontWeight: "600" },
   list: { padding: spacing.lg, paddingTop: spacing.xs, gap: spacing.sm, paddingBottom: 92 },
-  activeCard: { borderColor: colors.accent },
   rowBetween: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: spacing.sm },
-  title: { color: colors.text, fontSize: 15, fontWeight: "600", flex: 1 },
+  title: { fontSize: 15, fontWeight: "600", flex: 1 },
   progressWrap: { gap: 4 },
   progressTrack: {
     height: 6,
     borderRadius: radii.full,
-    backgroundColor: colors.surfaceElevated,
     overflow: "hidden",
   },
-  progressFill: { height: "100%", backgroundColor: colors.accent },
+  progressFill: { height: "100%" },
   metaRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, flexWrap: "wrap" },
-  dim: { color: colors.textDim, fontSize: 11 },
-  errText: { color: colors.danger, fontSize: 12 },
+  dim: { fontSize: 11 },
+  errText: { fontSize: 12 },
   actions: { flexDirection: "row", gap: spacing.xs, marginTop: spacing.xs },
   fab: {
     position: "absolute",
@@ -315,20 +397,16 @@ const styles = StyleSheet.create({
     width: 54,
     height: 54,
     borderRadius: radii.full,
-    backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
     elevation: 4,
   },
-  fabText: { color: colors.accentText, fontSize: 28, fontWeight: "700", lineHeight: 30 },
+  fabText: { fontSize: 28, fontWeight: "700", lineHeight: 30 },
   input: {
-    backgroundColor: colors.bg,
     borderWidth: 1,
-    borderColor: colors.borderStrong,
     borderRadius: radii.md,
     paddingHorizontal: spacing.md,
     paddingVertical: 10,
-    color: colors.text,
     fontSize: 14,
   },
   presetRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },

@@ -4,18 +4,21 @@ import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "r
 import { fmtTokens, fmtUsd, fmtWhen } from "@/components/format";
 import { Column, Columns } from "@/components/layout";
 import { Badge, Card, EmptyState, ErrorBanner, SectionLabel } from "@/components/ui";
+import { SkeletonList } from "@/components/ui/Skeleton";
 import { useApi } from "@/hooks/useApi";
 import { useActiveServer } from "@/store/servers";
+import { useTheme } from "@/theme/ThemeContext";
 import { colors, contentWidth, radii, spacing } from "@/theme/tokens";
 
 const PERIODS = [1, 7, 14, 30];
 
 export default function UsageScreen() {
+  const palette = useTheme();
   const api = useApi();
   const server = useActiveServer();
   const [days, setDays] = useState(7);
 
-  const { data, isRefetching, error, refetch } = useQuery({
+  const { data, isLoading, isRefetching, error, refetch } = useQuery({
     queryKey: ["usage-report", server?.id, days],
     queryFn: () => api!.usageReport(days),
     enabled: !!api,
@@ -35,10 +38,10 @@ export default function UsageScreen() {
 
   return (
     <ScrollView
-      style={styles.screen}
+      style={[styles.screen, { backgroundColor: palette.bg }]}
       contentContainerStyle={styles.content}
       refreshControl={
-        <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); void quota.refetch(); }} tintColor={colors.accent} />
+        <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); void quota.refetch(); }} tintColor={palette.accent} />
       }
     >
       <View style={styles.periodRow}>
@@ -50,6 +53,7 @@ export default function UsageScreen() {
       </View>
 
       {error ? <ErrorBanner message={error.message} onRetry={() => void refetch()} /> : null}
+      {isLoading && !data ? <SkeletonList count={4} /> : null}
 
       {quota.data?.providers.length ? (
         <>
