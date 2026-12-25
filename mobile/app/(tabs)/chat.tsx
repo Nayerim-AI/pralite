@@ -6,11 +6,13 @@ import { ChatConversation, type ChatTarget } from "@/components/ChatConversation
 import { CHANNEL_LABEL, fmtAgo, fmtUsd } from "@/components/format";
 import { SplitView } from "@/components/layout";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner } from "@/components/ui";
+import { SkeletonList } from "@/components/ui/Skeleton";
 import { useApi } from "@/hooks/useApi";
 import { useLayout, useSelection } from "@/hooks/useLayout";
 import { useMe } from "@/hooks/useMe";
 import { useActiveServer } from "@/store/servers";
-import { colors, radii, spacing } from "@/theme/tokens";
+import { useTheme } from "@/theme/ThemeContext";
+import { radii, spacing } from "@/theme/tokens";
 
 const OWNER_CHANNELS = [
   { id: "", label: "Semua" },
@@ -24,6 +26,7 @@ const OWNER_CHANNELS = [
 ];
 
 export default function ChatScreen() {
+  const palette = useTheme();
   const api = useApi();
   const server = useActiveServer();
   const { data: me } = useMe();
@@ -40,15 +43,16 @@ export default function ChatScreen() {
   const openChat = (target: ChatTarget) =>
     split ? select(target) : router.push({ pathname: "/chat/[sessionId]", params: { ...target } });
   const activeStyle = (sessionId: string) =>
-    split && selected?.sessionId === sessionId ? styles.activeCard : undefined;
+    split && selected?.sessionId === sessionId ? { borderColor: palette.accent } : undefined;
 
-  const memberSpaces = !isOwner && me
-    ? [
-        { id: "", label: "Semua" },
-        ...(me.scopes.personalSpace ? [{ id: `usr:${me.id}`, label: "Pribadi" }] : []),
-        ...me.scopes.groups.map((g) => ({ id: g.id, label: g.name || g.id })),
-      ]
-    : [];
+  const memberSpaces =
+    !isOwner && me
+      ? [
+          { id: "", label: "Semua" },
+          ...(me.scopes.personalSpace ? [{ id: `usr:${me.id}`, label: "Pribadi" }] : []),
+          ...me.scopes.groups.map((g) => ({ id: g.id, label: g.name || g.id })),
+        ]
+      : [];
 
   const defaultNewChatId = isOwner
     ? "web"
@@ -76,14 +80,17 @@ export default function ChatScreen() {
   const err = trimmedQ.length >= 2 ? searchQuery.error : sessionsQuery.error;
 
   const list = (
-    <View style={styles.screen}>
+    <View style={[styles.screen, { backgroundColor: palette.bg }]}>
       <View style={styles.topControls}>
         <TextInput
-          style={styles.searchInput}
+          style={[
+            styles.searchInput,
+            { backgroundColor: palette.surface, borderColor: palette.border, color: palette.text },
+          ]}
           value={queryText}
           onChangeText={setQueryText}
           placeholder="Cari isi percakapan…"
-          placeholderTextColor={colors.textDim}
+          placeholderTextColor={palette.textDim}
           clearButtonMode="while-editing"
         />
         <ActionButton
@@ -107,9 +114,17 @@ export default function ChatScreen() {
               <Pressable
                 key={item.id || "all"}
                 onPress={() => (isOwner ? setChannel(item.id) : setSpaceChatId(item.id))}
-                style={[styles.chip, active && styles.chipActive]}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? palette.accentDim : palette.surface,
+                    borderColor: active ? palette.accent : palette.border,
+                  },
+                ]}
               >
-                <Text style={[styles.chipText, active && styles.chipTextActive]}>{item.label}</Text>
+                <Text style={[styles.chipText, { color: active ? palette.accent : palette.textMuted }]}>
+                  {item.label}
+                </Text>
               </Pressable>
             );
           })}
@@ -123,30 +138,37 @@ export default function ChatScreen() {
       ) : null}
 
       {trimmedQ.length >= 2 ? (
-        <FlatList
-          data={searchQuery.data ?? []}
-          keyExtractor={(item, idx) => `${item.session_id}-${item.at}-${idx}`}
-          contentContainerStyle={styles.list}
-          ListEmptyComponent={
-            <EmptyState
-              title={searchQuery.isLoading ? "Mencari…" : "Tidak ditemukan"}
-              description={`Tidak ada hasil chat untuk "${trimmedQ}".`}
-            />
-          }
-          renderItem={({ item }) => (
-            <Pressable onPress={() => openChat({ sessionId: item.session_id, title: item.chat?.name })}>
-              <Card style={activeStyle(item.session_id)}>
-                <View style={styles.rowBetween}>
-                  <Badge label={item.chat?.name ?? item.channel ?? "chat"} tone="info" />
-                  <Text style={styles.dim}>{fmtAgo(item.at)}</Text>
-                </View>
-                <Text style={styles.preview} numberOfLines={3}>
-                  {item.snip.replace(/[\u0001\u0002]/g, "")}
-                </Text>
-              </Card>
-            </Pressable>
-          )}
-        />
+        searchQuery.isLoading ? (
+          <View style={styles.list}>
+            <SkeletonList count={4} />
+          </View>
+        ) : (
+          <FlatList
+            data={searchQuery.data ?? []}
+            keyExtractor={(item, idx) => `${item.session_id}-${item.at}-${idx}`}
+            contentContainerStyle={styles.list}
+            ListEmptyComponent={
+              <EmptyState title="Tidak ditemukan" description={`Tidak ada hasil chat untuk "${trimmedQ}".`} />
+            }
+            renderItem={({ item }) => (
+              <Pressable onPress={() => openChat({ sessionId: item.session_id, title: item.chat?.name })}>
+                <Card style={activeStyle(item.session_id)}>
+                  <View style={styles.rowBetween}>
+                    <Badge label={item.chat?.name ?? item.channel ?? "chat"} tone="info" />
+                    <Text style={[styles.dim, { color: palette.textDim }]}>{fmtAgo(item.at)}</Text>
+                  </View>
+                  <Text style={[styles.preview, { color: palette.textMuted }]} numberOfLines={3}>
+                    {item.snip.replace(/[\u0001\u0002]/g, "")}
+                  </Text>
+                </Card>
+              </Pressable>
+            )}
+          />
+        )
+      ) : sessionsQuery.isLoading && !sessionsQuery.data ? (
+        <View style={styles.list}>
+          <SkeletonList count={5} />
+        </View>
       ) : (
         <FlatList
           data={sessionsQuery.data?.sessions ?? []}
@@ -156,7 +178,7 @@ export default function ChatScreen() {
             <RefreshControl
               refreshing={isRefreshing}
               onRefresh={() => void sessionsQuery.refetch()}
-              tintColor={colors.accent}
+              tintColor={palette.accent}
             />
           }
           ListEmptyComponent={
@@ -174,30 +196,30 @@ export default function ChatScreen() {
                       label={CHANNEL_LABEL[item.channel] ?? item.channel}
                       tone={item.open ? "accent" : "neutral"}
                     />
-                    <Text style={styles.name} numberOfLines={1}>
+                    <Text style={[styles.name, { color: palette.text }]} numberOfLines={1}>
                       {item.chat.name}
                     </Text>
                   </View>
-                  <Text style={styles.dim}>{fmtAgo(item.last_at)}</Text>
+                  <Text style={[styles.dim, { color: palette.textDim }]}>{fmtAgo(item.last_at)}</Text>
                 </View>
                 {item.last?.text ? (
-                  <Text style={styles.preview} numberOfLines={2}>
+                  <Text style={[styles.preview, { color: palette.textMuted }]} numberOfLines={2}>
                     {item.last.role === "user" ? "Kamu: " : ""}
                     {item.last.text}
                   </Text>
                 ) : null}
                 <View style={styles.metaRow}>
-                  <Text style={styles.dim}>{item.n} pesan</Text>
+                  <Text style={[styles.dim, { color: palette.textDim }]}>{item.n} pesan</Text>
                   {isOwner ? (
                     <>
-                      <Text style={styles.dim}>·</Text>
-                      <Text style={styles.dim}>{fmtUsd(item.cost)}</Text>
+                      <Text style={[styles.dim, { color: palette.textDim }]}>·</Text>
+                      <Text style={[styles.dim, { color: palette.textDim }]}>{fmtUsd(item.cost)}</Text>
                     </>
                   ) : null}
                   {item.model ? (
                     <>
-                      <Text style={styles.dim}>·</Text>
-                      <Text style={styles.dim} numberOfLines={1}>
+                      <Text style={[styles.dim, { color: palette.textDim }]}>·</Text>
+                      <Text style={[styles.dim, { color: palette.textDim }]} numberOfLines={1}>
                         {item.model}
                       </Text>
                     </>
@@ -231,7 +253,7 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg },
+  screen: { flex: 1 },
   topControls: {
     flexDirection: "row",
     alignItems: "center",
@@ -241,13 +263,10 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
     borderRadius: radii.md,
     paddingHorizontal: spacing.md,
     paddingVertical: 9,
-    color: colors.text,
     fontSize: 13,
   },
   chipsWrap: { maxHeight: 48, flexGrow: 0, flexShrink: 0 },
@@ -256,22 +275,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: 6,
     borderRadius: radii.full,
-    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
   },
-  chipActive: {
-    backgroundColor: colors.accentDim,
-    borderColor: colors.accent,
-  },
-  chipText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
-  chipTextActive: { color: colors.accent },
+  chipText: { fontSize: 12, fontWeight: "600" },
   list: { padding: spacing.lg, paddingTop: spacing.xs, gap: spacing.sm },
   rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
-  activeCard: { borderColor: colors.accent },
   rowGap: { flexDirection: "row", alignItems: "center", gap: spacing.sm, flex: 1 },
-  name: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },
-  preview: { color: colors.textMuted, fontSize: 13, lineHeight: 19 },
+  name: { fontSize: 14, fontWeight: "600", flex: 1 },
+  preview: { fontSize: 13, lineHeight: 19 },
   metaRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  dim: { color: colors.textDim, fontSize: 11 },
+  dim: { fontSize: 11 },
 });

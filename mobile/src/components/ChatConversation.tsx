@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Stack, useIsFocused } from "expo-router";
+import { Stack, useIsFocused, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -9,18 +9,24 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ChatItem } from "@/api/types";
+import { MarkdownRenderer } from "@/components/content/MarkdownRenderer";
 import { fmtAgo } from "@/components/format";
+import { SmartComposer } from "@/components/forms/SmartComposer";
+import { Sheet } from "@/components/layout";
 import { ActionButton, Badge, Card, EmptyState, ErrorBanner } from "@/components/ui";
+import { useToast } from "@/components/ui/Toast";
 import { useApi } from "@/hooks/useApi";
 import { useMe } from "@/hooks/useMe";
 import { useDraft } from "@/store/drafts";
 import { useActiveServer } from "@/store/servers";
-import { colors, contentWidth, radii, spacing } from "@/theme/tokens";
+import { useTheme } from "@/theme/ThemeContext";
+import { contentWidth, radii, spacing } from "@/theme/tokens";
+import { copyOrShareText } from "@/utils/clipboard";
 
 interface PendingMessage {
   id: string;
@@ -33,6 +39,7 @@ export interface ChatTarget {
   sessionId: string;
   chatId?: string;
   title?: string;
+  initialDraft?: string;
 }
 
 export function ChatConversation({
@@ -44,14 +51,17 @@ export function ChatConversation({
   /** tampil di panel kanan tablet: judulnya di dalam panel, bukan di header layar */
   embedded?: boolean;
 }) {
+  const palette = useTheme();
   const api = useApi();
   const server = useActiveServer();
   const { data: me } = useMe();
-  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const toast = useToast();
   const queryClient = useQueryClient();
-
   const focused = useIsFocused();
 
+  const isOwner = !me || me.role === "owner";
+  const canGoals = isOwner || !!me?.scopes.goals;
   const isNew = params.sessionId === "new";
   const targetChatId =
     params.chatId || (me && me.role !== "owner" && me.scopes.personalSpace ? `usr:${me.id}` : "web");
@@ -60,8 +70,22 @@ export function ChatConversation({
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [awaitingNewSince, setAwaitingNewSince] = useState<number | null>(null);
+  const [actionItem, setActionItem] = useState<ChatItem | null>(null);
+  const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
+
   const lastPulseKey = useRef<string>("");
   const listRef = useRef<FlatList<ChatItem>>(null);
+  const nearBottomRef = useRef(true);
+  const prevCountRef = useRef(0);
+  const appliedInitialDraftRef = useRef(false);
+
+  // Terapkan initialDraft dari lintas-modul (mis. Workspace -> Tanyakan di Chat)
+  useEffect(() => {
+    if (params.initialDraft && !appliedInitialDraftRef.current && !draft.trim()) {
+      appliedInitialDraftRef.current = true;
+      setDraft(params.initialDraft);
+    }
+  }, [params.initialDraft, draft, setDraft]);
 
   const transcriptQuery = useQuery({
     queryKey: ["chat-transcript", server?.id, params.sessionId],
@@ -76,7 +100,7 @@ export function ChatConversation({
   const pulseQuery = useQuery({
     queryKey: ["chat-pulse", server?.id, params.sessionId],
     queryFn: () => api!.chatPulse(),
-    enabled: !!api && focused, // di tablet percakapan tetap terpasang saat pindah menu
+    enabled: !!api && focused,
     refetchInterval: isWaiting ? 1_500 : 6_000,
   });
 
@@ -122,11 +146,55 @@ export function ChatConversation({
     },
   });
 
+  const saveAgendaMut = useMutation({
+    mutationFn: (payload: { kind: "note" | "todo"; text: string }) => {
+      const firstLine = payload.text.split("\n")[0]?.replace(/^[#*\-\s]+/, "").trim() || "Dari Chat";
+      const title = firstLine.length > 72 ? `${firstLine.slice(0, 72)}…` : firstLine;
+      return api!.assistantItemAction({
+        op: "create",
+        kind: payload.kind,
+        title,
+        body: payload.text,
+        ...(activeChatId && activeChatId !== "web" ? { chat_id: activeChatId } : {}),
+      });
+    },
+    onSuccess: (_res, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["assistant-items", server?.id] });
+      toast.show({
+        message: vars.kind === "note" ? "Disimpan ke Catatan" : "Ditambahkan ke Todo",
+        tone: "accent",
+      });
+    },
+    onError: (e) => toast.show({ message: e instanceof Error ? e.message : "Gagal menyimpan", tone: "danger" }),
+  });
+
+  const createGoalMut = useMutation({
+    mutationFn: (text: string) => {
+      const firstLine = text.split("\n")[0]?.replace(/^[#*\-\s]+/, "").trim() || "Goal dari Chat";
+      return api!.goalCreate({
+        title: firstLine.slice(0, 90),
+        criteria: text,
+      });
+    },
+    onSuccess: (created) => {
+      void queryClient.invalidateQueries({ queryKey: ["state", server?.id] });
+      toast.show({
+        message: "Goal dibuat dari pesan",
+        tone: "accent",
+        actionLabel: "Buka",
+        onAction: () => router.push({ pathname: "/goal/[goalId]", params: { goalId: created.id } }),
+      });
+    },
+    onError: (e) => toast.show({ message: e instanceof Error ? e.message : "Gagal membuat goal", tone: "danger" }),
+  });
+
   function handleSend() {
     const text = draft.trim();
     if (!text || !api) return;
     setDraft("");
     const now = Date.now();
+    nearBottomRef.current = true;
+    setHasUnreadBelow(false);
     setPending((p) => [...p, { id: `local_${now}`, text, at: now }]);
     if (isNew) setAwaitingNewSince(now);
     sendMut.mutate({ text, fresh: isNew });
@@ -143,6 +211,27 @@ export function ChatConversation({
     })),
   ];
 
+  // Smart Auto-Scroll: hanya gulir ke bawah bila jumlah pesan bertambah & user dekat bawah
+  useEffect(() => {
+    const prev = prevCountRef.current;
+    prevCountRef.current = items.length;
+    if (items.length > prev) {
+      if (nearBottomRef.current || prev === 0) {
+        requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: prev > 0 }));
+      } else {
+        setHasUnreadBelow(true);
+      }
+    }
+  }, [items.length]);
+
+  function handleScroll(ev: NativeSyntheticEvent<NativeScrollEvent>) {
+    const { layoutMeasurement, contentOffset, contentSize } = ev.nativeEvent;
+    const distanceFromBottom = contentSize.height - (layoutMeasurement.height + contentOffset.y);
+    const isNear = distanceFromBottom < 80;
+    nearBottomRef.current = isNear;
+    if (isNear && hasUnreadBelow) setHasUnreadBelow(false);
+  }
+
   const screenTitle =
     params.title ||
     transcriptQuery.data?.session.chat?.name ||
@@ -150,13 +239,13 @@ export function ChatConversation({
 
   return (
     <KeyboardAvoidingView
-      style={styles.screen}
+      style={[styles.screen, { backgroundColor: palette.bg }]}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
       keyboardVerticalOffset={90}
     >
       {embedded ? (
-        <View style={styles.paneHeader}>
-          <Text style={styles.paneTitle} numberOfLines={1}>
+        <View style={[styles.paneHeader, { borderColor: palette.border }]}>
+          <Text style={[styles.paneTitle, { color: palette.text }]} numberOfLines={1}>
             {screenTitle}
           </Text>
         </View>
@@ -170,86 +259,132 @@ export function ChatConversation({
         </View>
       ) : null}
 
-      <FlatList
-        ref={listRef}
-        data={items}
-        keyExtractor={(it) => String(it.id)}
-        contentContainerStyle={styles.messages}
-        onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
-        ListEmptyComponent={
-          transcriptQuery.isLoading ? (
-            <View style={styles.center}>
-              <ActivityIndicator color={colors.accent} />
-            </View>
-          ) : (
-            <EmptyState
-              title={isNew ? "Mulai obrolan baru" : "Belum ada pesan"}
-              description={`Pesan akan dikirim ke ruang ${activeChatId}.`}
-            />
-          )
-        }
-        renderItem={({ item }) => {
-          const isUser = item.kind === "user" || item.kind === "outbox";
-          if (item.kind === "summary" || item.kind === "notice") {
-            return (
-              <Card style={styles.systemCard}>
-                <Badge label={item.kind === "summary" ? "Ringkasan sesi" : "Info"} tone="info" />
-                <Text style={styles.systemText}>{item.text}</Text>
-              </Card>
-            );
-          }
-
-          return (
-            <View style={[styles.bubbleWrap, isUser ? styles.alignRight : styles.alignLeft]}>
-              <View style={[styles.bubble, isUser ? styles.userBubble : styles.asstBubble]}>
-                {item.text ? (
-                  <Text style={[styles.msgText, isUser && styles.userMsgText]}>{item.text}</Text>
-                ) : null}
-
-                {item.tools && item.tools.length > 0 ? (
-                  <View style={styles.toolsWrap}>
-                    {item.tools.map((t) => {
-                      const open = !!expandedTools[t.id];
-                      return (
-                        <Pressable
-                          key={t.id}
-                          onPress={() => setExpandedTools((prev) => ({ ...prev, [t.id]: !open }))}
-                          style={styles.toolBox}
-                        >
-                          <Text style={styles.toolTitle}>
-                            {open ? "▾" : "▸"} tool: {t.name}
-                          </Text>
-                          {open ? (
-                            <View style={{ gap: 4, marginTop: 4 }}>
-                              {t.args ? <Text style={styles.toolMono}>{t.args}</Text> : null}
-                              {t.result ? <Text style={styles.toolResult}>{t.result}</Text> : null}
-                            </View>
-                          ) : null}
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                ) : null}
-
-                <View style={styles.bubbleFooter}>
-                  <Text style={[styles.timeText, isUser && styles.userTimeText]}>
-                    {item.status === "sending" ? "mengirim…" : fmtAgo(item.at)}
-                  </Text>
-                  {item.error ? <Text style={styles.errSmall}>{item.error}</Text> : null}
-                </View>
+      <View style={{ flex: 1 }}>
+        <FlatList
+          ref={listRef}
+          data={items}
+          keyExtractor={(it) => String(it.id)}
+          contentContainerStyle={styles.messages}
+          onScroll={handleScroll}
+          scrollEventThrottle={120}
+          ListEmptyComponent={
+            transcriptQuery.isLoading ? (
+              <View style={styles.center}>
+                <ActivityIndicator color={palette.accent} />
               </View>
-            </View>
-          );
-        }}
-        ListFooterComponent={
-          isWaiting ? (
-            <View style={styles.typingRow}>
-              <ActivityIndicator size="small" color={colors.accent} />
-              <Text style={styles.typingText}>Asisten sedang memproses…</Text>
-            </View>
-          ) : undefined
-        }
-      />
+            ) : (
+              <EmptyState
+                title={isNew ? "Mulai obrolan baru" : "Belum ada pesan"}
+                description={`Pesan akan dikirim ke ruang ${activeChatId}.`}
+              />
+            )
+          }
+          renderItem={({ item }) => {
+            const isUser = item.kind === "user" || item.kind === "outbox";
+            if (item.kind === "summary" || item.kind === "notice") {
+              return (
+                <Card style={{ backgroundColor: palette.surfaceElevated, gap: 6 }}>
+                  <Badge label={item.kind === "summary" ? "Ringkasan sesi" : "Info"} tone="info" />
+                  <Text selectable style={[styles.systemText, { color: palette.textMuted }]}>
+                    {item.text}
+                  </Text>
+                </Card>
+              );
+            }
+
+            return (
+              <View style={[styles.bubbleWrap, isUser ? styles.alignRight : styles.alignLeft]}>
+                <Pressable
+                  onLongPress={() => {
+                    if (item.text?.trim()) setActionItem(item);
+                  }}
+                  style={[
+                    styles.bubble,
+                    isUser
+                      ? { backgroundColor: palette.accent, borderBottomRightRadius: 4 }
+                      : {
+                          backgroundColor: palette.surface,
+                          borderWidth: 1,
+                          borderColor: palette.border,
+                          borderBottomLeftRadius: 4,
+                        },
+                  ]}
+                >
+                  {item.text ? (
+                    <MarkdownRenderer content={item.text} inverted={isUser} />
+                  ) : null}
+
+                  {item.tools && item.tools.length > 0 ? (
+                    <View style={styles.toolsWrap}>
+                      {item.tools.map((t) => {
+                        const open = !!expandedTools[t.id];
+                        return (
+                          <Pressable
+                            key={t.id}
+                            onPress={() => setExpandedTools((prev) => ({ ...prev, [t.id]: !open }))}
+                            style={[styles.toolBox, { backgroundColor: palette.bg, borderColor: palette.border }]}
+                          >
+                            <Text style={[styles.toolTitle, { color: palette.info }]}>
+                              {open ? "▾" : "▸"} tool: {t.name}
+                            </Text>
+                            {open ? (
+                              <View style={{ gap: 4, marginTop: 4 }}>
+                                {t.args ? (
+                                  <Text selectable style={[styles.toolMono, { color: palette.textMuted }]}>
+                                    {t.args}
+                                  </Text>
+                                ) : null}
+                                {t.result ? (
+                                  <Text selectable style={[styles.toolResult, { color: palette.textDim }]}>
+                                    {t.result}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            ) : null}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+
+                  <View style={styles.bubbleFooter}>
+                    <Text
+                      style={[
+                        styles.timeText,
+                        { color: isUser ? "rgba(10,31,20,0.68)" : palette.textDim },
+                      ]}
+                    >
+                      {item.status === "sending" ? "mengirim…" : fmtAgo(item.at)}
+                    </Text>
+                    {item.error ? <Text style={[styles.errSmall, { color: palette.danger }]}>{item.error}</Text> : null}
+                  </View>
+                </Pressable>
+              </View>
+            );
+          }}
+          ListFooterComponent={
+            isWaiting ? (
+              <View style={styles.typingRow}>
+                <ActivityIndicator size="small" color={palette.accent} />
+                <Text style={[styles.typingText, { color: palette.textMuted }]}>Asisten sedang memproses…</Text>
+              </View>
+            ) : undefined
+          }
+        />
+
+        {hasUnreadBelow ? (
+          <Pressable
+            onPress={() => {
+              nearBottomRef.current = true;
+              setHasUnreadBelow(false);
+              listRef.current?.scrollToEnd({ animated: true });
+            }}
+            style={[styles.jumpBtn, { backgroundColor: palette.accent }]}
+          >
+            <Text style={[styles.jumpText, { color: palette.accentText }]}>↓ Pesan baru</Text>
+          </Pressable>
+        ) : null}
+      </View>
 
       {sendMut.error ? (
         <View style={{ paddingHorizontal: spacing.lg, paddingBottom: spacing.xs }}>
@@ -257,96 +392,101 @@ export function ChatConversation({
         </View>
       ) : null}
 
-      <View style={[styles.composer, { paddingBottom: Math.max(spacing.md, insets.bottom + spacing.xs) }]}>
-        <View style={styles.composerRow}>
-          <TextInput
-            style={styles.input}
-            value={draft}
-            onChangeText={setDraft}
-            placeholder="Tulis pesan ke asisten…"
-            placeholderTextColor={colors.textDim}
-            multiline
-            maxLength={8000}
+      <SmartComposer
+        value={draft}
+        onChangeText={setDraft}
+        onSend={handleSend}
+        placeholder="Tulis pesan ke asisten…"
+        sending={sendMut.isPending}
+      />
+
+      <Sheet visible={!!actionItem} title="Aksi Pesan" onClose={() => setActionItem(null)}>
+        <Text style={[styles.previewQuote, { color: palette.textMuted }]} numberOfLines={3}>
+          {actionItem?.text}
+        </Text>
+        <View style={{ gap: spacing.sm }}>
+          <ActionButton
+            label="Salin / Bagikan Teks"
+            tone="primary"
+            onPress={async () => {
+              const txt = actionItem?.text ?? "";
+              setActionItem(null);
+              const res = await copyOrShareText(txt, "Pesan Pralite");
+              if (res === "copied") toast.show({ message: "Pesan disalin", tone: "accent" });
+            }}
           />
           <ActionButton
-            label="Kirim"
-            tone="primary"
-            compact
-            onPress={handleSend}
-            disabled={!draft.trim()}
-            loading={sendMut.isPending}
+            label="Simpan ke Catatan"
+            onPress={() => {
+              const txt = actionItem?.text ?? "";
+              setActionItem(null);
+              saveAgendaMut.mutate({ kind: "note", text: txt });
+            }}
           />
+          <ActionButton
+            label="Jadikan Todo"
+            onPress={() => {
+              const txt = actionItem?.text ?? "";
+              setActionItem(null);
+              saveAgendaMut.mutate({ kind: "todo", text: txt });
+            }}
+          />
+          {canGoals ? (
+            <ActionButton
+              label="Buat Goal dari Pesan Ini"
+              onPress={() => {
+                const txt = actionItem?.text ?? "";
+                setActionItem(null);
+                createGoalMut.mutate(txt);
+              }}
+            />
+          ) : null}
         </View>
-      </View>
+      </Sheet>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg },
+  screen: { flex: 1 },
   center: { padding: spacing.xxl, alignItems: "center" },
-  paneHeader: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderBottomWidth: 1, borderColor: colors.border },
-  paneTitle: { color: colors.text, fontSize: 15, fontWeight: "700" },
+  paneHeader: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderBottomWidth: 1 },
+  paneTitle: { fontSize: 15, fontWeight: "700" },
   messages: { ...contentWidth.reading, padding: spacing.lg, gap: spacing.sm, paddingBottom: spacing.xl },
   bubbleWrap: { flexDirection: "row", width: "100%" },
   alignRight: { justifyContent: "flex-end" },
   alignLeft: { justifyContent: "flex-start" },
   bubble: {
-    maxWidth: "86%",
+    maxWidth: "88%",
     borderRadius: radii.lg,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
     gap: 6,
   },
-  userBubble: {
-    backgroundColor: colors.accent,
-    borderBottomRightRadius: 4,
-  },
-  asstBubble: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderBottomLeftRadius: 4,
-  },
-  msgText: { color: colors.text, fontSize: 14, lineHeight: 20 },
-  userMsgText: { color: colors.accentText, fontWeight: "500" },
   bubbleFooter: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6 },
-  timeText: { color: colors.textDim, fontSize: 10 },
-  userTimeText: { color: "rgba(10,31,20,0.65)" },
-  errSmall: { color: colors.danger, fontSize: 11 },
-  systemCard: { backgroundColor: colors.surfaceElevated, gap: 6 },
-  systemText: { color: colors.textMuted, fontSize: 12, lineHeight: 18 },
+  timeText: { fontSize: 10 },
+  errSmall: { fontSize: 11 },
+  systemText: { fontSize: 12, lineHeight: 18 },
   toolsWrap: { gap: 6, marginTop: 4 },
   toolBox: {
-    backgroundColor: colors.bg,
     borderWidth: 1,
-    borderColor: colors.border,
     borderRadius: radii.sm,
     padding: spacing.sm,
   },
-  toolTitle: { color: colors.info, fontSize: 11, fontWeight: "700" },
-  toolMono: { color: colors.textMuted, fontSize: 11, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" },
-  toolResult: { color: colors.textDim, fontSize: 11, lineHeight: 16 },
+  toolTitle: { fontSize: 11, fontWeight: "700" },
+  toolMono: { fontSize: 11, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" },
+  toolResult: { fontSize: 11, lineHeight: 16 },
   typingRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingTop: spacing.sm },
-  typingText: { color: colors.textMuted, fontSize: 12 },
-  composer: {
-    padding: spacing.md,
-    backgroundColor: colors.surface,
-    borderTopWidth: 1,
-    borderColor: colors.border,
-  },
-  composerRow: { ...contentWidth.reading, flexDirection: "row", alignItems: "flex-end", gap: spacing.sm },
-  input: {
-    flex: 1,
-    minHeight: 40,
-    maxHeight: 120,
-    backgroundColor: colors.bg,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    borderRadius: radii.md,
+  typingText: { fontSize: 12 },
+  jumpBtn: {
+    position: "absolute",
+    alignSelf: "center",
+    bottom: spacing.md,
     paddingHorizontal: spacing.md,
-    paddingVertical: 9,
-    color: colors.text,
-    fontSize: 14,
+    paddingVertical: 7,
+    borderRadius: radii.full,
+    elevation: 4,
   },
+  jumpText: { fontSize: 12, fontWeight: "700" },
+  previewQuote: { fontSize: 12, lineHeight: 17 },
 });

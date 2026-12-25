@@ -6,6 +6,16 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Pralite Mobile — Upgrade UI/UX & Fitur (OTA-ready):**
+  - **Fondasi UI & Feedback:** `ToastProvider` (termasuk tombol *Urungkan*), `SkeletonList` saat loading awal, `ConfirmSheet` untuk aksi destruktif (hapus server, batal goal, hapus catatan/memori, cabut/hapus user), `OfflineBanner`, serta 3 tema tampilan (*Carbon Dark*, *OLED Black*, *Clean Light*).
+  - **Rich Content & Form:** `MarkdownRenderer` dengan blok kode dan tombol *Salin*, `DiffViewer` berwarna untuk Git diff, `SmartComposer` ramah keyboard Android, serta pemilih tanggal/jam kustom untuk Reminder.
+  - **Header & Beranda Command Center:** Quick Server Switcher, Pencarian Cepat lintas modul (Chat, Agenda, Goals, File Workspace), Quick Action Bar, kartu *Live Activity* saat goal berjalan, dan mini gauge kuota di kartu KPI Biaya 24j.
+  - **Chat Workspace:** Smart Auto-Scroll dengan tombol mengambang *"↓ Pesan baru"*, menu tekan-tahan pesan (*Salin/Bagikan*, *Simpan ke Catatan*, *Jadikan Todo*, *Buat Goal dari Pesan*), serta lintas-tautan *"Tanyakan di Chat"* dari preview file.
+  - **Agenda / Asisten:** Full Edit untuk Reminder, Todo, dan Catatan; filter tag catatan dengan preview Markdown; aksi cepat dengan *Undo Toast*.
+  - **Goals:** Template Goal cepat, *Run Inspector* untuk membaca log percakapan & tool worker per run, tombol *+ Budget* token langsung, dan klik *File Output* untuk preview isi/Git diff.
+  - **Sistem & Workspace:** *Model Picker* interaktif untuk model Worker & Asisten, tombol *Salin/Bagikan* Pairing URI, *Rotasi Token* & *Hapus User Permanen* di Multi-User, pencarian file cepat & filter status Git di Workspace Explorer.
+
 ## [0.19.0] — 2026-12-25
 
 Provider Ollama Cloud & sisa kuota langganan, asisten bisa cek server & kerjakan tugas ringan, memori yang lebih andal (termasuk optimasi prompt caching & dedup gambar di grup), serta pembaruan aplikasi Android (0.5.0).

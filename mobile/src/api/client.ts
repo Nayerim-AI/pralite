@@ -354,6 +354,10 @@ export class PraliteApiClient {
     return this.request<FsListResponse>(`/api/fs/list?path=${encodeURIComponent(path)}`);
   }
 
+  fsSearch(q: string, mode: "files" | "content" = "files"): Promise<{ matches: { path: string; line?: number; text?: string }[] }> {
+    return this.request(`/api/fs/search?q=${encodeURIComponent(q)}&mode=${mode}`);
+  }
+
   fsRead(path: string): Promise<FsReadResponse> {
     return this.request<FsReadResponse>(`/api/fs/read?path=${encodeURIComponent(path)}`);
   }

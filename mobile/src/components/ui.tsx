@@ -1,35 +1,50 @@
 import type { ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
-import { colors, radii, spacing } from "@/theme/tokens";
+import { useTheme, type ThemePalette } from "@/theme/ThemeContext";
+import { radii, spacing } from "@/theme/tokens";
 
 export type Tone = "neutral" | "accent" | "info" | "warn" | "danger";
 
-const TONE_MAP: Record<Tone, { bg: string; fg: string }> = {
-  neutral: { bg: colors.surfaceElevated, fg: colors.textMuted },
-  accent: { bg: colors.accentDim, fg: colors.accent },
-  info: { bg: colors.infoDim, fg: colors.info },
-  warn: { bg: colors.warnDim, fg: colors.warn },
-  danger: { bg: colors.dangerDim, fg: colors.danger },
-};
+function toneColors(palette: ThemePalette, tone: Tone): { bg: string; fg: string } {
+  switch (tone) {
+    case "accent":
+      return { bg: palette.accentDim, fg: palette.accent };
+    case "info":
+      return { bg: palette.infoDim, fg: palette.info };
+    case "warn":
+      return { bg: palette.warnDim, fg: palette.warn };
+    case "danger":
+      return { bg: palette.dangerDim, fg: palette.danger };
+    default:
+      return { bg: palette.surfaceElevated, fg: palette.textMuted };
+  }
+}
 
 export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
-  return <View style={[styles.card, style]}>{children}</View>;
+  const palette = useTheme();
+  return (
+    <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }, style]}>
+      {children}
+    </View>
+  );
 }
 
 export function SectionLabel({ children, right }: { children: string; right?: ReactNode }) {
+  const palette = useTheme();
   return (
     <View style={styles.sectionRow}>
-      <Text style={styles.sectionLabel}>{children.toUpperCase()}</Text>
+      <Text style={[styles.sectionLabel, { color: palette.textDim }]}>{children.toUpperCase()}</Text>
       {right}
     </View>
   );
 }
 
 export function Badge({ label, tone = "neutral" }: { label: string; tone?: Tone }) {
-  const palette = TONE_MAP[tone];
+  const palette = useTheme();
+  const c = toneColors(palette, tone);
   return (
-    <View style={[styles.badge, { backgroundColor: palette.bg }]}>
-      <Text style={[styles.badgeText, { color: palette.fg }]} numberOfLines={1}>
+    <View style={[styles.badge, { backgroundColor: c.bg }]}>
+      <Text style={[styles.badgeText, { color: c.fg }]} numberOfLines={1}>
         {label}
       </Text>
     </View>
@@ -37,11 +52,12 @@ export function Badge({ label, tone = "neutral" }: { label: string; tone?: Tone 
 }
 
 export function StatusDot({ tone = "neutral", label }: { tone?: Tone; label?: string }) {
-  const palette = TONE_MAP[tone];
+  const palette = useTheme();
+  const c = toneColors(palette, tone);
   return (
     <View style={styles.dotRow}>
-      <View style={[styles.dot, { backgroundColor: palette.fg }]} />
-      {label ? <Text style={[styles.dotLabel, { color: palette.fg }]}>{label}</Text> : null}
+      <View style={[styles.dot, { backgroundColor: c.fg }]} />
+      {label ? <Text style={[styles.dotLabel, { color: c.fg }]}>{label}</Text> : null}
     </View>
   );
 }
@@ -53,6 +69,7 @@ export function ActionButton({
   loading = false,
   disabled = false,
   compact = false,
+  accessibilityLabel,
 }: {
   label: string;
   onPress: () => void;
@@ -60,20 +77,24 @@ export function ActionButton({
   loading?: boolean;
   disabled?: boolean;
   compact?: boolean;
+  accessibilityLabel?: string;
 }) {
+  const palette = useTheme();
   const bg =
-    tone === "primary" ? colors.accent : tone === "danger" ? colors.dangerDim : colors.surfaceElevated;
+    tone === "primary" ? palette.accent : tone === "danger" ? palette.dangerDim : palette.surfaceElevated;
   const fg =
-    tone === "primary" ? colors.accentText : tone === "danger" ? colors.danger : colors.text;
+    tone === "primary" ? palette.accentText : tone === "danger" ? palette.danger : palette.text;
 
   return (
     <Pressable
       onPress={onPress}
       disabled={disabled || loading}
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityRole="button"
       style={({ pressed }) => [
         styles.button,
         compact && styles.buttonCompact,
-        { backgroundColor: bg, opacity: disabled ? 0.45 : pressed ? 0.8 : 1 },
+        { backgroundColor: bg, borderColor: palette.border, opacity: disabled ? 0.45 : pressed ? 0.8 : 1 },
       ]}
     >
       {loading ? (
@@ -94,19 +115,21 @@ export function EmptyState({
   description?: string;
   action?: ReactNode;
 }) {
+  const palette = useTheme();
   return (
     <View style={styles.empty}>
-      <Text style={styles.emptyTitle}>{title}</Text>
-      {description ? <Text style={styles.emptyDesc}>{description}</Text> : null}
+      <Text style={[styles.emptyTitle, { color: palette.text }]}>{title}</Text>
+      {description ? <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>{description}</Text> : null}
       {action ? <View style={{ marginTop: spacing.md }}>{action}</View> : null}
     </View>
   );
 }
 
 export function ErrorBanner({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const palette = useTheme();
   return (
-    <View style={styles.errorBanner}>
-      <Text style={styles.errorText}>{message}</Text>
+    <View style={[styles.errorBanner, { backgroundColor: palette.dangerDim, borderColor: palette.danger }]}>
+      <Text style={[styles.errorText, { color: palette.danger }]}>{message}</Text>
       {onRetry ? <ActionButton label="Coba lagi" onPress={onRetry} compact /> : null}
     </View>
   );
@@ -114,9 +137,7 @@ export function ErrorBanner({ message, onRetry }: { message: string; onRetry?: (
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.border,
     borderRadius: radii.lg,
     padding: spacing.lg,
     gap: spacing.sm,
@@ -129,7 +150,6 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   sectionLabel: {
-    color: colors.textDim,
     fontSize: 11,
     fontWeight: "700",
     letterSpacing: 0.9,
@@ -165,7 +185,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
-    borderColor: colors.border,
   },
   buttonCompact: {
     paddingHorizontal: spacing.md,
@@ -185,21 +204,17 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
   },
   emptyTitle: {
-    color: colors.text,
     fontSize: 15,
     fontWeight: "600",
     textAlign: "center",
   },
   emptyDesc: {
-    color: colors.textMuted,
     fontSize: 13,
     textAlign: "center",
     lineHeight: 19,
   },
   errorBanner: {
-    backgroundColor: colors.dangerDim,
     borderWidth: 1,
-    borderColor: colors.danger,
     borderRadius: radii.md,
     padding: spacing.md,
     flexDirection: "row",
@@ -208,7 +223,6 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   errorText: {
-    color: colors.danger,
     fontSize: 13,
     flex: 1,
   },
