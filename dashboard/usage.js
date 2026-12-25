@@ -254,12 +254,14 @@ export function createUsageController({ get, api, esc, toast }) {
     try {
       const r = await get("/api/channels");
       if (r.error) throw new Error(r.error);
-      const open = body.querySelector("details.c-groups")?.open;
+      const open = body.querySelector("details.c-groups:not(.c-limits):not(.c-aspri)")?.open;
       const openLim = body.querySelector("details.c-limits")?.open;
-      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus, input[data-wa-group-limit]:focus")) return; // jangan ganggu yang sedang mengisi
+      const openAspri = body.querySelector("details.c-aspri")?.open;
+      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus, input[data-wa-group-limit]:focus, input[data-wa-meta-alias]:focus, input[data-wa-meta-role]:focus, input[data-wa-meta-aliases]:focus, input[data-wa-aspri]:focus, select[data-wa-aspri]:focus, input[data-stt]:focus")) return; // jangan ganggu yang sedang mengisi
       body.innerHTML = connHtml(r);
-      if (open) body.querySelector("details.c-groups")?.setAttribute("open", "");
+      if (open) body.querySelector("details.c-groups:not(.c-limits):not(.c-aspri)")?.setAttribute("open", "");
       if (openLim) body.querySelector("details.c-limits")?.setAttribute("open", "");
+      if (openAspri) body.querySelector("details.c-aspri")?.setAttribute("open", "");
     } catch (e) {
       body.innerHTML = `<p class="err-msg">gagal memuat: ${esc(e.message)}</p>`;
     }
@@ -283,6 +285,33 @@ export function createUsageController({ get, api, esc, toast }) {
       <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-limits.json</code>). Kosongkan = ikut config. Pemilik (<code>allowNumbers</code>) tidak dihitung. Hitungan reset jam 00:00.</div></details>`;
   }
 
+  function aspriHtml(aspri, stt) {
+    if (!aspri) return "";
+    const chOpts = [
+      ["whatsapp", "WA pribadi"],
+      ["telegram", "Telegram"],
+      ["default", "Ikut default"],
+    ].map(([v, l]) => `<option value="${v}"${aspri.aspriChannel === v ? " selected" : ""}>${esc(l)}</option>`).join("");
+    const sttBlock = stt ? `<div class="c-group" style="margin-top:.4em;padding-top:.4em;border-top:1px solid var(--border,#333)">
+      <span>🎙 STT Voice Note <span class="muted">(${stt.enabled ? `aktif · ${esc(stt.model)}` : "nonaktif / no-op"})</span></span>
+      <span style="display:flex;gap:.3em;flex-wrap:wrap;align-items:center">
+        ${stt.editable
+          ? `<input type="password" data-stt="apiKey" placeholder="${stt.hasKey ? "ganti API key (Groq/OpenAI)" : "API key Groq/OpenAI"}" autocomplete="off" style="width:14em">
+             <input type="text" data-stt="model" value="${esc(stt.model || "")}" placeholder="whisper-large-v3-turbo" style="width:12em" aria-label="Model STT">
+             <button type="button" data-stt-op="save">Simpan STT</button>
+             ${stt.enabled ? `<button type="button" data-stt-op="clear">Hapus</button>` : ""}`
+          : `<span class="muted">diatur di config.json</span>`}
+      </span></div>` : "";
+    const st = `${aspri.triageEnabled ? "aktif" : "mati"}${aspri.briefingHours?.length ? ` · briefing ${aspri.briefingHours.map((h) => `${String(h).padStart(2, "0")}:00`).join(", ")}` : ""}${stt?.enabled ? " · STT on" : ""}`;
+    return `<details class="small c-groups c-aspri"><summary>Mode Aspri & STT: ${esc(st)}</summary>
+      <div class="c-group"><span>Mode Aspri proaktif (2-Tier Triage & kartu 1-klik)</span><label><input type="checkbox" data-wa-aspri="triageEnabled"${aspri.triageEnabled ? " checked" : ""}> aktif</label></div>
+      <div class="c-group"><span>Panggilan owner global <span class="muted">(pisah koma; bisa ditimpa per grup)</span></span><input type="text" data-wa-aspri="ownerAliases" value="${esc((aspri.ownerAliases || []).join(", "))}" placeholder="Sir, Youhan, Bos" style="width:16em"></div>
+      <div class="c-group"><span>Jam briefing harian <span class="muted">(0–23, pisah koma; kosong = mati)</span></span><input type="text" data-wa-aspri="briefingHours" value="${esc((aspri.briefingHours || []).join(", "))}" placeholder="8, 18" style="width:10em"></div>
+      <div class="c-group"><span>Channel utama laporan Aspri</span><select data-wa-aspri="aspriChannel">${chOpts}</select></div>
+      ${sttBlock}
+      <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-aspri.json</code> & <code>auth.json</code>).</div></details>`;
+  }
+
   function groupsHtml(groups, perDay) {
     const icon = (m) => (m === "observe" ? "👁" : m === "active" ? "✓" : "·");
     const rows = [...groups]
@@ -292,9 +321,16 @@ export function createUsageController({ get, api, esc, toast }) {
         const opts = [["", def], ...Object.entries(GMODE_LABEL)].map(([v, l]) => `<option value="${v}"${(g.setting ?? "") === v ? " selected" : ""}>${esc(l)}</option>`).join("");
         // batas tanya hanya berlaku di grup aktif (observe dibalas lewat chat pribadi, dihitung per orang)
         const name = esc(g.subject || g.id);
+        const meta = g.meta || {};
         const lim = g.mode === "active" ? `<label class="c-lim"><input type="number" min="0" step="1" data-wa-group-limit="${esc(g.id)}" value="${g.limit ?? ""}" placeholder="${perDay || "∞"}" aria-label="batas tanya per hari di grup ${name}" title="kosong = ikut jatah umum (${perDay || "tanpa batas"}); 0 = tanpa batas"> tanya/hari</label>` : "";
-        return `<div class="c-group"><span>${icon(g.mode ?? "off")} ${esc(g.subject || "(tanpa nama)")} <code>${esc(g.id)}</code></span>
-          <span class="c-gset">${lim}<select data-wa-group="${esc(g.id)}" aria-label="mode grup ${name}">${opts}</select></span></div>`;
+        const metaRow = `<div class="c-group small muted" style="padding-left:1.2em;gap:.4em;flex-wrap:wrap">
+          <input type="text" data-wa-meta-alias="${esc(g.id)}" value="${esc(meta.alias || "")}" placeholder="alias (mis. Tim Dev)" style="width:10em" aria-label="alias grup ${name}">
+          <input type="text" data-wa-meta-role="${esc(g.id)}" value="${esc(meta.role || "")}" placeholder="peran grup untuk aspri" style="flex:1;min-width:11em" aria-label="peran grup ${name}">
+          <input type="text" data-wa-meta-aliases="${esc(g.id)}" value="${esc((meta.ownerAliases || []).join(", "))}" placeholder="panggilan owner khusus grup" style="width:13em" aria-label="panggilan owner khusus grup ${name}">
+          <label title="izinkan bot mengirim draf yang sudah di-ACC pemilik ke grup ini"><input type="checkbox" data-wa-meta-send="${esc(g.id)}"${meta.allowApprovedSend ? " checked" : ""}> izinkan kirim draf</label>
+        </div>`;
+        return `<div class="c-group"><span>${icon(g.mode ?? "off")} ${esc(g.subject || "(tanpa nama)")}${meta.alias ? ` <strong>(${esc(meta.alias)})</strong>` : ""} <code>${esc(g.id)}</code></span>
+          <span class="c-gset">${lim}<select data-wa-group="${esc(g.id)}" aria-label="mode grup ${name}">${opts}</select></span></div>${g.mode ? metaRow : ""}`;
       })
       .join("");
     const n = (m) => groups.filter((g) => (g.mode ?? "off") === m).length;
@@ -313,6 +349,7 @@ export function createUsageController({ get, api, esc, toast }) {
         ${c.rejected ? `<div class="small muted">ditolak terakhir: ${esc(c.rejected)}</div>` : ""}
         ${c.rejectedGroup ? `<div class="small muted">grup belum diizinkan: ${esc(c.rejectedGroup)}</div>` : ""}
         ${c.groups?.length ? groupsHtml(c.groups, c.limits?.groupActivePerDay?.value) : ""}
+        ${c.aspri ? aspriHtml(c.aspri, c.stt) : ""}
         ${c.limits ? limitsHtml(c.limits) : ""}
       </div>`)
       .join("");
@@ -377,9 +414,22 @@ export function createUsageController({ get, api, esc, toast }) {
     const t = ev.target.closest("button, tr[data-c-ses]");
     if (!t) return;
     try {
+      if (t.dataset.sttOp) {
+        const box = t.closest("details.c-aspri");
+        const body = t.dataset.sttOp === "clear"
+          ? { op: "clear" }
+          : {
+              op: "save",
+              ...(box?.querySelector('input[data-stt="apiKey"]')?.value.trim() ? { apiKey: box.querySelector('input[data-stt="apiKey"]').value.trim() } : {}),
+              model: box?.querySelector('input[data-stt="model"]')?.value.trim() || "",
+            };
+        t.disabled = true;
+        await api("/api/stt", body);
+        return loadConn();
+      }
       if (t.dataset.cSes) return openSession(t.dataset.cSes);
       if (t.dataset.cReload !== undefined) return loadConn();
-    } catch (e) { toast?.(e); }
+    } catch (e) { toast?.(e); t.disabled = false; }
   });
   cdlg.addEventListener("change", async (ev) => {
     const inp = ev.target.closest?.("input[data-wa-limit], input[data-wa-group-limit]");
@@ -394,6 +444,39 @@ export function createUsageController({ get, api, esc, toast }) {
       } catch (e) {
         toast?.(e);
         inp.disabled = false;
+      }
+      return;
+    }
+    const aspriInp = ev.target.closest?.("input[data-wa-aspri], select[data-wa-aspri]");
+    if (aspriInp) {
+      const k = aspriInp.dataset.waAspri;
+      const val = aspriInp.type === "checkbox" ? aspriInp.checked : aspriInp.value;
+      aspriInp.disabled = true;
+      try {
+        await api("/api/whatsapp/aspri", { [k]: val });
+        aspriInp.blur();
+        await loadConn();
+      } catch (e) {
+        toast?.(e);
+        aspriInp.disabled = false;
+      }
+      return;
+    }
+    const metaInp = ev.target.closest?.("input[data-wa-meta-alias], input[data-wa-meta-role], input[data-wa-meta-aliases], input[data-wa-meta-send]");
+    if (metaInp) {
+      const gid = metaInp.dataset.waMetaAlias || metaInp.dataset.waMetaRole || metaInp.dataset.waMetaAliases || metaInp.dataset.waMetaSend;
+      const patch = metaInp.dataset.waMetaAlias ? { alias: metaInp.value }
+        : metaInp.dataset.waMetaRole ? { role: metaInp.value }
+        : metaInp.dataset.waMetaAliases ? { ownerAliases: metaInp.value }
+        : { allowApprovedSend: metaInp.checked };
+      metaInp.disabled = true;
+      try {
+        await api("/api/whatsapp/group-meta", { id: gid, ...patch });
+        metaInp.blur();
+        await loadConn();
+      } catch (e) {
+        toast?.(e);
+        metaInp.disabled = false;
       }
       return;
     }

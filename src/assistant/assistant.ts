@@ -37,6 +37,8 @@ import { runtimeFacts } from "../sysinfo.ts";
 import { Bus } from "../events.ts";
 import { imageMarker, type ImageRef } from "./media.ts";
 import { groupMemory, renderGroupMemory } from "./group-memory.ts";
+import { buildDraftCard, consumeDraft, deleteDraft, deleteProposal, getDraft, getProposal, isOwnerChat, type GroupDraft } from "./group-triage.ts";
+import { readGroupMeta } from "../wa-groups.ts";
 import { answerQuestion, endGoal, goalFindings, parseQuestion, stuckChoice } from "../goals.ts";
 import { getUser, parseUserChatId } from "../users.ts";
 
@@ -63,6 +65,8 @@ export interface Notifier {
   send(chatId: string, text: string, buttons?: Button[][]): Promise<void>;
   /** kirim file sebagai lampiran (opsional; tidak semua saluran bisa) */
   sendFile?(chatId: string, path: string, caption?: string): Promise<void>;
+  /** kirim draf balasan/koordinasi yang sudah di-ACC pemilik ke grup WA (jalur khusus, tidak membuka blokir `send()` mode observe) */
+  sendApprovedGroupDraft?(draft: GroupDraft): Promise<void>;
 }
 
 export type DelegationSize = "kecil" | "besar";
@@ -331,7 +335,7 @@ export class Assistant {
     const prompt = `[${fmtLocal(at, this.tz)} ${tzLabel(this.tz)}] ${noteBlock}${text}`;
     const profile = this.profile(chatId);
     const uid = parseUserChatId(chatId);
-    const blockedForUser = new Set(["kb_search", "kb_read", "group_digest", "memory_add", "memory_replace"]);
+    const blockedForUser = new Set(["kb_search", "kb_read", "group_digest", "group_search", "group_draft_send", "memory_add", "memory_replace"]);
     const rawTools = assistantTools(this.cfg).filter((t) => (!profile.tools || profile.tools.includes(t.def.name)) && (!uid || !blockedForUser.has(t.def.name)));
     const tools = scopeTools(rawTools, uid ? { enabled: false, allWorkspaces: false, workspaces: [], profiles: [] } : this.delegationScope(chatId));
     const learned: string[] = [];
@@ -483,6 +487,7 @@ export class Assistant {
       "- Reminder dikirim otomatis oleh sistem pada waktunya; setelah reminder_add cukup konfirmasi waktunya, jangan bilang \"nanti gua kabari hasilnya\" (itu hanya untuk delegate).",
       ...(!profile.tools || profile.tools.includes("note_add") ? ["- Gambar dari user terlampir di pesannya dan ditandai [gambar terlampir: img_…]. Kamu bisa melihatnya — jelaskan/analisis kalau diminta. Kalau diminta menyimpan gambar, pakai note_add (atau note_update untuk catatan yang ada) dengan images=[ID itu] dan tulis deskripsi singkat isinya di body supaya bisa dicari. Untuk mengirim/menunjukkan gambar tersimpan, pakai image_send (note_id atau ids). Jangan bilang tidak bisa menyimpan gambar.",] : []),
       "- Pertanyaan soal obrolan lama → search_history.",
+      "- Pantauan grup WhatsApp: pakai group_digest (group=\"all\" untuk rekap lintas semua grup sekaligus), group_search untuk cari info/keputusan/PIC lintas grup, dan group_draft_send untuk menyiapkan draf balasan atau meneruskan info koordinasi ke grup sebelah. group_draft_send TIDAK pernah langsung mengirim ke grup — selalu menampilkan kartu konfirmasi bertombol ke user dulu (jangan mengulang isi draf jika kartu sudah muncul). Saat meneruskan info dari grup klien ke grup tim, saring detail sensitif (harga/billing pribadi) kecuali diminta.",
       "- Kamu asisten serba bisa, bukan cuma pengurus reminder. Pertanyaan umum (penjelasan, saran, hitungan, terjemahan, ide, dll.) → jawab langsung dari pengetahuanmu.",
       "- Info yang bisa berubah atau terkini (cuaca, berita, harga, kurs, jadwal, skor, status layanan, rilis terbaru) → cari SENDIRI sekarang dengan web_search, lalu web_fetch halaman yang paling relevan kalau cuplikan belum cukup. Jawab dengan angka/fakta konkret + sebut sumbernya (nama situs). Kalau satu situs diblokir (403/captcha) atau angkanya tidak ada di halaman, buka 2–3 sumber lain dari hasil pencarian (situs agregator/berita juga boleh) sebelum menyimpulkan tidak ketemu. Jangan pernah bilang \"gak bisa cek\" atau menyuruh user cek sendiri sebelum mencoba tool web. Kalau user minta cek/cari ulang (atau membalas hasil gagal sebelumnya), jalankan ulang web_fetch/web_search sekarang — jangan sekadar mengulang hasil gagal lama dari riwayat.",
       "- Cuaca: web_fetch https://wttr.in/<lokasi>?1&T&lang=id (prakiraan hari ini, teks) — ganti spasi dengan +, mis. wttr.in/Sunter+Jakarta?1&T&lang=id. Kalau gagal, web_search \"cuaca <lokasi> hari ini\" (BMKG, dll).",
@@ -718,7 +723,68 @@ export class Assistant {
       if (chatId === "web") kvSet(this.h.db, "chat:qpulse", String(Date.now()));
       return `💬 dijawab: ${opt} — agen lanjut kerja${r.status === "active" ? "" : ` (status goal: ${r.status})`}`;
     }
+    if (kind === "gp") {
+      if (!isOwnerChat(this, chatId)) return "aksi ini hanya untuk pemilik";
+      const prop = getProposal(this.h.db, b);
+      if (!prop) return "usulan ini sudah diproses atau kedaluwarsa";
+      deleteProposal(this.h.db, b);
+      if (a === "no") {
+        this.items.note(chatId, `✖ user mengabaikan usulan "${prop.title}" dari grup ${prop.meta.group}`);
+        return `✖ Diabaikan: ${prop.title}`;
+      }
+      const existing = this.items.findBySourceRef(prop.sourceRef);
+      if (existing) return `✓ Sudah tercatat sebelumnya: ${existing.title} (${existing.id})`;
+      const body = `Dari grup ${prop.meta.group} (${prop.meta.sender}): "${prop.meta.quote}"`;
+      if (a === "rem" && prop.dueAt && prop.dueAt > Date.now() - 60_000) {
+        const lead = prop.dueAt - Date.now() > 2 * 3600_000 ? "-PT1H" : null;
+        const it = this.items.addReminder({ title: prop.title, body, dueAt: prop.dueAt, tz: this.tz, alerts: lead, chatId, sourceRef: prop.sourceRef, meta: prop.meta });
+        this.items.note(chatId, `⏰ user memasang reminder dari grup ${prop.meta.group}: "${it.title}" (${this.fmt(it.due_at!)}) [${it.id}]`);
+        return `⏰ Reminder terpasang: **${it.title}** — ${this.fmt(it.due_at!)}${lead ? " (alert 1 jam sebelum)" : ""}`;
+      }
+      const it = this.items.addTodo({ title: prop.title, body, tags: prop.meta.group, chatId, sourceRef: prop.sourceRef, meta: prop.meta });
+      this.items.note(chatId, `📝 user menyimpan todo dari grup ${prop.meta.group}: "${it.title}" [${it.id}]`);
+      return `📝 Disimpan sebagai todo: **${it.title}**`;
+    }
+    if (kind === "gd") {
+      if (!isOwnerChat(this, chatId)) return "aksi ini hanya untuk pemilik";
+      if (a === "no") {
+        const d = getDraft(this.h.db, b);
+        deleteDraft(this.h.db, b);
+        if (!d) return "draf sudah dibatalkan atau kedaluwarsa";
+        this.items.note(chatId, `❌ user membatalkan draf ke grup ${d.targetName}`);
+        return `❌ Draf ke **${d.targetName}** dibatalkan.`;
+      }
+      if (a === "copy") {
+        const d = consumeDraft(this.h.db, b);
+        if (!d) return "draf sudah dipakai atau kedaluwarsa";
+        this.items.note(chatId, `📋 user mengambil teks draf copy-paste untuk grup ${d.targetName}`);
+        // kembalikan teks draf polos saja agar di HP WA tinggal tekan lama → Salin
+        return d.text;
+      }
+      if (a === "ok") {
+        const d = consumeDraft(this.h.db, b);
+        if (!d) return "draf sudah dipakai atau kedaluwarsa";
+        const meta = readGroupMeta(this.cfg.homeDir)[d.targetGid];
+        if (!meta?.allowApprovedSend) {
+          this.items.note(chatId, `📋 grup ${d.targetName} tidak mengizinkan kirim via bot; draf diberikan sebagai copy-paste`);
+          return d.text;
+        }
+        if (!this.waNotifier?.sendApprovedGroupDraft) throw new Error("WhatsApp tidak aktif di proses ini");
+        await this.waNotifier.sendApprovedGroupDraft({ ...d, botPrefix: meta.botPrefix ?? d.botPrefix });
+        this.items.note(chatId, `✅ draf yang di-ACC pemilik terkirim ke grup ${d.targetName}: "${d.text.slice(0, 120)}"`);
+        this.h.bus.emit("whatsapp.group_draft_sent", {}, { group: d.targetGid, id: d.id });
+        return `✅ Terkirim ke grup **${d.targetName}**.`;
+      }
+    }
     return "aksi tidak dikenal";
+  }
+
+  /** kirim kartu konfirmasi draf ke chat pemilik (menandai cardSent agar balasan LLM tidak menimpa pilihan angka WA) */
+  async sendDraftCard(chatId: string, draft: GroupDraft, intro?: string) {
+    const card = buildDraftCard(draft, intro);
+    if (chatId !== "web") await this.out(chatId, card.text, card.buttons);
+    if (Assistant.isDirectChat(chatId)) this.cardSent.add(chatId);
+    return card;
   }
 
   // ---------- delegasi ----------

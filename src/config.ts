@@ -84,6 +84,24 @@ export interface Config {
     groupSummaryDays?: number;
     /** gambar di grup dideskripsikan model (supaya ikut terangkum); maks per grup per hari (default 30; 0 = matikan) */
     groupImagesPerDay?: number;
+    /** voice note di grup ditranskrip via STT (opsional, hanya jalan kalau `whatsapp.stt` / key STT diisi); maks per grup per hari (default 20; 0 = matikan) */
+    groupVoicePerDay?: number;
+    /** alias panggilan pemilik di grup (mis. ["Sir", "Youhan", "Bos"]) untuk deteksi fast-track aspri */
+    ownerAliases?: string[];
+    /** daftar ID `@lid` pemilik secara eksplisit (selain auto-resolve dari metadata grup & kontak) */
+    ownerLids?: string[];
+    /** channel utama laporan aspri (briefing harian, fast-alert, kartu 1-klik): "whatsapp" | "telegram" | "default" */
+    aspriChannel?: "whatsapp" | "telegram" | "default";
+    /** aktifkan mode Aspri proaktif (2-Tier Heuristic + Structured Triage + kartu janji/tugas) */
+    triageEnabled?: boolean;
+    /** debounce sliding window Tier 1 sebelum panggil Tier 2 (detik, default 90) */
+    triageDebounceSec?: number;
+    /** batas tunggu maksimum sejak sinyal pertama di grup ramai sebelum paksa Tier 2 (detik, default 300) */
+    triageMaxWaitSec?: number;
+    /** jam lokal pengiriman Executive Briefing harian lintas grup (mis. [8, 18]); [] = mati */
+    briefingHours?: number[];
+    /** konfigurasi STT OpenAI-compatible untuk voice note (opsional; kosong = no-op) */
+    stt?: { enabled?: boolean; baseUrl?: string; model?: string; language?: string; maxSeconds?: number; apiKey?: string };
     /** catat juga grup yang belum dilayani (bot diam, tanpa deskripsi gambar/ringkasan harian) → riwayat sudah ada saat grup dinyalakan; pengaturan dashboard "mati" = tidak dicatat */
     logAllGroups?: boolean;
     /** batas pertanyaan ke bot per grup aktif per hari (pemilik tidak dihitung); 0 = tanpa batas */
@@ -216,7 +234,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
   telegram: { allowUsers: [], allowChats: [], notifyLifecycle: true },
-  whatsapp: { allowNumbers: [], allowGroups: [], observeGroups: [], autoGroups: true, groupLogDays: 30, groupDigestPerDay: 20, groupAutoMin: 15, groupQuietMin: 45, groupAutoPerDay: 2, groupQuietHours: [22, 7], groupSummaryDays: 180, groupImagesPerDay: 30, logAllGroups: true, groupActivePerDay: 150, enabled: true },
+  whatsapp: { allowNumbers: [], allowGroups: [], observeGroups: [], autoGroups: true, groupLogDays: 30, groupDigestPerDay: 20, groupAutoMin: 15, groupQuietMin: 45, groupAutoPerDay: 2, groupQuietHours: [22, 7], groupSummaryDays: 180, groupImagesPerDay: 30, groupVoicePerDay: 20, ownerAliases: [], ownerLids: [], aspriChannel: "whatsapp", triageEnabled: false, triageDebounceSec: 90, triageMaxWaitSec: 300, briefingHours: [], logAllGroups: true, groupActivePerDay: 150, enabled: true },
   assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 40, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19, nagEveryMin: 10, nagMax: 3 },
   pricing: DEFAULT_PRICING,
   provider: {
@@ -299,7 +317,7 @@ function stripProtected(local: any, warnings: string[], file: string) {
 
 /** kunci opsional yang tidak ada di DEFAULTS (subtree bebas ditandai "*") */
 const OPTIONAL: Record<string, "*" | true> = {
-  "gateway.token": true, "gateway.pin": true, "discord.channelId": true, "whatsapp.notifyLifecycle": true, "whatsapp.notifyLifecycleGroups": true, "assistant.nagEveryMin": true, "assistant.nagMax": true,
+  "gateway.token": true, "gateway.pin": true, "discord.channelId": true, "whatsapp.notifyLifecycle": true, "whatsapp.notifyLifecycleGroups": true, "whatsapp.stt": "*", "assistant.nagEveryMin": true, "assistant.nagMax": true,
   "provider.chatgpt": "*", "provider.opencodeGo.effort": true, "provider.ollama.effort": true, "provider.ollamaCheap": true, "provider.claudeCode.effort": true, "provider.opencodeGoCheap": true,
   "provider.chatgptCheap": true, "watcher.llmStallMs": true, "tools.web": "*", "pricing": "*", "goal.dailyTokenLimit": true,
   "goal.budgetUsd": true, "workspace": true, "dataDir": true, "authFile": true, "homeDir": true, "globalLookDir": true,

@@ -13,7 +13,7 @@
  *   Pilihan hanya berlaku untuk pesan bot terakhir di chat itu.
  * - Koneksi putus → sambung ulang otomatis (backoff); logout dari HP → berhenti, status channel error.
  */
-import { readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
+import { effectiveWaAspri, groupOwnerAliases, readGroupMeta, readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
 import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Assistant, Button } from "../assistant/assistant.ts";
@@ -22,6 +22,11 @@ import type { Config } from "../config.ts";
 import { kvGet, kvSet } from "../db.ts";
 import { pickButton, waButtons, waChunks, waFormat } from "./wa-format.ts";
 import { isImageMime, MAX_IMAGE_BYTES, saveImage, type ImageRef } from "../assistant/media.ts";
+import { getVoiceCache, MAX_VOICE_BYTES, resolveSttConfig, setVoiceCache, transcribeAudio, voiceHash } from "../assistant/stt.ts";
+import {
+  aspriChatId, deliverTriageOutcome, detectFastTrackSignals, getPendingTriage, getTriageCursor, maybeSendExecutiveBriefing,
+  pruneTempKv, resolveOwnerIds, runGroupTriage, setPendingTriage, setTriageCursor, type GroupDraft,
+} from "../assistant/group-triage.ts";
 import {
   autoReason, autoUsed, countAuto, countDigest, DEFAULT_DIGEST_PER_DAY, DEFAULT_LOG_DAYS, DEFAULT_SUMMARY_DAYS, deleteGroupMessage, deleteUserLog,
   describeImage, redactSecrets, digestUsed, editGroupMessage, getImageCaptionCache, groupAsk, groupDigest, groupLog, groupSubject, imageHash, inQuietHours, knownNames, lastSpoke, loggedGroups,
@@ -288,6 +293,8 @@ const CTX_MAX_MSGS = 15;
 const CTX_MAX_CHARS = 1500;
 /** cek kiriman otomatis (rangkuman/alert grup) & rangkuman harian tiap sekian ms */
 const AUTO_TICK_MS = 5 * 60_000;
+/** cek Tier 1 Heuristic Gate & sliding debounce mode Aspri tiap 60 detik (0 token) */
+const TRIAGE_TICK_MS = 60_000;
 
 export class WhatsApp {
   sock?: WaSocket;
@@ -306,8 +313,12 @@ export class WhatsApp {
   private listed = false;
   private autoTimer?: ReturnType<typeof setInterval>;
   private autoBusy = false;
+  private triageTimer?: ReturnType<typeof setInterval>;
+  private triageBusy = false;
   /** jeda antar-pesan (anti-spam/ban); tes memakai 0 */
   sendGapMs = SEND_GAP_MS;
+  /** fetch kustom untuk STT (tes tanpa jaringan) */
+  sttFetch?: typeof fetch;
   /** foto tanpa mention di grup (album sebelum "@bot simpan ini"): gid → pesan terbaru */
   private pendingImages = new Map<string, { who: string; m: any; at: number }[]>();
   /** unduh isi media pesan (bisa diganti di test) */
@@ -337,6 +348,8 @@ export class WhatsApp {
     this.stopped = false;
     this.autoTimer ??= setInterval(() => void this.autoTick().catch(() => {}), AUTO_TICK_MS);
     (this.autoTimer as any).unref?.();
+    this.triageTimer ??= setInterval(() => void this.triageTick().catch(() => {}), TRIAGE_TICK_MS);
+    (this.triageTimer as any).unref?.();
     this.hbTimer ??= setInterval(() => {
       if (this.online) setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot }, 25_000);
     }, 30_000);
@@ -348,8 +361,10 @@ export class WhatsApp {
     this.stopped = true;
     clearTimeout(this.reconnectTimer);
     clearInterval(this.autoTimer);
+    clearInterval(this.triageTimer);
     clearInterval(this.hbTimer);
     this.autoTimer = undefined;
+    this.triageTimer = undefined;
     this.hbTimer = undefined;
     try { this.sock?.end?.(undefined); } catch {}
     this.sock = undefined;
@@ -393,6 +408,15 @@ export class WhatsApp {
       this.groupInfo.delete(u.id);
       void this.groupMode(u.id).then(() => this.publishGroups()).catch(() => {});
     });
+    // pemetaan @lid ↔ nomor telepon dari kontak Baileys (mencegah false negative deteksi owner)
+    const linkContacts = (list: any) => {
+      for (const c of Array.isArray(list) ? list : []) {
+        const ids = [c?.id, c?.lid, c?.phoneNumber].map(parseJid).filter(Boolean).map((j) => j!.user);
+        if (ids.length >= 2) this.link(ids);
+      }
+    };
+    sock.ev.on("contacts.upsert", linkContacts);
+    sock.ev.on("contacts.update", linkContacts);
   }
 
   private onConnection(sock: WaSocket, u: any) {
@@ -604,8 +628,42 @@ export class WhatsApp {
     }
     const to = this.expand([...mentionedJids(m).map((j) => parseJid(j)?.user), qu].filter((u): u is string => !!u && !me.includes(u)));
     const ts = Number(m.messageTimestamp ?? 0) * 1000 || Date.now();
-    logGroupMessage(db, { gid, id: key.id, at: ts, user, alt, name: m.pushName ? String(m.pushName).slice(0, 40) : null, text, to }, this.a.cfg.whatsapp.groupLogDays ?? DEFAULT_LOG_DAYS);
+    logGroupMessage(db, { gid, id: key.id, at: ts, user, alt, name: m.pushName ? String(m.pushName).slice(0, 40) : null, text, to, senderJid: key.participant ?? null }, this.a.cfg.whatsapp.groupLogDays ?? DEFAULT_LOG_DAYS);
     if (served && msg.imageMessage) void this.captionImage(gid, key.id, m, text, body ?? undefined).catch(() => {});
+    if (served && msg.audioMessage) void this.transcribeVoice(gid, key.id, m, text, secs).catch(() => {});
+  }
+
+  /** voice note di grup → transkrip STT (100% opsional: no-op kalau STT tidak dikonfigurasi; dedup SHA-256 & dibatasi per grup per hari) */
+  private async transcribeVoice(gid: string, id: string, m: any, text: string, secs: number) {
+    const stt = resolveSttConfig(this.a.cfg);
+    if (!stt.enabled) return;
+    const perDay = this.a.cfg.whatsapp.groupVoicePerDay ?? 20;
+    if (perDay <= 0) return;
+    if (secs > 0 && secs > stt.maxSeconds) return;
+    const msg = unwrap(m.message) ?? {};
+    const size = Number(msg.audioMessage?.fileLength ?? 0);
+    if (size > MAX_VOICE_BYTES) return;
+    const db = this.a.h.db;
+    const buf = await this.download(m);
+    if (!buf?.byteLength || buf.byteLength > MAX_VOICE_BYTES) return;
+    const hash = voiceHash(buf);
+    const apply = (transcript: string) => {
+      const clean = redactSecrets(transcript);
+      if (!clean) return;
+      const updated = text.replace(/\[voice note[^\]]*\]/, (tag) => `${tag.slice(0, -1)}: ${clean}]`);
+      setGroupMessageText(db, gid, id, updated);
+    };
+    const cached = getVoiceCache(db, hash);
+    if (cached) return apply(cached);
+    const k = `gvn:${gid}:${lastBoundary(Date.now(), this.a.tz, 0)}`;
+    const used = Number(kvGet(db, k) ?? 0);
+    if (used >= perDay) return;
+    kvSet(db, k, String(used + 1));
+    const transcript = await transcribeAudio(this.a.cfg, buf, { fetchFn: this.sttFetch });
+    if (transcript) {
+      setVoiceCache(db, hash, transcript);
+      apply(transcript);
+    }
   }
 
   /** gambar di grup → deskripsi singkat dari model, menggantikan penanda [gambar] di catatan (dedup SHA-256 & dibatasi per grup per hari) */
@@ -1263,8 +1321,10 @@ export class WhatsApp {
         return { who, chat: p.chat, ids, names: p.name ? [p.name] : knownNames(db, ids), auto: !!p.auto, watch: p.watch ?? [], owner: false };
       });
       const ownerChat = this.a.defaultChat();
-      const ownerIds = this.expand([...digitsSet(cfg.allowNumbers)]);
-      if (ownerChat && ownerIds.length) targets.push({ who: "owner", chat: ownerChat, ids: ownerIds, names: knownNames(db, ownerIds), auto: true, watch: [], owner: true });
+      const ownerIds = resolveOwnerIds(db, this.a.cfg, this.expand([...digitsSet(cfg.allowNumbers)]));
+      const aspri = effectiveWaAspri(this.a.cfg);
+      // jika mode Aspri 2-Tier Triage aktif, jalur alert owner ditangani triageTick() supaya tidak dobel
+      if (!aspri.triageEnabled && ownerChat && ownerIds.length) targets.push({ who: "owner", chat: ownerChat, ids: ownerIds, names: knownNames(db, ownerIds), auto: true, watch: [], owner: true });
       for (const t of targets) {
         if (!t.ids.length || !t.chat) continue;
         for (const g of await this.groupsOf(t.ids)) {
@@ -1286,6 +1346,143 @@ export class WhatsApp {
     } finally {
       this.autoBusy = false;
     }
+  }
+
+  /**
+   * Mode Aspri 2-Tier Pipeline (dipanggil tiap 60 detik atau langsung dari test):
+   * - Tier 1: Heuristic Gate 0 token + sliding debounce (`triageDebounceSec` / `triageMaxWaitSec`)
+   * - Tier 2: Re-read baris terbaru `group_log` (edit/revoke tercermin) → Structured Triage LLM (`tools: []`)
+   * - Executive Briefing harian pada `whatsapp.briefingHours`
+   */
+  async triageTick(at = Date.now()) {
+    if (this.triageBusy || !this.sock) return;
+    const cfg = this.a.cfg.whatsapp;
+    const aspri = effectiveWaAspri(this.a.cfg);
+    const hasBriefing = aspri.briefingHours.length > 0;
+    if (!aspri.triageEnabled && !hasBriefing) return;
+    this.triageBusy = true;
+    const err = (e: any) => this.a.h.bus.emit("whatsapp.error", {}, { error: `aspri triage: ${e?.message ?? e}` });
+    try {
+      const db = this.a.h.db;
+      pruneTempKv(db, at);
+      const ownerChat = aspriChatId(this.a);
+      const ownerIds = resolveOwnerIds(db, this.a.cfg, this.expand([...digitsSet(cfg.allowNumbers)]));
+      if (!ownerChat || !ownerIds.length) return;
+      const servedGids: string[] = [];
+      for (const g of loggedGroups(db)) if (await this.groupMode(g.gid)) servedGids.push(g.gid);
+      if (!servedGids.length) return;
+
+      if (aspri.triageEnabled) {
+        const debounceMs = Math.max(0, aspri.triageDebounceSec * 1000);
+        const maxWaitMs = Math.max(debounceMs, aspri.triageMaxWaitSec * 1000);
+        const ownerNames = knownNames(db, ownerIds);
+        const quiet = inQuietHours(at, this.a.tz, cfg.groupQuietHours ?? [22, 7]);
+
+        for (const gid of servedGids) {
+          const aliases = groupOwnerAliases(this.a.cfg, gid);
+          const cursor = getTriageCursor(db, gid) || at - 24 * 3600_000;
+          const fresh = groupLog(db, gid, cursor, at, 300);
+          if (!fresh.length) {
+            setPendingTriage(db, gid, null);
+            continue;
+          }
+          const sig = detectFastTrackSignals(fresh, { ownerIds, ownerAliases: aliases, ownerNames });
+          const pending = getPendingTriage(db, gid);
+          const newestAt = fresh[fresh.length - 1]!.at;
+          if (!sig.hit) {
+            // pesan pemicu sebelumnya mungkin sudah di-revoke → bersihkan pending tanpa panggil LLM
+            if (pending) setPendingTriage(db, gid, null);
+            continue;
+          }
+          if (!pending) {
+            setPendingTriage(db, gid, { firstAt: at, lastAt: newestAt, retries: 0 });
+            // jika debounce 0 (mis. test), langsung lanjut di tick ini
+            if (debounceMs > 0) continue;
+          } else if (newestAt > pending.lastAt) {
+            const updated = { ...pending, lastAt: newestAt };
+            setPendingTriage(db, gid, updated);
+            if (at - updated.lastAt < debounceMs && at - updated.firstAt < maxWaitMs) continue;
+          } else if (at - pending.lastAt < debounceMs && at - pending.firstAt < maxWaitMs) {
+            continue;
+          }
+
+          // debounce terpenuhi → baca ulang baris terbaru (edit/revoke sudah tercermin) lalu jalankan Tier 2
+          const latest = groupLog(db, gid, cursor, at, 300);
+          if (!detectFastTrackSignals(latest, { ownerIds, ownerAliases: aliases, ownerNames }).hit) {
+            setPendingTriage(db, gid, null);
+            continue;
+          }
+          const ctxRows = groupLog(db, gid, Math.max(0, cursor - 2 * 3600_000), cursor, 5);
+          try {
+            const res = await runGroupTriage(this.a, { gid, newRows: latest, contextRows: ctxRows, ownerIds, at });
+            if (!res) {
+              const retries = (pending?.retries ?? 0) + 1;
+              if (retries >= 2) {
+                setTriageCursor(db, gid, latest[latest.length - 1]!.at);
+                setPendingTriage(db, gid, null);
+              } else {
+                setPendingTriage(db, gid, { firstAt: pending?.firstAt ?? at, lastAt: at, retries });
+              }
+              continue;
+            }
+            const hasUrgent = res.needs_owner.some((n) => n.kind === "urgent");
+            await deliverTriageOutcome(this.a, { gid, rows: latest, result: res, ownerChat, sendAlerts: !quiet || hasUrgent, at });
+            setTriageCursor(db, gid, latest[latest.length - 1]!.at);
+            setPendingTriage(db, gid, null);
+          } catch (e) {
+            err(e);
+          }
+        }
+      }
+
+      if (hasBriefing) {
+        await maybeSendExecutiveBriefing(this.a, { gids: servedGids, ownerIds, ownerChat, at }).catch(err);
+      }
+    } finally {
+      this.triageBusy = false;
+    }
+  }
+
+  /**
+   * Jalur KHUSUS pengiriman draf yang sudah di-ACC pemilik lewat tombol `gd:ok:<id>`.
+   * Terpisah dari `send()` sehingga hard-block mode `observe` pada jalur standar tetap 100% utuh.
+   */
+  sendApprovedGroupDraft(draft: GroupDraft): Promise<void> {
+    const gid = draft.targetGid;
+    if (!isGroupJid(gid)) return Promise.reject(new Error(`target bukan grup WhatsApp: ${gid}`));
+    const meta = readGroupMeta(this.a.cfg.homeDir)[gid];
+    if (!meta?.allowApprovedSend) return Promise.reject(new Error("grup ini tidak mengizinkan pengiriman via bot (gunakan mode copy-paste)"));
+    const prefix = draft.botPrefix ?? meta.botPrefix ?? "";
+    let text = prefix ? `${prefix}${draft.text}` : draft.text;
+    let mentions: string[] | undefined;
+    if (text.includes("@")) {
+      const r = this.withMentions(gid, text);
+      text = r.text;
+      if (r.mentions.length) mentions = r.mentions;
+    }
+    const body = waFormat(text);
+    const quoted = draft.replyToMsgId && draft.replyToJid
+      ? {
+          key: { remoteJid: gid, fromMe: false, id: draft.replyToMsgId, participant: draft.replyToJid },
+          message: { conversation: draft.replyToQuote ?? "" },
+        }
+      : undefined;
+    const p = this.sendChain.then(async () => {
+      const sock = this.sock;
+      if (!sock) throw new Error("WhatsApp belum tersambung");
+      let last: any;
+      for (const [i, part] of waChunks(body).entries()) {
+        last = await sock.sendMessage(gid, mentions?.length ? { text: part, mentions } : { text: part }, i === 0 && quoted ? { quoted } : undefined);
+        if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
+      }
+      const id = last?.key?.id;
+      const logText = this.readableMentions(gid, text);
+      try {
+        logGroupMessage(this.a.h.db, { gid, id: id ?? `bot-${Date.now()}`, at: Date.now(), user: "bot", name: "Asisten", text: logText }, this.a.cfg.whatsapp.groupLogDays ?? DEFAULT_LOG_DAYS);
+      } catch {}
+    });
+    this.sendChain = p.catch(() => {});
+    return p as Promise<void>;
   }
 
   // ---------- kirim ----------
