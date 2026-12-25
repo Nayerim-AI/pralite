@@ -195,7 +195,7 @@ export function ensureOutbox(db: Database) {
   }
 }
 
-const FTS = "CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(content, role UNINDEXED, session_id UNINDEXED, at UNINDEXED)";
+const FTS = "CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(content, role UNINDEXED, session_id UNINDEXED, at UNINDEXED, chat_id UNINDEXED)";
 
 export type DB = Database;
 
@@ -236,6 +236,7 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
     try { db.exec(sql); } catch {}
   }
   db.exec("CREATE INDEX IF NOT EXISTS items_fire ON items(kind, status, fire_at)");
+  db.exec("CREATE INDEX IF NOT EXISTS items_chat_open ON items(chat_id, kind, due_at) WHERE status IN ('pending','sending')");
   // laporan pemakaian & riwayat run memfilter per waktu — tanpa indeks jadi full scan tiap refresh dashboard
   try { db.exec("CREATE INDEX IF NOT EXISTS messages_created ON messages(created_at)"); } catch {}
   try { db.exec("CREATE INDEX IF NOT EXISTS runs_started ON runs(started_at)"); } catch {}
@@ -259,7 +260,35 @@ export function openDb(dataDir: string, file = "pralite.db"): DB {
       kvSet(db, "migr:llm_calls", now());
     })();
   }
-  try { db.exec(FTS); } catch {} // SQLite tanpa FTS5: search_history jatuh ke LIKE
+  try {
+    db.exec(FTS);
+    // migrasi chat_fts lama (tanpa chat_id) → buat ulang dengan chat_id UNINDEXED + backfill dari messages & chat_sessions
+    const ftsSql = (db.query("SELECT sql FROM sqlite_master WHERE name='chat_fts'").get() as { sql?: string } | null)?.sql ?? "";
+    if (ftsSql && !/\bchat_id\b/i.test(ftsSql)) {
+      db.transaction(() => {
+        db.exec("DROP TABLE chat_fts");
+        db.exec(FTS);
+        const ins = db.query("INSERT INTO chat_fts (content, role, session_id, at, chat_id) VALUES (?,?,?,?,?)");
+        const sessions = db.query("SELECT id, chat_id, run_id, started_at, last_at, closed_at, summary FROM chat_sessions").all() as {
+          id: string; chat_id: string; run_id: string; started_at: number; last_at: number; closed_at: number | null; summary: string | null;
+        }[];
+        for (const s of sessions) {
+          const rows = db.query("SELECT body, created_at FROM messages WHERE run_id=? AND summary_of IS NULL ORDER BY id").all(s.run_id) as { body: string; created_at: string }[];
+          for (const r of rows) {
+            try {
+              const m = JSON.parse(r.body);
+              const text = typeof m?.content === "string" ? m.content.trim() : "";
+              if ((m?.role === "user" || m?.role === "assistant") && text) {
+                const ts = Date.parse(r.created_at) || s.started_at;
+                ins.run(text, m.role, s.id, ts, s.chat_id);
+              }
+            } catch {}
+          }
+          if (s.summary?.trim()) ins.run(s.summary.trim(), "summary", s.id, s.closed_at ?? s.last_at, s.chat_id);
+        }
+      })();
+    }
+  } catch {} // SQLite tanpa FTS5: search_history jatuh ke LIKE
   return db;
 }
 

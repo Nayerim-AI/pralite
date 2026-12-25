@@ -368,7 +368,7 @@ const noteTools: Tool[] = [
   {
     def: { name: "search_history", description: "Cari obrolan lama (\"minggu lalu gua bilang apa soal X?\").", parameters: obj({ query: str("kata kunci") }, ["query"]) },
     run(a, ctx: Ctx) {
-      const rows = ctx.assistant.searchHistory(a.query);
+      const rows = ctx.assistant.searchHistory(a.query, 8, itemScope(ctx));
       if (!rows.length) return "tidak ditemukan";
       return JSON.stringify(rows.map((r) => ({ when: ctx.assistant.fmt(Number(r.at)), role: r.role, text: String(r.content).slice(0, 500) })));
     },
