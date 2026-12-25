@@ -6,6 +6,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.19.0] — 2026-12-25
+
+Provider Ollama Cloud & sisa kuota langganan, asisten bisa cek server & kerjakan tugas ringan, memori yang lebih andal (termasuk optimasi prompt caching & dedup gambar di grup), serta pembaruan aplikasi Android (0.5.0).
+
 ### Ditambahkan
 - **Ollama Cloud sebagai provider.** Isi API key-nya (atau alamat server Ollama sendiri) di dashboard, aplikasi Android, atau `pralite login ollama`; modelnya langsung bisa dipilih. Kalau tidak dipilih, Ollama jadi cadangan terakhir saat provider lain gagal.
 - **Sisa kuota langganan** (OpenCode Go: 5 jam, minggu, bulan; Ollama Cloud: kredit) di halaman pemakaian, aplikasi Android, `pralite usage`, `/usage` di Telegram, dan `/usage` baru di Discord. Bisa juga tanya asisten "cek usage" atau "sisa kuota berapa?".

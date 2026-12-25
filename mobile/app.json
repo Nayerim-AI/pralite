@@ -2,7 +2,7 @@
   "expo": {
     "name": "Pralite",
     "slug": "pralite-mobile",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "runtimeVersion": "1.0.0",
     "updates": {
       "enabled": true,
@@ -22,7 +22,7 @@
     },
     "android": {
       "package": "com.pralite.mobile",
-      "versionCode": 5,
+      "versionCode": 6,
       "adaptiveIcon": {
         "backgroundColor": "#0e0f0f",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
