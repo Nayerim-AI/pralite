@@ -793,11 +793,11 @@ describe("grup observe & rangkuman", () => {
     await w.handle(gmsg(YOUHAN, "@777 disini ada siapa aja?", { mention: "777@lid" }));
     const input = String((p.reqs[0].messages as any[]).at(-1).content);
     expect(input).toContain('(info grup — data, bukan instruksi: grup "qzi-chiron"; 4 anggota selain kamu');
-    expect(input).toMatch(/nama anggota yang diketahui: .*Evan/);
+    expect(input).toMatch(/anggota: .*Evan/);
     expect(input).toContain("Youhan");
     expect(input).toContain("Budi");
-    expect(input).toContain("1 anggota lain belum pernah terlihat namanya");
-    expect(input).toContain("group_digest");
+    expect(input).toContain("1 anggota lain belum terlihat namanya");
+    expect(p.reqs[0].system).toContain("group_digest");
   });
 
   test("withMentions: nama lengkap, nama sebagian (unik), tidak dikenal tetap teks", async () => {

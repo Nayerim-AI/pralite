@@ -18,8 +18,10 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - Biaya OpenCode Go sekarang terisi (harga daftar yang dilaporkan OpenCode) dan dihitung sebagai langganan, bukan "biaya ditagih". Goal yang memakai batas biaya (`budget_usd`) dengan OpenCode Go jadi ikut dihitung.
 - **Penalaran model disimpan antar langkah** (ChatGPT dan OpenCode Go). Dulu dibuang setiap kali agen memakai tool, jadi model harus berpikir lagi dari awal di langkah berikutnya. SubQ di OpenCode Go sekarang memakai Responses API supaya ini bisa. Kalau server menolaknya, Pralite otomatis mengirim seperti dulu.
 - Goal dipecah jadi langkah sesedikit mungkin (paling banyak 6, dulu 2–8), tanpa langkah terpisah untuk mendata, mencatat, atau menulis laporan.
+- **Optimasi memori & hemat token di grup WhatsApp:** blok aturan statis prompt grup dipisah untuk *prompt caching* lintas-sesi (tetap awet saat `group_memory` diperbarui), daftar anggota di pesan grup dirampingkan untuk grup besar (tetap menyertakan anggota aktif & anggota yang disebut), dan deskripsi gambar grup kini di-deduplikasi memakai hash SHA-256 agar gambar yang diteruskan berulang tidak memanggil model ulang.
 
 ### Diperbaiki
+- Pencarian riwayat chat (`search_history` / `chat_fts`) kini terisolasi per `chat_id` sehingga riwayat pemilik, grup, dan user non-owner tidak lagi tercampur.
 - Aplikasi Android: total biaya, token, grafik harian, dan biaya per model di halaman pemakaian tidak lagi selalu $0.
 - Goal yang kehabisan langkah tidak lagi mengulang dari nol sampai tiga kali: menjelang batas, agen disuruh menyimpulkan temuannya, dan percobaan berikutnya melanjutkan yang tersisa. Kalau mentok lagi, goal langsung bertanya ke kamu.
 - Agen tidak lagi cepat lupa isi file atau log yang baru dibacanya. Output lama dulu dipangkas setelah 6 hasil tool, seberapa pun kecilnya, sehingga agen berulang kali mengambilnya lagi; sekarang yang terbaru tetap diingat sampai kira-kira 24.000 token (`memory.stubKeepTokens`), dan riwayat baru diringkas di 64.000 token (dulu 40.000).

@@ -28,7 +28,7 @@ import { parsePick, type Provider } from "../providers/index.ts";
 import { fmtLocal, isoLocal, lastBoundary, zonedParts } from "../time.ts";
 import { describeRepeat } from "../recur.ts";
 import { KnowledgeBase } from "../kb.ts";
-import { Items, type Item } from "./items.ts";
+import { Items, type Item, type ItemScope } from "./items.ts";
 import { Crons, runCron } from "./crons.ts";
 import { assistantTools, scopeTools } from "./tools.ts";
 import { listWorkspaces, resolveWorkspace } from "./workspaces.ts";
@@ -355,14 +355,14 @@ export class Assistant {
           .query("INSERT INTO chat_sessions (id,chat_id,run_id,started_at,last_at,system,channel) VALUES (?,?,?,?,?,?,?)")
           .run(shortId("ses"), chatId, runId, at, at, system, channel);
       };
-      r = await runAgent(this.h, { kind: "chat", toolset: "followup", profile: profile.name, system, systemStableChars: system.length, prompt, images, tools, extra, maxSteps: 12, onStart: open });
+      r = await runAgent(this.h, { kind: "chat", toolset: "followup", profile: profile.name, system, systemStableChars: this.systemStableChars(system, profile), prompt, images, tools, extra, maxSteps: 12, onStart: open });
       open(r.runId);
       s = this.openSession(chatId);
     } else {
       // last_at diperbarui di awal: dashboard langsung tahu sesi mana yang sedang memproses giliran ini
       this.h.db.query("UPDATE chat_sessions SET last_at=? WHERE id=?").run(at, s.id);
       r = await runAgent(this.h, {
-        kind: "chat", toolset: "followup", profile: profile.name, system: s.system, systemStableChars: s.system.length,
+        kind: "chat", toolset: "followup", profile: profile.name, system: s.system, systemStableChars: this.systemStableChars(s.system, profile),
         prompt, images, tools, extra, resumeRunId: s.run_id, continue: true, maxSteps: 12,
       });
     }
@@ -373,8 +373,8 @@ export class Assistant {
     // perubahan memori selalu terlihat user, bukan bergantung pada apakah model menyebutnya
     if (learned.some((x) => x.startsWith("📝"))) learned.push('(Salah? Bilang aja "lupakan itu".)');
     const reply = [answer, learned.join("\n")].filter(Boolean).join("\n\n");
-    this.log(s.id, "user", text, at);
-    this.log(s.id, "assistant", carded ? r.text : reply, Date.now());
+    this.log(s.id, "user", text, at, chatId);
+    this.log(s.id, "assistant", carded ? r.text : reply, Date.now(), chatId);
     // riwayat panjang → mulai compaction tanpa memblokir pengiriman balasan; queue tetap menunggu sampai compaction beres
     const n = (this.h.db.query("SELECT COUNT(*) n FROM messages WHERE run_id=? AND compacted=0").get(s.run_id) as any).n;
     const compactPromise = n > this.cfg.assistant.maxMessages
@@ -386,9 +386,9 @@ export class Assistant {
   }
 
   /** catat ke indeks pencarian riwayat (FTS5 kalau ada) */
-  private log(sessionId: string, role: string, content: string, at: number) {
+  private log(sessionId: string, role: string, content: string, at: number, chatId: string) {
     if (!content.trim()) return;
-    if (hasFts(this.h.db)) this.h.db.query("INSERT INTO chat_fts (content, role, session_id, at) VALUES (?,?,?,?)").run(content, role, sessionId, at);
+    if (hasFts(this.h.db)) this.h.db.query("INSERT INTO chat_fts (content, role, session_id, at, chat_id) VALUES (?,?,?,?,?)").run(content, role, sessionId, at, chatId);
   }
 
   /** tutup sesi + ringkas (model murah) untuk sesi berikutnya & search_history */
@@ -430,7 +430,7 @@ export class Assistant {
       );
       account(this.h, s.run_id, undefined, res, { purpose: "session_summary", latencyMs: Date.now() - t0 });
       this.h.db.query("UPDATE chat_sessions SET summary=? WHERE id=?").run(res.text.trim(), id);
-      this.log(id, "summary", res.text.trim(), Date.now());
+      this.log(id, "summary", res.text.trim(), Date.now(), s.chat_id);
       this.h.bus.emit("assistant.session_closed", {}, { id, reason });
     } catch (e: any) {
       this.h.bus.emit("assistant.error", {}, { error: `ringkasan sesi: ${e?.message ?? e}` });
@@ -553,24 +553,31 @@ export class Assistant {
     ].join("\n");
   }
 
-  /** prompt chat bersama (grup): tanpa memori, KB, agenda pemilik, fakta runtime — persona + aturan umum + item milik grup ini */
+  /** posisi akhir bagian statis system prompt untuk prompt caching (di grup, berhenti sebelum memori/jadwal/riwayat agar cache prefix awet lintas-sesi & saat group_memory berubah) */
+  systemStableChars(system: string, profile: Profile): number {
+    if (!profile.shared) return system.length;
+    const m = /\n\n# (?:MEMORI GRUP INI|JADWAL GRUP INI|OBROLAN SEBELUMNYA DI GRUP INI)/.exec(system);
+    return m ? m.index : system.length;
+  }
+
+  /** prompt chat bersama (grup): tanpa memori, KB, agenda pemilik, fakta runtime — blok statis di atas (ter-cache) + blok dinamis grup di bawah */
   private sharedSystem(chatId: string, profile: Profile): string {
     const t = Date.now();
     const last = this.h.db.query("SELECT summary, closed_at FROM chat_sessions WHERE chat_id=? AND summary IS NOT NULL ORDER BY closed_at DESC LIMIT 1").get(chatId) as any;
     const hasWeb = !profile.tools || profile.tools.includes("web_search");
     const has = (n: string) => !profile.tools || profile.tools.includes(n);
     const hasItems = has("reminder_add") || has("todo_add") || has("note_add");
-    const iso = isoLocal(t, this.tz);
+    const offset = isoLocal(t, this.tz).slice(19);
     const dayStart = lastBoundary(t, this.tz, 0);
     const scope = { chat: chatId };
     const today = has("reminder_list") || has("reminder_add") ? this.items.reminders({ from: dayStart, to: dayStart + 864e5, scope }) : [];
     const todos = has("todo_list") || has("todo_add") ? this.items.todos("open", scope) : [];
     const mem = has("group_memory") ? groupMemory(this.h.db, chatId) : [];
-    return [
+    const staticLines = [
       profile.persona,
       "",
       "Aturan:",
-      "- Ini chat bersama: banyak orang. Tiap pesan diawali nama pengirimnya ([Nama]: …). Jawab orang yang bertanya; sebut namanya kalau perlu supaya jelas. Untuk menandai anggota, tulis @Nama persis seperti di pesan (atau @nomor kalau namanya belum diketahui) — sistem mengubahnya jadi mention.",
+      "- Ini chat bersama: banyak orang. Tiap pesan diawali nama pengirimnya ([Nama]: …). Jawab orang yang bertanya; sebut namanya kalau perlu supaya jelas. Untuk menandai anggota, tulis @Nama persis seperti di pesan atau daftar anggota grup (atau @nomor kalau namanya belum diketahui) — sistem mengubahnya jadi mention; anggota yang namanya belum diketahui tidak bisa di-tag (tulis namanya tanpa @).",
       hasItems
         ? "- Grup ini punya reminder, todo, catatan, dan memori grup SENDIRI yang bisa dipakai semua anggota (reminder dikirim ke grup ini). Kamu TIDAK punya akses ke reminder/todo/catatan/memori pribadi siapa pun, proyek, atau server — kalau diminta, bilang terus terang tidak bisa dari grup."
         : "- Kamu TIDAK punya akses ke reminder, todo, catatan, memori, proyek, atau server siapa pun di sini. Kalau diminta, bilang terus terang tidak bisa dari grup — jangan mengarang seolah-olah bisa.",
@@ -587,7 +594,7 @@ export class Assistant {
         : []),
       ...(hasItems
         ? [
-            `- reminder_add: \`when\` WAJIB ISO 8601 dengan offset, mis. ${iso.slice(0, 11)}10:00:00${iso.slice(19)}, atau relatif (15m, 2h). Hitung tanggalnya sendiri dari waktu sekarang. Tulis judul yang jelas, sebut siapa yang minta kalau relevan (mis. "Rapat mingguan (dari Budi)"), dan tulis \`@Nama\` di judul bila reminder ditujukan ke anggota tertentu agar otomatis ter-tag saat terkirim.`,
+            `- reminder_add: \`when\` WAJIB ISO 8601 dengan offset, mis. 2026-12-09T10:00:00${offset}, atau relatif (15m, 2h). Hitung tanggalnya sendiri dari waktu sekarang. Tulis judul yang jelas, sebut siapa yang minta kalau relevan (mis. "Rapat mingguan (dari Budi)"), dan tulis \`@Nama\` di judul bila reminder ditujukan ke anggota tertentu agar otomatis ter-tag saat terkirim.`,
             `- Setelah membuat reminder, konfirmasi balik waktu persisnya dalam ${tzLabel(this.tz)} (pakai when_local dari hasil tool). Cek \`next\`/\`warnings\` di hasil tool sebelum bilang beres.`,
             "- Reminder berulang: repeat = RRULE (FREQ=…;BYDAY=…). Peringatan sebelum jatuh tempo → `alerts` di reminder yang SAMA (mis. -PT30M), bukan reminder terpisah.",
             "- Di grup, reminder dikirim sekali tanpa follow-up berulang (nag_max=0), kecuali diminta.",
@@ -600,20 +607,25 @@ export class Assistant {
       ...(has("group_memory")
         ? ["- Memori grup (group_memory): simpan fakta tahan lama & preferensi GRUP INI kalau diminta (\"inget ya…\", panggilan khusus anggota, format rekap, siapa mengurus apa, keputusan tim). Selalu terapkan isi memori grup secara konsisten di setiap balasan. Satu fakta per entri, ringkas; perbarui (replace) kalau berubah; pakai list kalau perlu cek. Bukan untuk jadwal (reminder/todo) atau dokumen panjang (catatan)."]
         : []),
+      ...(has("group_digest")
+        ? ["- Kamu mencatat obrolan grup ini; untuk pertanyaan soal isi obrolan yang lebih lama/spesifik (\"tadi bahas apa\", \"siapa yang kirim link X\", \"rangkum hari ini\") pakai tool group_digest."]
+        : []),
       "- Jawab singkat, santai, bahasa Indonesia sehari-hari. Markdown ringan boleh (**tebal**, `kode`, daftar •). Hindari tabel.",
-      "",
-      `Sekarang: ${fmtLocal(t, this.tz)} ${tzLabel(this.tz)}`,
+    ];
+    const dynamicBlocks = [
+      ...(mem.length ? [renderGroupMemory(mem)] : []),
       ...(hasItems
         ? [
-            "",
-            "# JADWAL GRUP INI (saat sesi mulai; untuk data terbaru pakai reminder_list / todo_list)",
-            today.length ? today.map((r) => `- ${fmtLocal(r.due_at!, this.tz, false)} ${r.title}${r.repeat ? ` (${describeRepeat(r.repeat)})` : ""} [${r.id}]`).join("\n") : "- (tidak ada reminder hari ini)",
-            todos.length ? `Todo grup (${todos.length}): ${todos.slice(0, 6).map((x) => `${x.title} [${x.id}]`).join("; ")}` : "Todo grup: (kosong)",
+            [
+              "# JADWAL GRUP INI (saat sesi mulai; untuk data terbaru pakai reminder_list / todo_list)",
+              today.length ? today.map((r) => `- ${fmtLocal(r.due_at!, this.tz, false)} ${r.title}${r.repeat ? ` (${describeRepeat(r.repeat)})` : ""} [${r.id}]`).join("\n") : "- (tidak ada reminder hari ini)",
+              todos.length ? `Todo grup (${todos.length}): ${todos.slice(0, 6).map((x) => `${x.title} [${x.id}]`).join("; ")}` : "Todo grup: (kosong)",
+            ].join("\n"),
           ]
         : []),
-      ...(mem.length ? ["", renderGroupMemory(mem)] : []),
-      ...(last ? ["", `# OBROLAN SEBELUMNYA DI GRUP INI (${this.fmt(last.closed_at)})`, fitTokens(last.summary, 900)] : []),
-    ].join("\n");
+      ...(last ? [`# OBROLAN SEBELUMNYA DI GRUP INI (${this.fmt(last.closed_at)})\n${fitTokens(last.summary, 900)}`] : []),
+    ];
+    return [staticLines.join("\n"), ...dynamicBlocks].join("\n\n");
   }
 
   /** perbarui system prompt sesi aktif grup setelah group_memory berubah agar langsung berlaku di giliran berikutnya */
@@ -624,9 +636,19 @@ export class Assistant {
     this.h.db.query("UPDATE chat_sessions SET system=? WHERE id=?").run(sys, s.id);
   }
 
-  /** cari riwayat chat (FTS5, atau LIKE kalau FTS tidak ada) */
-  searchHistory(q: string, limit = 8) {
+  /** cari riwayat chat (FTS5, atau LIKE kalau FTS tidak ada), terisolasi berdasarkan scope chat */
+  searchHistory(q: string, limit = 8, scope?: ItemScope) {
     const db = this.h.db;
+    const scopeClause = (): [string, string[]] => {
+      if (!scope) return ["", []];
+      if (scope === "private") return [" AND (chat_id IS NULL OR (chat_id NOT LIKE 'wa:%@g.us' AND chat_id NOT LIKE 'usr:%'))", []];
+      if ("chats" in scope) {
+        if (!scope.chats.length) return [" AND 1=0", []];
+        return [` AND chat_id IN (${scope.chats.map(() => "?").join(",")})`, [...scope.chats]];
+      }
+      return [" AND chat_id = ?", [scope.chat]];
+    };
+    const [sw, sp] = scopeClause();
     if (hasFts(db)) {
       const match = q
         .split(/\s+/)
@@ -635,9 +657,9 @@ export class Assistant {
         .map((w) => `"${w}"`)
         .join(" OR ");
       if (!match) return [];
-      return db.query("SELECT content, role, session_id, at FROM chat_fts WHERE chat_fts MATCH ? ORDER BY rank LIMIT ?").all(match, limit) as any[];
+      return db.query(`SELECT content, role, session_id, at FROM chat_fts WHERE chat_fts MATCH ?${sw} ORDER BY rank LIMIT ?`).all(match, ...sp, limit) as any[];
     }
-    return db.query("SELECT summary content, 'summary' role, id session_id, closed_at at FROM chat_sessions WHERE summary LIKE ? ORDER BY closed_at DESC LIMIT ?").all(`%${q}%`, limit) as any[];
+    return db.query(`SELECT summary content, 'summary' role, id session_id, closed_at at FROM chat_sessions WHERE summary LIKE ?${sw} ORDER BY closed_at DESC LIMIT ?`).all(`%${q}%`, ...sp, limit) as any[];
   }
 
   // ---------- aksi tombol ----------
@@ -966,7 +988,7 @@ export class Assistant {
     if (chat !== "web") await this.out(chat, msg, buttons).catch(() => {});
     if (chat === "web") kvSet(this.h.db, "chat:qpulse", String(Date.now()));
     const s = this.openSession(chat);
-    if (s) this.log(s.id, "assistant", msg, Date.now());
+    if (s) this.log(s.id, "assistant", msg, Date.now(), chat);
     this.items.note(chat, `❓ agen goal ${g.id} ("${g.title}", workspace ${workspace}) bertanya ke user: ${q.text.slice(0, 500)} — kalau user menjawabnya, teruskan dengan goal_instruct(id="${g.id}", text=<jawaban user apa adanya>)`);
   }
 
@@ -1095,7 +1117,7 @@ export class Assistant {
         this.h.bus.emit("assistant.error", {}, { error: `lampiran laporan ${d.id}: ${e?.message ?? e}` }),
       );
       const s = this.openSession(chat);
-      if (s) this.log(s.id, "assistant", msg, Date.now());
+      if (s) this.log(s.id, "assistant", msg, Date.now(), chat);
       this.items.note(chat, `📨 kabar delegasi "${d.title}" terkirim ke user: ${data.status}${report ? " (laporan terlampir; detail via delegation_status report=true)" : ""} (${d.id})`);
     }
     return msg;
@@ -1226,7 +1248,7 @@ export class Assistant {
         if (!tg) throw new Error("kirim langsung hanya untuk chat Telegram/WhatsApp");
         await send(r.text);
         const s = this.openSession(r.chat_id);
-        if (s) this.log(s.id, "dashboard", r.text, Date.now());
+        if (s) this.log(s.id, "dashboard", r.text, Date.now(), r.chat_id);
       } else {
         if (tg) await send(`💻 dari dashboard: ${r.text}`).catch(() => {});
         reply = await this.chat(r.chat_id, r.text, channelOfChat(r.chat_id));
