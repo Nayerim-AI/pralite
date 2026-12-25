@@ -8,7 +8,7 @@
  *   harus sama dengan host dashboard.
  * - Anti DNS rebinding: tanpa autentikasi, header Host harus loopback / host yang diizinkan.
  */
-import { setGroupMeta, setGroupSetting, setWaLimits, type GroupSetting } from "./wa-groups.ts";
+import { setGroupMeta, setGroupSetting, setWaAspri, setWaLimits, type GroupSetting } from "./wa-groups.ts";
 import { groupContext, groupDisplayName } from "./assistant/group-log.ts";
 import { clearSttConfig, saveSttConfig, sttReport } from "./assistant/stt.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -481,6 +481,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         const patch = body.clear ? null : {
           ...("alias" in body ? { alias: body.alias } : {}),
           ...("role" in body ? { role: body.role } : {}),
+          ...("ownerAliases" in body ? { ownerAliases: body.ownerAliases } : {}),
           ...("allowApprovedSend" in body ? { allowApprovedSend: !!body.allowApprovedSend } : {}),
           ...("botPrefix" in body ? { botPrefix: body.botPrefix } : {}),
         };
@@ -489,6 +490,16 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         return json({ error: e?.message ?? String(e) }, 400);
       }
       h.bus.emit("whatsapp.group_meta", {}, { group: body.id });
+      return json(channelsReport(h, { host: hostname, port: server.port }));
+    }
+    if (p === "/api/whatsapp/aspri" && m === "POST") {
+      requireOwner();
+      try {
+        setWaAspri(h.cfg.homeDir, body ?? {});
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
+      h.bus.emit("whatsapp.aspri", {}, body ?? {});
       return json(channelsReport(h, { host: hostname, port: server.port }));
     }
     if (p === "/api/whatsapp/group-context" && m === "GET") {

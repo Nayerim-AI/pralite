@@ -5,7 +5,8 @@
  * Telegram & heartbeat asisten di DB asisten, Discord di DB workspace yang menjalankan `serve`.
  * Dashboard membaca keduanya → bisa melihat proses `pralite assistant` yang terpisah.
  */
-import { readGroupMeta, readGroupSettings, readWaLimits, type GroupMeta, type GroupSetting } from "./wa-groups.ts";
+import { effectiveWaAspri, readGroupMeta, readGroupSettings, readWaLimits, type GroupMeta, type GroupSetting } from "./wa-groups.ts";
+import { sttReport } from "./assistant/stt.ts";
 import { DEFAULT_DIGEST_PER_DAY } from "./assistant/group-log.ts";
 import { kvGet, kvSet, type DB } from "./db.ts";
 import type { Harness } from "./harness.ts";
@@ -112,6 +113,8 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
       rejected: wa?.rejected ?? undefined, rejectedGroup: wa?.rejectedGroup ?? undefined,
       groups: Array.isArray(wa?.groups) ? withGroupSettings(wa!.groups, readGroupSettings(h.cfg.homeDir), readWaLimits(h.cfg.homeDir).groups, readGroupMeta(h.cfg.homeDir)) : undefined, allowGroups: h.cfg.whatsapp.allowGroups?.length || undefined,
       limits: waLimits(h.cfg),
+      aspri: effectiveWaAspri(h.cfg),
+      stt: sttReport(h.cfg),
       hint: !waConfigured ? "pralite login whatsapp --phone <nomor-bot>"
         : h.cfg.whatsapp.enabled === false ? "whatsapp.enabled=false di config"
         : !assistantAlive ? "proses `pralite assistant` tidak jalan (systemctl status pralite-assistant)"

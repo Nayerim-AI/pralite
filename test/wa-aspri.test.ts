@@ -11,7 +11,7 @@ import {
 } from "../src/assistant/group-triage.ts";
 import { clearSttConfig, resolveSttConfig, saveSttConfig, sttReport, transcribeAudio } from "../src/assistant/stt.ts";
 import { AuthStore } from "../src/providers/auth-store.ts";
-import { readGroupMeta, readGroupSettings, setGroupMeta, setGroupSetting } from "../src/wa-groups.ts";
+import { effectiveWaAspri, groupOwnerAliases, readGroupMeta, readGroupSettings, setGroupMeta, setGroupSetting, setWaAspri } from "../src/wa-groups.ts";
 import { WhatsApp, type WaSocket } from "../src/integrations/whatsapp.ts";
 import { Harness } from "../src/harness.ts";
 import { loadConfig } from "../src/config.ts";
@@ -100,11 +100,20 @@ describe("Sprint 1: wa-group-meta, STT opsional, cross-group digest & search", (
   test("wa-group-meta.json terpisah dan tidak merusak format wa-groups.json", () => {
     const home = tmp();
     setGroupSetting(home, G1, "observe");
-    setGroupMeta(home, G1, { alias: "Klien Alpha", role: "Diskusi revisi klien", allowApprovedSend: false });
+    setGroupMeta(home, G1, { alias: "Klien Alpha", role: "Diskusi revisi klien", ownerAliases: ["Sir", "Pak Bos"], allowApprovedSend: false });
     setGroupMeta(home, G2, { alias: "Tim Dev", role: "Koordinasi dev internal", allowApprovedSend: true, botPrefix: "📌 [Info dari Sir]\n" });
     expect(readGroupSettings(home)).toEqual({ [G1]: "observe" });
-    expect(readGroupMeta(home)[G1]).toEqual({ alias: "Klien Alpha", role: "Diskusi revisi klien" });
+    expect(readGroupMeta(home)[G1]).toEqual({ alias: "Klien Alpha", role: "Diskusi revisi klien", ownerAliases: ["Sir", "Pak Bos"] });
     expect(readGroupMeta(home)[G2]).toEqual({ alias: "Tim Dev", role: "Koordinasi dev internal", allowApprovedSend: true, botPrefix: "📌 [Info dari Sir]\n" });
+
+    // pengaturan runtime wa-aspri.json + override per grup vs global
+    setWaAspri(home, { triageEnabled: true, ownerAliases: "Youhan, Bos", briefingHours: "8, 18", aspriChannel: "whatsapp" });
+    const fakeCfg = { homeDir: home, whatsapp: { triageEnabled: false, ownerAliases: ["Default"], briefingHours: [] } };
+    expect(effectiveWaAspri(fakeCfg)).toMatchObject({ triageEnabled: true, ownerAliases: ["Youhan", "Bos"], briefingHours: [8, 18], aspriChannel: "whatsapp" });
+    // G1 punya ownerAliases sendiri (menimpa global); G2 kosong → ikut global
+    expect(groupOwnerAliases(fakeCfg, G1)).toEqual(["Sir", "Pak Bos"]);
+    expect(groupOwnerAliases(fakeCfg, G2)).toEqual(["Youhan", "Bos"]);
+
     setGroupMeta(home, G1, null);
     expect(readGroupMeta(home)[G1]).toBeUndefined();
   });
@@ -425,16 +434,23 @@ describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-repl
     const asUser = (path: string, method = "GET", body?: any) =>
       fetch(`${base}${path}`, { method, headers: { Authorization: `Bearer ${u.token}`, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
 
-    // Non-owner → 403 di ketiga endpoint baru
+    // Non-owner → 403 di keempat endpoint baru
     expect((await asUser("/api/whatsapp/group-meta", "POST", { id: G1, alias: "Hacked" })).status).toBe(403);
+    expect((await asUser("/api/whatsapp/aspri", "POST", { triageEnabled: true })).status).toBe(403);
     expect((await asUser(`/api/whatsapp/group-context?gid=${encodeURIComponent(G1)}&msg_id=ctx1`)).status).toBe(403);
     expect((await asUser("/api/stt")).status).toBe(403);
     expect((await asUser("/api/stt", "POST", { op: "save", apiKey: "gsk_nope" })).status).toBe(403);
 
     // Owner → 200 di semua endpoint baru
-    const mRes = await asOwner("/api/whatsapp/group-meta", "POST", { id: G1, alias: "Klien Alpha", role: "VIP", allowApprovedSend: true });
+    const mRes = await asOwner("/api/whatsapp/group-meta", "POST", { id: G1, alias: "Klien Alpha", role: "VIP", ownerAliases: "Sir, Ko", allowApprovedSend: true });
     expect(mRes.status).toBe(200);
-    expect(readGroupMeta(home)[G1]).toMatchObject({ alias: "Klien Alpha", role: "VIP", allowApprovedSend: true });
+    expect(readGroupMeta(home)[G1]).toMatchObject({ alias: "Klien Alpha", role: "VIP", ownerAliases: ["Sir", "Ko"], allowApprovedSend: true });
+
+    const aRes = await asOwner("/api/whatsapp/aspri", "POST", { triageEnabled: true, ownerAliases: "Youhan, Bos", briefingHours: "8, 18", aspriChannel: "whatsapp" });
+    expect(aRes.status).toBe(200);
+    const aJson = (await aRes.json()) as any;
+    const waCh = aJson.channels.find((c: any) => c.id === "whatsapp");
+    expect(waCh.aspri).toMatchObject({ triageEnabled: true, ownerAliases: ["Youhan", "Bos"], briefingHours: [8, 18], aspriChannel: "whatsapp" });
 
     const cRes = await asOwner(`/api/whatsapp/group-context?gid=${encodeURIComponent(G1)}&msg_id=ctx1&around=5`);
     expect(cRes.status).toBe(200);

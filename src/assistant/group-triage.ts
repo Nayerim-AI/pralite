@@ -9,7 +9,7 @@ import { account } from "../agent/loop.ts";
 import { kvGet, kvSet, shortId, type DB } from "../db.ts";
 import { parsePick } from "../providers/index.ts";
 import { fmtLocal, isoLocal, lastBoundary, zonedParts } from "../time.ts";
-import { readGroupMeta } from "../wa-groups.ts";
+import { effectiveWaAspri, groupOwnerAliases, readGroupMeta } from "../wa-groups.ts";
 import type { Assistant, Button } from "./assistant.ts";
 import { groupDisplayName, groupLog, groupSubject, isBotEcho, ECHO_MARK, knownNames, type LogRow } from "./group-log.ts";
 
@@ -181,7 +181,7 @@ export function resolveOwnerIds(db: DB, cfg: Assistant["cfg"], extra: string[] =
 
 /** chat tujuan utama laporan Aspri (briefing, fast-alert, kartu 1-klik) */
 export function aspriChatId(a: Assistant): string | undefined {
-  const pref = a.cfg.whatsapp.aspriChannel ?? "whatsapp";
+  const pref = effectiveWaAspri(a.cfg).aspriChannel;
   const waNum = digits(a.cfg.whatsapp.allowNumbers)[0];
   const waChat = waNum && a.waNotifier ? `wa:${waNum}@s.whatsapp.net` : undefined;
   const tgChat = a.cfg.telegram.allowUsers[0];
@@ -499,7 +499,7 @@ export async function runGroupTriage(
   const meta = readGroupMeta(a.cfg.homeDir)[opts.gid];
   const subject = groupSubject(db, opts.gid) || opts.gid;
   const label = groupDisplayName(db, a.cfg.homeDir, opts.gid);
-  const aliases = (a.cfg.whatsapp.ownerAliases ?? []).filter(Boolean);
+  const aliases = groupOwnerAliases(a.cfg, opts.gid);
   const ownerNames = knownNames(db, opts.ownerIds);
 
   const fmtRow = (r: LogRow) => {
@@ -700,7 +700,7 @@ export async function maybeSendExecutiveBriefing(
   a: Assistant,
   opts: { gids: string[]; ownerIds: string[]; ownerChat: string; at?: number },
 ): Promise<boolean> {
-  const hours = (a.cfg.whatsapp.briefingHours ?? []).filter((h) => Number.isInteger(h) && h >= 0 && h <= 23);
+  const hours = effectiveWaAspri(a.cfg).briefingHours.filter((h) => Number.isInteger(h) && h >= 0 && h <= 23);
   if (!hours.length || !opts.gids.length || !opts.ownerChat) return false;
   const at = opts.at ?? Date.now();
   const p = zonedParts(at, a.tz);

@@ -14,7 +14,7 @@ import { redactSecrets } from "../secrets.ts";
 import { parsePick } from "../providers/index.ts";
 import { account, type CallPurpose } from "../agent/loop.ts";
 import { fmtLocal, isoLocal, lastBoundary } from "../time.ts";
-import { readGroupMeta } from "../wa-groups.ts";
+import { effectiveWaAspri, readGroupMeta } from "../wa-groups.ts";
 import type { Assistant } from "./assistant.ts";
 import { pruneVoiceCache } from "./stt.ts";
 
@@ -695,7 +695,7 @@ export async function groupDigestAll(
     return "Semua grup sepi — belum ada obrolan baru sejak terakhir kamu cek.";
   }
 
-  const aliases = (a.cfg.whatsapp.ownerAliases ?? []).filter(Boolean);
+  const aliases = effectiveWaAspri(a.cfg).ownerAliases.filter(Boolean);
   const head = [
     `Waktu sekarang: ${fmtLocal(at, a.tz, true)}.`,
     `Pemilik: ${opts.name || "pemilik"}${aliases.length ? ` (alias: ${aliases.join(", ")})` : ""}.`,

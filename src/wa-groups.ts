@@ -124,6 +124,8 @@ export function setWaLimits(homeDir: string, patch: Record<string, unknown>): Wa
 export interface GroupMeta {
   alias?: string;
   role?: string;
+  /** alias panggilan pemilik khusus grup ini (jika diisi, menggantikan `ownerAliases` global untuk grup ini) */
+  ownerAliases?: string[];
   allowApprovedSend?: boolean;
   botPrefix?: string;
 }
@@ -131,12 +133,19 @@ export interface GroupMeta {
 const metaFile = (homeDir: string) => join(homeDir, "wa-group-meta.json");
 const metaCache = new Map<string, { mtime: number; data: Record<string, GroupMeta> }>();
 
+function parseAliases(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[,;]+/) : [];
+  return [...new Set(list.map((x) => String(x ?? "").trim().slice(0, 40)).filter((x) => x.length >= 2))].slice(0, 12);
+}
+
 function cleanMeta(raw: unknown): GroupMeta | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const out: GroupMeta = {};
   if (typeof r.alias === "string" && r.alias.trim()) out.alias = r.alias.trim().slice(0, 60);
   if (typeof r.role === "string" && r.role.trim()) out.role = r.role.trim().slice(0, 240);
+  const oa = parseAliases(r.ownerAliases);
+  if (oa.length) out.ownerAliases = oa;
   if (typeof r.allowApprovedSend === "boolean") out.allowApprovedSend = r.allowApprovedSend;
   if (typeof r.botPrefix === "string" && r.botPrefix.length) out.botPrefix = r.botPrefix.slice(0, 120);
   return Object.keys(out).length ? out : null;
@@ -181,6 +190,11 @@ export function setGroupMeta(homeDir: string, gid: string, patch: Partial<GroupM
       if (v) cur.role = v;
       else delete cur.role;
     }
+    if ("ownerAliases" in patch) {
+      const v = parseAliases(patch.ownerAliases);
+      if (v.length) cur.ownerAliases = v;
+      else delete cur.ownerAliases;
+    }
     if ("allowApprovedSend" in patch) {
       if (patch.allowApprovedSend === true) cur.allowApprovedSend = true;
       else delete cur.allowApprovedSend;
@@ -197,4 +211,114 @@ export function setGroupMeta(homeDir: string, gid: string, patch: Partial<GroupM
   writeAtomic(metaFile(homeDir), JSON.stringify(all, null, 2));
   metaCache.delete(metaFile(homeDir));
   return readGroupMeta(homeDir);
+}
+
+/**
+ * Pengaturan runtime mode Aspri WhatsApp dari dashboard: ~/.pralite/wa-aspri.json.
+ * Menimpa config.json dan dibaca proses asisten per mtime (berlaku langsung tanpa restart).
+ */
+export type AspriChannel = "whatsapp" | "telegram" | "default";
+export interface WaAspriSettings {
+  triageEnabled?: boolean;
+  ownerAliases?: string[];
+  briefingHours?: number[];
+  aspriChannel?: AspriChannel;
+  triageDebounceSec?: number;
+  triageMaxWaitSec?: number;
+}
+
+const aspriFile = (homeDir: string) => join(homeDir, "wa-aspri.json");
+const aspriCache = new Map<string, { mtime: number; data: WaAspriSettings }>();
+const ASPRI_CHANNELS = new Set<AspriChannel>(["whatsapp", "telegram", "default"]);
+
+function parseHours(raw: unknown): number[] {
+  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[,;\s]+/) : [];
+  const out = [...new Set(list.map((x) => Number(String(x ?? "").trim())).filter((n) => Number.isInteger(n) && n >= 0 && n <= 23))];
+  return out.sort((a, b) => a - b);
+}
+
+export function readWaAspri(homeDir: string): WaAspriSettings {
+  const f = aspriFile(homeDir);
+  let mtime = 0;
+  try { mtime = existsSync(f) ? statSync(f).mtimeMs : 0; } catch {}
+  const c = aspriCache.get(f);
+  if (c && c.mtime === mtime) return c.data;
+  const data: WaAspriSettings = {};
+  if (mtime) {
+    try {
+      const r = JSON.parse(readFileSync(f, "utf8")) ?? {};
+      if (typeof r.triageEnabled === "boolean") data.triageEnabled = r.triageEnabled;
+      if (Array.isArray(r.ownerAliases)) data.ownerAliases = parseAliases(r.ownerAliases);
+      if (Array.isArray(r.briefingHours)) data.briefingHours = parseHours(r.briefingHours);
+      if (typeof r.aspriChannel === "string" && ASPRI_CHANNELS.has(r.aspriChannel as AspriChannel)) data.aspriChannel = r.aspriChannel as AspriChannel;
+      if (typeof r.triageDebounceSec === "number" && Number.isInteger(r.triageDebounceSec) && r.triageDebounceSec >= 0 && r.triageDebounceSec <= 600) data.triageDebounceSec = r.triageDebounceSec;
+      if (typeof r.triageMaxWaitSec === "number" && Number.isInteger(r.triageMaxWaitSec) && r.triageMaxWaitSec >= 0 && r.triageMaxWaitSec <= 3600) data.triageMaxWaitSec = r.triageMaxWaitSec;
+    } catch {}
+  }
+  aspriCache.set(f, { mtime, data });
+  return data;
+}
+
+/** atur sebagian pengaturan runtime Aspri; nilai null = kembali ikut config.json */
+export function setWaAspri(homeDir: string, patch: Record<string, unknown>): WaAspriSettings {
+  const all: WaAspriSettings = { ...readWaAspri(homeDir) };
+  if ("triageEnabled" in patch) {
+    if (patch.triageEnabled === null) delete all.triageEnabled;
+    else if (typeof patch.triageEnabled === "boolean") all.triageEnabled = patch.triageEnabled;
+    else throw new Error("triageEnabled harus boolean atau null");
+  }
+  if ("ownerAliases" in patch) {
+    if (patch.ownerAliases === null) delete all.ownerAliases;
+    else all.ownerAliases = parseAliases(patch.ownerAliases);
+  }
+  if ("briefingHours" in patch) {
+    if (patch.briefingHours === null) delete all.briefingHours;
+    else all.briefingHours = parseHours(patch.briefingHours);
+  }
+  if ("aspriChannel" in patch) {
+    if (patch.aspriChannel === null || patch.aspriChannel === "") delete all.aspriChannel;
+    else if (typeof patch.aspriChannel === "string" && ASPRI_CHANNELS.has(patch.aspriChannel as AspriChannel)) all.aspriChannel = patch.aspriChannel as AspriChannel;
+    else throw new Error("aspriChannel harus whatsapp | telegram | default");
+  }
+  if ("triageDebounceSec" in patch) {
+    if (patch.triageDebounceSec === null || patch.triageDebounceSec === "") delete all.triageDebounceSec;
+    else {
+      const n = Number(patch.triageDebounceSec);
+      if (!Number.isInteger(n) || n < 0 || n > 600) throw new Error("triageDebounceSec harus bilangan bulat 0–600");
+      all.triageDebounceSec = n;
+    }
+  }
+  if ("triageMaxWaitSec" in patch) {
+    if (patch.triageMaxWaitSec === null || patch.triageMaxWaitSec === "") delete all.triageMaxWaitSec;
+    else {
+      const n = Number(patch.triageMaxWaitSec);
+      if (!Number.isInteger(n) || n < 0 || n > 3600) throw new Error("triageMaxWaitSec harus bilangan bulat 0–3600");
+      all.triageMaxWaitSec = n;
+    }
+  }
+  writeAtomic(aspriFile(homeDir), JSON.stringify(all, null, 2));
+  aspriCache.delete(aspriFile(homeDir));
+  return readWaAspri(homeDir);
+}
+
+/** pengaturan Aspri efektif: runtime dashboard (`wa-aspri.json`) menimpa `config.json` */
+export function effectiveWaAspri(cfg: { homeDir: string; whatsapp: { triageEnabled?: boolean; ownerAliases?: string[]; briefingHours?: number[]; aspriChannel?: AspriChannel; triageDebounceSec?: number; triageMaxWaitSec?: number } }) {
+  const rt = readWaAspri(cfg.homeDir);
+  const w = cfg.whatsapp;
+  return {
+    triageEnabled: rt.triageEnabled ?? !!w.triageEnabled,
+    ownerAliases: rt.ownerAliases ?? w.ownerAliases ?? [],
+    briefingHours: rt.briefingHours ?? w.briefingHours ?? [],
+    aspriChannel: rt.aspriChannel ?? w.aspriChannel ?? "whatsapp",
+    triageDebounceSec: rt.triageDebounceSec ?? w.triageDebounceSec ?? 90,
+    triageMaxWaitSec: rt.triageMaxWaitSec ?? w.triageMaxWaitSec ?? 300,
+    runtime: rt,
+  };
+}
+
+/** alias panggilan pemilik efektif untuk satu grup: khusus grup (jika diisi) menimpa global */
+export function groupOwnerAliases(cfg: Parameters<typeof effectiveWaAspri>[0], gid: string): string[] {
+  const perGroup = readGroupMeta(cfg.homeDir)[gid]?.ownerAliases;
+  if (perGroup?.length) return perGroup;
+  return effectiveWaAspri(cfg).ownerAliases;
 }

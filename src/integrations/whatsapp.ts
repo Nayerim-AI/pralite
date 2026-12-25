@@ -13,7 +13,7 @@
  *   Pilihan hanya berlaku untuk pesan bot terakhir di chat itu.
  * - Koneksi putus → sambung ulang otomatis (backoff); logout dari HP → berhenti, status channel error.
  */
-import { readGroupMeta, readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
+import { effectiveWaAspri, groupOwnerAliases, readGroupMeta, readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
 import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Assistant, Button } from "../assistant/assistant.ts";
@@ -1322,8 +1322,9 @@ export class WhatsApp {
       });
       const ownerChat = this.a.defaultChat();
       const ownerIds = resolveOwnerIds(db, this.a.cfg, this.expand([...digitsSet(cfg.allowNumbers)]));
+      const aspri = effectiveWaAspri(this.a.cfg);
       // jika mode Aspri 2-Tier Triage aktif, jalur alert owner ditangani triageTick() supaya tidak dobel
-      if (!cfg.triageEnabled && ownerChat && ownerIds.length) targets.push({ who: "owner", chat: ownerChat, ids: ownerIds, names: knownNames(db, ownerIds), auto: true, watch: [], owner: true });
+      if (!aspri.triageEnabled && ownerChat && ownerIds.length) targets.push({ who: "owner", chat: ownerChat, ids: ownerIds, names: knownNames(db, ownerIds), auto: true, watch: [], owner: true });
       for (const t of targets) {
         if (!t.ids.length || !t.chat) continue;
         for (const g of await this.groupsOf(t.ids)) {
@@ -1356,8 +1357,9 @@ export class WhatsApp {
   async triageTick(at = Date.now()) {
     if (this.triageBusy || !this.sock) return;
     const cfg = this.a.cfg.whatsapp;
-    const hasBriefing = (cfg.briefingHours?.length ?? 0) > 0;
-    if (!cfg.triageEnabled && !hasBriefing) return;
+    const aspri = effectiveWaAspri(this.a.cfg);
+    const hasBriefing = aspri.briefingHours.length > 0;
+    if (!aspri.triageEnabled && !hasBriefing) return;
     this.triageBusy = true;
     const err = (e: any) => this.a.h.bus.emit("whatsapp.error", {}, { error: `aspri triage: ${e?.message ?? e}` });
     try {
@@ -1370,14 +1372,14 @@ export class WhatsApp {
       for (const g of loggedGroups(db)) if (await this.groupMode(g.gid)) servedGids.push(g.gid);
       if (!servedGids.length) return;
 
-      if (cfg.triageEnabled) {
-        const debounceMs = Math.max(0, (cfg.triageDebounceSec ?? 90) * 1000);
-        const maxWaitMs = Math.max(debounceMs, (cfg.triageMaxWaitSec ?? 300) * 1000);
-        const aliases = cfg.ownerAliases ?? [];
+      if (aspri.triageEnabled) {
+        const debounceMs = Math.max(0, aspri.triageDebounceSec * 1000);
+        const maxWaitMs = Math.max(debounceMs, aspri.triageMaxWaitSec * 1000);
         const ownerNames = knownNames(db, ownerIds);
         const quiet = inQuietHours(at, this.a.tz, cfg.groupQuietHours ?? [22, 7]);
 
         for (const gid of servedGids) {
+          const aliases = groupOwnerAliases(this.a.cfg, gid);
           const cursor = getTriageCursor(db, gid) || at - 24 * 3600_000;
           const fresh = groupLog(db, gid, cursor, at, 300);
           if (!fresh.length) {
