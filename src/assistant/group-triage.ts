@@ -809,8 +809,27 @@ export async function maybeSendExecutiveBriefing(
 
   const db = a.h.db;
   const dayStart = lastBoundary(at, a.tz, 0);
-  const lines: string[] = [];
+  const blocks: Array<{ prio: number; text: string }> = [];
+  const calm: string[] = [];
   const quiet: string[] = [];
+
+  /** potong teks di batas kata (bukan tengah kata) agar enak dibaca di WA */
+  const clipWords = (s: string, max = 180): string => {
+    const t = s.replace(/\s+/g, " ").trim();
+    if (t.length <= max) return t;
+    const cut = t.slice(0, max);
+    const sp = cut.lastIndexOf(" ");
+    return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[,.;:!?-]+$/, "")}…`;
+  };
+  /** hindari nama pengirim dobel seperti "N: N menanyakan..." */
+  const formatNeedSummary = (sender: string, summary: string): string => {
+    const clean = clipWords(summary, 180);
+    const s = sender.trim();
+    if (!s) return clean;
+    const re = new RegExp(`^${escapeRe(s)}(?:\\s*[:\\-]\\s*|\\s+)`, "i");
+    if (re.test(clean)) return `**${s}** ${clean.replace(re, "")}`;
+    return `**${s}:** ${clean}`;
+  };
 
   for (const gid of opts.gids) {
     const label = groupDisplayName(db, a.cfg.homeDir, gid);
@@ -839,23 +858,57 @@ export async function maybeSendExecutiveBriefing(
     const buf = readBriefingBuffer(db, gid, dayKey);
     const todayCount = groupLog(db, gid, dayStart, at, 500).filter((r) => !isNoiseRow(r) && r.user !== "bot").length;
     const hasBufItems = !!(buf && (buf.decisions.length || buf.needsOwner.length || buf.tasks.length));
-    if (!hasBufItems && !todayCount) {
-      quiet.push(label);
+    if (!hasBufItems) {
+      if (todayCount > 0) calm.push(`${label} (${todayCount} chat)`);
+      else quiet.push(label);
       continue;
     }
-    const parts: string[] = [];
-    if (buf?.decisions.length) parts.push(`${buf.decisions.length} keputusan`);
-    if (buf?.needsOwner.length) parts.push(`**${buf.needsOwner.length} menunggu kamu** (${buf.needsOwner[0]!.sender}: ${buf.needsOwner[0]!.summary.slice(0, 70)})`);
-    if (buf?.tasks.length) parts.push(`${buf.tasks.length} tugas/janji`);
-    if (!parts.length) parts.push(`aman (${todayCount} pesan santai)`);
-    lines.push(`• **${label}**: ${parts.join(" · ")}`);
+
+    const bullets: string[] = [];
+    // 1) Butuh kamu (paling atas supaya langsung terlihat)
+    for (const n of (buf?.needsOwner ?? []).slice(0, 3)) {
+      const icon = n.kind === "urgent" ? "🚨" : n.kind === "approval" ? "🟠" : "🔔";
+      const tag = n.kind === "urgent" ? "Mendesak" : n.kind === "approval" ? "Butuh ACC" : "Butuh kamu";
+      bullets.push(`• ${icon} **${tag}** — ${formatNeedSummary(n.sender, n.summary)}`);
+    }
+    if ((buf?.needsOwner.length ?? 0) > 3) bullets.push(`  _(+${buf!.needsOwner.length - 3} hal lain menunggu kamu)_`);
+
+    // 2) Keputusan penting
+    for (const d of (buf?.decisions ?? []).slice(0, 3)) {
+      bullets.push(`• ✅ **Keputusan:** ${clipWords(d, 180)}`);
+    }
+    if ((buf?.decisions.length ?? 0) > 3) bullets.push(`  _(+${buf!.decisions.length - 3} keputusan lain)_`);
+
+    // 3) Tugas / janji
+    for (const t of (buf?.tasks ?? []).slice(0, 3)) {
+      const metaParts: string[] = [];
+      if (t.pic && t.pic !== "Sir" && t.pic !== "Owner") metaParts.push(`PIC: ${t.pic}`);
+      if (t.due) {
+        const ms = Date.parse(t.due);
+        if (Number.isFinite(ms)) metaParts.push(`tenggat ${fmtLocal(ms, a.tz, false)}`);
+      }
+      const meta = metaParts.length ? ` _(${metaParts.join(" · ")})_` : "";
+      bullets.push(`• 📋 **Tugas/janji:** ${clipWords(t.title, 150)}${meta}`);
+    }
+    if ((buf?.tasks.length ?? 0) > 3) bullets.push(`  _(+${buf!.tasks.length - 3} tugas/janji lain)_`);
+
+    // prioritas: grup dengan urgent/needsOwner ditaruh paling atas
+    const hasUrgent = buf?.needsOwner.some((n) => n.kind === "urgent") ? 3 : 0;
+    const prio = hasUrgent || (buf?.needsOwner.length ? 2 : 1);
+    blocks.push({ prio, text: `**${label}**\n${bullets.join("\n")}` });
   }
 
-  if (!lines.length) return false;
-  const tail = quiet.length ? `\n\n_(Sepi: ${quiet.join(", ")})_` : "";
-  const msg = `📋 **Briefing Grup — ${dueSlot.label}**\n\n${lines.join("\n")}${tail}\n\n_(Tanya "detail <grup>", "rekap semua grup", atau "teruskan … ke <grup lain>".)_`;
+  if (!blocks.length && !calm.length) return false;
+  blocks.sort((x, y) => y.prio - x.prio);
+  const footParts: string[] = [];
+  if (calm.length) footParts.push(`Aman: ${calm.join(", ")}`);
+  if (quiet.length) footParts.push(`Sepi: ${quiet.join(", ")}`);
+  const body = blocks.length ? blocks.map((b) => b.text).join("\n\n") : `Semua grup aman, belum ada hal yang butuh tindakanmu.`;
+  const foot = footParts.length ? `\n\n_(${footParts.join(" · ")})_` : "";
+  const msg = `📋 **Briefing Grup — ${dueSlot.label}**\n\n${body}${foot}\n\n_(Balas "detail <grup>" kalau mau lihat obrolan lengkapnya.)_`;
   await a.out(opts.ownerChat, msg);
-  a.items.note(opts.ownerChat, `📋 Executive Briefing ${dueSlot.label} terkirim (${lines.length} grup aktif)`, at);
-  a.h.bus.emit("whatsapp.group_briefing", {}, { hour: dueSlot.h, minute: dueSlot.m, slot: dueSlot.label, groups: lines.length });
+  const activeCount = blocks.length + calm.length;
+  a.items.note(opts.ownerChat, `📋 Executive Briefing ${dueSlot.label} terkirim (${activeCount} grup aktif)`, at);
+  a.h.bus.emit("whatsapp.group_briefing", {}, { hour: dueSlot.h, minute: dueSlot.m, slot: dueSlot.label, groups: activeCount });
   return true;
 }
