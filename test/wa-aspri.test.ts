@@ -7,11 +7,11 @@ import { Assistant } from "../src/assistant/assistant.ts";
 import { assistantTools } from "../src/assistant/tools.ts";
 import { groupContext, logGroupMessage, setGroupSubject } from "../src/assistant/group-log.ts";
 import {
-  detectFastTrackSignals, parseTriageJson, resolveOwnerIds, TRIAGE_SYSTEM,
+  aspriChatId, detectFastTrackSignals, parseTriageJson, resolveOwnerIds, TRIAGE_SYSTEM,
 } from "../src/assistant/group-triage.ts";
 import { clearSttConfig, resolveSttConfig, saveSttConfig, sttReport, transcribeAudio } from "../src/assistant/stt.ts";
 import { AuthStore } from "../src/providers/auth-store.ts";
-import { effectiveWaAspri, groupOwnerAliases, readGroupMeta, readGroupSettings, setGroupMeta, setGroupSetting, setWaAspri } from "../src/wa-groups.ts";
+import { effectiveWaAllowNumbers, effectiveWaAspri, groupOwnerAliases, parseAllowNumbers, readGroupMeta, readGroupSettings, readWaAllow, setGroupMeta, setGroupSetting, setWaAllow, setWaAspri } from "../src/wa-groups.ts";
 import { WhatsApp, type WaSocket } from "../src/integrations/whatsapp.ts";
 import { Harness } from "../src/harness.ts";
 import { loadConfig } from "../src/config.ts";
@@ -437,6 +437,7 @@ describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-repl
     // Non-owner → 403 di keempat endpoint baru
     expect((await asUser("/api/whatsapp/group-meta", "POST", { id: G1, alias: "Hacked" })).status).toBe(403);
     expect((await asUser("/api/whatsapp/aspri", "POST", { triageEnabled: true })).status).toBe(403);
+    expect((await asUser("/api/whatsapp/allow", "POST", { allowNumbers: "6289999999" })).status).toBe(403);
     expect((await asUser(`/api/whatsapp/group-context?gid=${encodeURIComponent(G1)}&msg_id=ctx1`)).status).toBe(403);
     expect((await asUser("/api/stt")).status).toBe(403);
     expect((await asUser("/api/stt", "POST", { op: "save", apiKey: "gsk_nope" })).status).toBe(403);
@@ -468,5 +469,48 @@ describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-repl
 
     const sClear = await asOwner("/api/stt", "POST", { op: "clear" });
     expect(((await sClear.json()) as any).enabled).toBe(false);
+
+    // /api/whatsapp/allow: set runtime allowNumbers, validasi normalisasi & reset ke config
+    const alSet = await asOwner("/api/whatsapp/allow", "POST", { allowNumbers: "+62 815-222-9232, 62811111, 123" });
+    expect(alSet.status).toBe(200);
+    const alJson = (await alSet.json()) as any;
+    const waAfter = alJson.channels.find((c: any) => c.id === "whatsapp");
+    expect(waAfter.allowNumbers.numbers).toEqual(["628152229232", "62811111"]);
+    expect(waAfter.allowNumbers.runtime).toEqual(["628152229232", "62811111"]);
+    expect(readWaAllow(home).allowNumbers).toEqual(["628152229232", "62811111"]);
+
+    const alReset = await asOwner("/api/whatsapp/allow", "POST", { allowNumbers: null });
+    expect(alReset.status).toBe(200);
+    const waReset = ((await alReset.json()) as any).channels.find((c: any) => c.id === "whatsapp");
+    expect(waReset.allowNumbers.runtime).toBeNull();
+    expect(waReset.allowNumbers.numbers).toEqual([]);
+  });
+
+  test("wa-allow.json berlaku langsung tanpa restart untuk resolveOwnerIds, aspriChatId, dan defaultChat", () => {
+    expect(parseAllowNumbers("+62 815-222-9232; 628152229232\n62812345678, 99")).toEqual(["628152229232", "62812345678"]);
+    const { a, home } = makeAssistant(undefined, { allowNumbers: [], aspriChannel: "whatsapp" });
+    const w = new WhatsApp(a);
+    a.waNotifier = w;
+
+    // awalnya kosong di config → fallback ke defaultChat (Telegram "42")
+    expect(effectiveWaAllowNumbers(a.cfg)).toEqual([]);
+    expect(resolveOwnerIds(a.h.db, a.cfg)).toEqual([]);
+    expect(aspriChatId(a)).toBe("42");
+
+    // set lewat runtime tanpa restart → langsung aktif
+    setWaAllow(home, { allowNumbers: "+62 815-222-9232" });
+    expect(effectiveWaAllowNumbers(a.cfg)).toEqual(["628152229232"]);
+    expect(resolveOwnerIds(a.h.db, a.cfg)).toContain("628152229232");
+    expect(aspriChatId(a)).toBe("wa:628152229232@s.whatsapp.net");
+    a.cfg.telegram.allowUsers = [];
+    expect(a.defaultChat()).toBe("wa:628152229232@s.whatsapp.net");
+
+    // kosongkan eksplisit menimpa config
+    setWaAllow(home, { allowNumbers: "" });
+    expect(effectiveWaAllowNumbers(a.cfg)).toEqual([]);
+
+    // null kembali ikut config
+    setWaAllow(home, { allowNumbers: null });
+    expect(effectiveWaAllowNumbers(a.cfg)).toEqual([]);
   });
 });

@@ -322,3 +322,66 @@ export function groupOwnerAliases(cfg: Parameters<typeof effectiveWaAspri>[0], g
   if (perGroup?.length) return perGroup;
   return effectiveWaAspri(cfg).ownerAliases;
 }
+
+/**
+ * Pengaturan runtime daftar nomor pemilik WhatsApp (`allowNumbers`) dari dashboard: ~/.pralite/wa-allow.json.
+ * Menimpa `whatsapp.allowNumbers` di config.json dan dibaca proses asisten per mtime (berlaku langsung tanpa restart).
+ */
+export interface WaAllowSettings {
+  allowNumbers?: string[];
+}
+
+const allowFile = (homeDir: string) => join(homeDir, "wa-allow.json");
+const allowCache = new Map<string, { mtime: number; data: WaAllowSettings }>();
+
+/** normalisasi daftar nomor/LID pemilik: pisah koma/titik-koma/baris baru, ambil digit saja (5–25 digit), dedup, maks 20 */
+export function parseAllowNumbers(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[,;\n]+/) : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const x of list) {
+    const d = String(x ?? "").replace(/\D/g, "");
+    if (d.length < 5 || d.length > 25 || seen.has(d)) continue;
+    seen.add(d);
+    out.push(d);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+export function readWaAllow(homeDir: string): WaAllowSettings {
+  const f = allowFile(homeDir);
+  let mtime = 0;
+  try { mtime = existsSync(f) ? statSync(f).mtimeMs : 0; } catch {}
+  const c = allowCache.get(f);
+  if (c && c.mtime === mtime) return c.data;
+  const data: WaAllowSettings = {};
+  if (mtime) {
+    try {
+      const r = JSON.parse(readFileSync(f, "utf8")) ?? {};
+      if (Array.isArray(r.allowNumbers)) data.allowNumbers = parseAllowNumbers(r.allowNumbers);
+    } catch {}
+  }
+  allowCache.set(f, { mtime, data });
+  return data;
+}
+
+/** atur daftar nomor pemilik runtime; `allowNumbers: null` = kembali ikut config.json */
+export function setWaAllow(homeDir: string, patch: Record<string, unknown>): WaAllowSettings {
+  const all: WaAllowSettings = { ...readWaAllow(homeDir) };
+  if ("allowNumbers" in patch) {
+    if (patch.allowNumbers === null) delete all.allowNumbers;
+    else if (Array.isArray(patch.allowNumbers) || typeof patch.allowNumbers === "string") all.allowNumbers = parseAllowNumbers(patch.allowNumbers);
+    else throw new Error("allowNumbers harus array, string, atau null");
+  }
+  writeAtomic(allowFile(homeDir), JSON.stringify(all, null, 2));
+  allowCache.delete(allowFile(homeDir));
+  return readWaAllow(homeDir);
+}
+
+/** daftar nomor pemilik WhatsApp efektif: runtime dashboard (`wa-allow.json`) menimpa `config.json` */
+export function effectiveWaAllowNumbers(cfg: { homeDir: string; whatsapp?: { allowNumbers?: string[] } }): string[] {
+  const rt = readWaAllow(cfg.homeDir);
+  if (rt.allowNumbers !== undefined) return rt.allowNumbers;
+  return cfg.whatsapp?.allowNumbers ?? [];
+}

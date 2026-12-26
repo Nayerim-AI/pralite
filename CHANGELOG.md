@@ -6,8 +6,13 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+## [0.20.0] — 2026-12-26
+
+Mode Aspri WhatsApp (triage proaktif, briefing harian, draf balasan, STT voice note, dan pengaturan `allowNumbers` live dari dashboard) serta upgrade besar aplikasi Android (0.6.0).
+
 ### Ditambahkan
 - **Mode Aspri (Asisten Pribadi) untuk grup WhatsApp observe:**
+  - **Nomor pemilik WhatsApp (`allowNumbers`) bisa diatur langsung dari dashboard tanpa restart** (`~/.pralite/wa-allow.json`, `POST /api/whatsapp/allow` khusus pemilik), termasuk peringatan otomatis di panel Mode Aspri jika daftar nomor pemilik masih kosong.
   - **Metadata grup & pengaturan runtime tanpa restart** (`~/.pralite/wa-group-meta.json` & `~/.pralite/wa-aspri.json`, tanpa mengubah `wa-groups.json`): atur alias grup, peran grup, `ownerAliases` global maupun khusus per grup, jam briefing harian, mode triage, izin kirim draf (`allowApprovedSend`), prefiks bot, dan API key STT langsung dari dashboard (`POST /api/whatsapp/group-meta`, `POST /api/whatsapp/aspri`, `POST /api/stt`) tanpa restart.
   - **Transkripsi Voice Note opsional (STT OpenAI-compatible):** default mati (*no-op*) jika tidak dikonfigurasi; mendukung Groq `whisper-large-v3-turbo`, OpenAI Whisper, atau self-hosted (`POST /api/stt` / `whatsapp.stt`), lengkap dengan deduplikasi SHA-256 dan batas harian per grup (`whatsapp.groupVoicePerDay`).
   - **Rekap & pencarian lintas grup:** `group_digest(group="all")` untuk merangkum semua grup sekaligus dalam satu panggilan, ditambah tool `group_search` (khusus chat pribadi pemilik) untuk mencari pesan & ringkasan harian lintas grup.

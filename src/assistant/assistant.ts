@@ -28,6 +28,7 @@ import { parsePick, type Provider } from "../providers/index.ts";
 import { fmtLocal, isoLocal, lastBoundary, zonedParts } from "../time.ts";
 import { describeRepeat } from "../recur.ts";
 import { KnowledgeBase } from "../kb.ts";
+import { effectiveWaAllowNumbers } from "../wa-groups.ts";
 import { Items, type Item, type ItemScope } from "./items.ts";
 import { Crons, runCron } from "./crons.ts";
 import { assistantTools, scopeTools } from "./tools.ts";
@@ -186,7 +187,7 @@ export class Assistant {
   }
   /** chat default untuk notifikasi (chat pribadi user pertama di allowlist Telegram, lalu WhatsApp) */
   defaultChat(): string | undefined {
-    const wa = this.waNotifier ? this.cfg.whatsapp.allowNumbers.map((n) => n.replace(/\D/g, "")).find(Boolean) : undefined;
+    const wa = this.waNotifier ? effectiveWaAllowNumbers(this.cfg).map((n) => n.replace(/\D/g, "")).find(Boolean) : undefined;
     return this.cfg.telegram.allowUsers[0] ?? (wa ? `wa:${wa}@s.whatsapp.net` : undefined);
   }
   fmt(ms: number) {

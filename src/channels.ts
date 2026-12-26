@@ -5,7 +5,7 @@
  * Telegram & heartbeat asisten di DB asisten, Discord di DB workspace yang menjalankan `serve`.
  * Dashboard membaca keduanya → bisa melihat proses `pralite assistant` yang terpisah.
  */
-import { effectiveWaAspri, readGroupMeta, readGroupSettings, readWaLimits, type GroupMeta, type GroupSetting } from "./wa-groups.ts";
+import { effectiveWaAllowNumbers, effectiveWaAspri, readGroupMeta, readGroupSettings, readWaAllow, readWaLimits, type GroupMeta, type GroupSetting } from "./wa-groups.ts";
 import { sttReport } from "./assistant/stt.ts";
 import { DEFAULT_DIGEST_PER_DAY } from "./assistant/group-log.ts";
 import { kvGet, kvSet, type DB } from "./db.ts";
@@ -89,6 +89,8 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
   const dc = getChannelState(h.db, "discord");
   const wa = getChannelState(asst?.db, "whatsapp");
   const waConfigured = waLoggedIn(h.cfg);
+  const waAllow = effectiveWaAllowNumbers(h.cfg);
+  const waAllowRt = readWaAllow(h.cfg.homeDir).allowNumbers ?? null;
   const tgConfigured = !!(process.env.TELEGRAM_BOT_TOKEN ?? auth.telegram?.token);
   const dcConfigured = !!(process.env.DISCORD_BOT_TOKEN ?? auth.discord?.token);
 
@@ -109,7 +111,8 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
     {
       id: "whatsapp", label: "WhatsApp", process: "pralite assistant", configured: waConfigured,
       status: h.cfg.whatsapp.enabled === false ? "offline" : status(waConfigured, wa, assistantAlive), bot: wa?.bot, detail: wa?.detail,
-      lastSeen: wa?.at ?? null, allowUsers: h.cfg.whatsapp.allowNumbers.length || undefined,
+      lastSeen: wa?.at ?? null, allowUsers: waAllow.length || undefined,
+      allowNumbers: { numbers: waAllow, runtime: waAllowRt, config: h.cfg.whatsapp.allowNumbers },
       rejected: wa?.rejected ?? undefined, rejectedGroup: wa?.rejectedGroup ?? undefined,
       groups: Array.isArray(wa?.groups) ? withGroupSettings(wa!.groups, readGroupSettings(h.cfg.homeDir), readWaLimits(h.cfg.homeDir).groups, readGroupMeta(h.cfg.homeDir)) : undefined, allowGroups: h.cfg.whatsapp.allowGroups?.length || undefined,
       limits: waLimits(h.cfg),
@@ -118,7 +121,7 @@ export function channelsReport(h: Harness, listen: { host?: string; port?: numbe
       hint: !waConfigured ? "pralite login whatsapp --phone <nomor-bot>"
         : h.cfg.whatsapp.enabled === false ? "whatsapp.enabled=false di config"
         : !assistantAlive ? "proses `pralite assistant` tidak jalan (systemctl status pralite-assistant)"
-        : !h.cfg.whatsapp.allowNumbers.length ? "isi whatsapp.allowNumbers di config (nomor kamu), lalu restart asisten" : undefined,
+        : !waAllow.length ? "belum ada nomor pemilik — isi di Nomor pemilik (allowNumbers) di bawah" : undefined,
     },
     {
       id: "discord", label: "Discord", process: "pralite serve", configured: dcConfigured,

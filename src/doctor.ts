@@ -8,6 +8,7 @@ import type { Config } from "./config.ts";
 import { openDb } from "./db.ts";
 import { AuthStore } from "./providers/auth-store.ts";
 import { waLoggedIn } from "./integrations/whatsapp.ts";
+import { effectiveWaAllowNumbers } from "./wa-groups.ts";
 import { VERSION } from "./version.ts";
 
 type Level = "ok" | "warn" | "fail";
@@ -104,8 +105,9 @@ export async function doctor(cfg: Config, opts: { configError?: string; online?:
   const tg = process.env.TELEGRAM_BOT_TOKEN ?? auth.telegram?.token;
   add(tg ? (cfg.telegram.allowUsers.length ? "ok" : "warn") : "ok", "telegram", tg ? (cfg.telegram.allowUsers.length ? `allowUsers: ${cfg.telegram.allowUsers.length}` : "token ada tapi telegram.allowUsers kosong — semua pesan ditolak") : "tidak dipakai");
   const wa = cfg.whatsapp?.enabled !== false && waLoggedIn(cfg);
-  const waN = (cfg.whatsapp?.allowNumbers?.length ?? 0) + (cfg.whatsapp?.allowGroups?.length ?? 0);
-  add(wa ? (waN ? "ok" : "warn") : "ok", "whatsapp", wa ? (waN ? `allowNumbers: ${cfg.whatsapp.allowNumbers.length}, allowGroups: ${cfg.whatsapp.allowGroups.length}` : "sudah login tapi whatsapp.allowNumbers/allowGroups kosong — semua pesan ditolak") : "tidak dipakai");
+  const waAllow = effectiveWaAllowNumbers(cfg);
+  const waN = waAllow.length + (cfg.whatsapp?.allowGroups?.length ?? 0);
+  add(wa ? (waN ? "ok" : "warn") : "ok", "whatsapp", wa ? (waN ? `allowNumbers: ${waAllow.length}, allowGroups: ${cfg.whatsapp.allowGroups.length}` : "sudah login tapi whatsapp.allowNumbers/allowGroups kosong — semua pesan ditolak") : "tidak dipakai");
   const dc = process.env.DISCORD_BOT_TOKEN ?? auth.discord?.token;
   add(dc ? (cfg.discord.allowUsers.length ? "ok" : "warn") : "ok", "discord", dc ? (cfg.discord.allowUsers.length ? `allowUsers: ${cfg.discord.allowUsers.length}` : "token ada tapi discord.allowUsers kosong") : "tidak dipakai");
 

@@ -13,7 +13,7 @@
  *   Pilihan hanya berlaku untuk pesan bot terakhir di chat itu.
  * - Koneksi putus → sambung ulang otomatis (backoff); logout dari HP → berhenti, status channel error.
  */
-import { effectiveWaAspri, groupOwnerAliases, readGroupMeta, readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
+import { effectiveWaAllowNumbers, effectiveWaAspri, groupOwnerAliases, readGroupMeta, readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
 import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Assistant, Button } from "../assistant/assistant.ts";
@@ -472,11 +472,12 @@ export class WhatsApp {
 
   /** daftar grup + mode di status channel (dashboard) */
   private publishGroups() {
+    const wa = { ...this.a.cfg.whatsapp, allowNumbers: this.allowNumbers() };
     const groups = [...this.groupNames.entries()].map(([id, subject]) => {
       const members = this.groupInfo.get(id)?.members;
-      const mode = waGroupMode(this.a.cfg.whatsapp, id, members, this.groupSettings());
+      const mode = waGroupMode(wa, id, members, this.groupSettings());
       // mode menurut config saja (tanpa pengaturan dashboard) → dashboard bisa menampilkan "ikut config (…)"
-      const configMode = waGroupMode(this.a.cfg.whatsapp, id, members);
+      const configMode = waGroupMode(wa, id, members);
       return { id, subject, mode, configMode, allowed: !!mode };
     });
     try { setChannelState(this.a.h.db, "whatsapp", { status: "online", bot: this.bot, groups }); } catch {}
@@ -544,6 +545,9 @@ export class WhatsApp {
   private digestPerDay(): number {
     return readWaLimits(this.a.cfg.homeDir).groupDigestPerDay ?? this.a.cfg.whatsapp.groupDigestPerDay ?? DEFAULT_DIGEST_PER_DAY;
   }
+  private allowNumbers(): string[] {
+    return effectiveWaAllowNumbers(this.a.cfg);
+  }
   private activePerDay(gid: string): number {
     const set = readWaLimits(this.a.cfg.homeDir);
     return set.groups?.[gid] ?? set.groupActivePerDay ?? this.a.cfg.whatsapp.groupActivePerDay ?? 150;
@@ -551,7 +555,7 @@ export class WhatsApp {
 
   /** mode grup ini (lihat waGroupMode); anggota diambil dari metadata kalau perlu (di-cache) */
   async groupMode(gid: string): Promise<GroupMode | null> {
-    const wa = this.a.cfg.whatsapp;
+    const wa = { ...this.a.cfg.whatsapp, allowNumbers: this.allowNumbers() };
     const settings = this.groupSettings();
     if (settings[gid]) return waGroupMode(wa, gid, undefined, settings);
     const fixed = waGroupMode(wa, gid);
@@ -889,7 +893,7 @@ export class WhatsApp {
     text = `${this.formatQuoted(m, me, gid)}${text}`;
     // kuota per grup per hari (pemilik tidak dihitung)
     const askerIds = this.expand([parseJid(key.participant)?.user, parseJid(key.participantAlt)?.user].filter((u): u is string => !!u));
-    const owners = digitsSet(this.a.cfg.whatsapp.allowNumbers);
+    const owners = digitsSet(this.allowNumbers());
     const limit = this.activePerDay(gid);
     if (limit > 0 && !askerIds.some((u) => owners.has(u))) {
       const db = this.a.h.db;
@@ -1277,7 +1281,7 @@ export class WhatsApp {
     const chatJid = pnUser ? `${pnUser}@s.whatsapp.net` : `${user}@lid`;
     const ids = this.expand([user, ...(alt ? [alt] : [])]);
     const cfg = this.a.cfg.whatsapp;
-    const owner = ids.some((u) => digitsSet(cfg.allowNumbers).has(u));
+    const owner = ids.some((u) => digitsSet(this.allowNumbers()).has(u));
     const perDay = owner ? undefined : this.digestPerDay();
     if (perDay !== undefined && perDay <= 0) return;
     if (!owner && noLogIds(this.a.h.db).has(user)) return;
@@ -1321,7 +1325,7 @@ export class WhatsApp {
         return { who, chat: p.chat, ids, names: p.name ? [p.name] : knownNames(db, ids), auto: !!p.auto, watch: p.watch ?? [], owner: false };
       });
       const ownerChat = this.a.defaultChat();
-      const ownerIds = resolveOwnerIds(db, this.a.cfg, this.expand([...digitsSet(cfg.allowNumbers)]));
+      const ownerIds = resolveOwnerIds(db, this.a.cfg, this.expand([...digitsSet(this.allowNumbers())]));
       const aspri = effectiveWaAspri(this.a.cfg);
       // jika mode Aspri 2-Tier Triage aktif, jalur alert owner ditangani triageTick() supaya tidak dobel
       if (!aspri.triageEnabled && ownerChat && ownerIds.length) targets.push({ who: "owner", chat: ownerChat, ids: ownerIds, names: knownNames(db, ownerIds), auto: true, watch: [], owner: true });
@@ -1366,7 +1370,7 @@ export class WhatsApp {
       const db = this.a.h.db;
       pruneTempKv(db, at);
       const ownerChat = aspriChatId(this.a);
-      const ownerIds = resolveOwnerIds(db, this.a.cfg, this.expand([...digitsSet(cfg.allowNumbers)]));
+      const ownerIds = resolveOwnerIds(db, this.a.cfg, this.expand([...digitsSet(this.allowNumbers())]));
       if (!ownerChat || !ownerIds.length) return;
       const servedGids: string[] = [];
       for (const g of loggedGroups(db)) if (await this.groupMode(g.gid)) servedGids.push(g.gid);
@@ -1492,7 +1496,7 @@ export class WhatsApp {
     const jid = chatId.replace(/^wa:/, "");
     const group = isGroupJid(jid);
     // grup observe: bot tidak pernah bicara di sana (apa pun sumbernya: reminder, notif lifecycle, dashboard)
-    if (group && waGroupMode(this.a.cfg.whatsapp, jid, this.groupInfo.get(jid)?.members, this.groupSettings()) === "observe")
+    if (group && waGroupMode({ ...this.a.cfg.whatsapp, allowNumbers: this.allowNumbers() }, jid, this.groupInfo.get(jid)?.members, this.groupSettings()) === "observe")
       return Promise.reject(new Error("grup ini mode observe — bot tidak mengirim pesan ke grup"));
     // pesan grup dari luar handleGroup (mis. reminder, notif) → otomatis ubah "@Nama" jadi mention WA sungguhan
     if (group && mentions === undefined && text.includes("@")) {
@@ -1572,7 +1576,7 @@ export class WhatsApp {
     const ts = Number(m.messageTimestamp ?? 0) * 1000;
     if (ts && Date.now() - ts > MAX_AGE_MS) return;
     if (group) return this.handleGroup(m);
-    if (!waAllowed(this.a.cfg.whatsapp.allowNumbers, key)) {
+    if (!waAllowed(this.allowNumbers(), key)) {
       // anggota grup yang dilayani (nomornya tidak terdaftar) → mode terbatas: hanya rangkuman grup
       if (await this.memberDigest(m)) return;
       const who = [key.remoteJid, key.remoteJidAlt].map(parseJid).filter(Boolean).map((j) => j!.user).join(" / ");

@@ -14,6 +14,7 @@ import { Discord } from "./integrations/discord.ts";
 import { formatLifecycleShort, formatLifecycleShutdown, formatLifecycleStartup, markLifecycleOnline, markLifecycleStopped, readPreviousLifecycle, sendBestEffort, touchLifecycle } from "./lifecycle.ts";
 import { checkGalleryFiles, cloneGalleryItem } from "./themes.ts";
 import { VERSION } from "./version.ts";
+import { effectiveWaAllowNumbers } from "./wa-groups.ts";
 import type { MemoryTarget } from "./memory.ts";
 
 const HELP = `pralite ${VERSION} — agent harness ringan
@@ -849,7 +850,8 @@ async function runAssistant(mode: "assistant" | "chat") {
     const w = wa;
     const c = a.cfg.whatsapp;
     if (!w) return [] as Array<() => Promise<unknown>>;
-    const nums = c.notifyLifecycle === false ? [] : [...new Set(c.allowNumbers)].map((n) => `wa:${n.replace(/\D/g, "")}@s.whatsapp.net`);
+    const allowNums = effectiveWaAllowNumbers(a.cfg);
+    const nums = c.notifyLifecycle === false ? [] : [...new Set(allowNums)].map((n) => `wa:${n.replace(/\D/g, "")}@s.whatsapp.net`);
     // grup observe tidak pernah dikirimi pesan (bot diam di sana)
     const gnum = (g: string) => String(g).trim().replace(/@g\.us$/, "");
     const observe = new Set((c.observeGroups ?? []).map(gnum));
@@ -890,7 +892,8 @@ async function runAssistant(mode: "assistant" | "chat") {
       };
       await wa.start();
       const w = a.cfg.whatsapp;
-      console.log(`whatsapp: menyambung (${w.allowNumbers.length} nomor, ${(w.allowGroups ?? []).filter((g) => !w.observeGroups?.includes(g)).length} grup aktif, ${w.observeGroups?.length ?? 0} grup observe${w.autoGroups === false ? "" : ", grup berisi pemilik otomatis observe"})${w.allowNumbers.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
+      const allowNums = effectiveWaAllowNumbers(a.cfg);
+      console.log(`whatsapp: menyambung (${allowNums.length} nomor, ${(w.allowGroups ?? []).filter((g) => !w.observeGroups?.includes(g)).length} grup aktif, ${w.observeGroups?.length ?? 0} grup observe${w.autoGroups === false ? "" : ", grup berisi pemilik otomatis observe"})${allowNums.length || w.allowGroups?.length ? "" : " — PERINGATAN: allowNumbers & allowGroups kosong, semua pesan ditolak"}`);
     }
   }
   console.log(`asisten jalan (data: ${a.cfg.workspace}, zona waktu ${a.cfg.timezone}, profile ${a.cfg.assistant.profile})`);
