@@ -218,10 +218,12 @@ export function setGroupMeta(homeDir: string, gid: string, patch: Partial<GroupM
  * Menimpa config.json dan dibaca proses asisten per mtime (berlaku langsung tanpa restart).
  */
 export type AspriChannel = "whatsapp" | "telegram" | "default";
+/** jadwal briefing: jam bulat (0–23) atau "HH:MM" (menit > 0) */
+export type BriefingSlot = number | string;
 export interface WaAspriSettings {
   triageEnabled?: boolean;
   ownerAliases?: string[];
-  briefingHours?: number[];
+  briefingHours?: BriefingSlot[];
   aspriChannel?: AspriChannel;
   triageDebounceSec?: number;
   triageMaxWaitSec?: number;
@@ -231,10 +233,37 @@ const aspriFile = (homeDir: string) => join(homeDir, "wa-aspri.json");
 const aspriCache = new Map<string, { mtime: number; data: WaAspriSettings }>();
 const ASPRI_CHANNELS = new Set<AspriChannel>(["whatsapp", "telegram", "default"]);
 
-function parseHours(raw: unknown): number[] {
+/** urai satu slot briefing ("8", 8, "08:00" → {h:8,m:0}; "8:30", "08:30" → {h:8,m:30}) */
+export function parseBriefingSlot(raw: unknown): { h: number; m: number } | null {
+  if (typeof raw === "number") return Number.isInteger(raw) && raw >= 0 && raw <= 23 ? { h: raw, m: 0 } : null;
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  const hm = /^(\d{1,2})[:.](\d{2})$/.exec(s);
+  if (hm) {
+    const h = Number(hm[1]);
+    const m = Number(hm[2]);
+    return h >= 0 && h <= 23 && m >= 0 && m <= 59 ? { h, m } : null;
+  }
+  if (/^\d{1,2}$/.test(s)) {
+    const h = Number(s);
+    return h >= 0 && h <= 23 ? { h, m: 0 } : null;
+  }
+  return null;
+}
+
+/** format slot briefing kanonik: menit 0 → angka (kompatibel lama), menit > 0 → "HH:MM" */
+export function parseBriefingSlots(raw: unknown): BriefingSlot[] {
   const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[,;\s]+/) : [];
-  const out = [...new Set(list.map((x) => Number(String(x ?? "").trim())).filter((n) => Number.isInteger(n) && n >= 0 && n <= 23))];
-  return out.sort((a, b) => a - b);
+  const seen = new Map<number, BriefingSlot>();
+  for (const x of list) {
+    const p = parseBriefingSlot(x);
+    if (!p) continue;
+    const mins = p.h * 60 + p.m;
+    if (!seen.has(mins)) {
+      seen.set(mins, p.m === 0 ? p.h : `${String(p.h).padStart(2, "0")}:${String(p.m).padStart(2, "0")}`);
+    }
+  }
+  return [...seen.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
 }
 
 export function readWaAspri(homeDir: string): WaAspriSettings {
@@ -249,7 +278,7 @@ export function readWaAspri(homeDir: string): WaAspriSettings {
       const r = JSON.parse(readFileSync(f, "utf8")) ?? {};
       if (typeof r.triageEnabled === "boolean") data.triageEnabled = r.triageEnabled;
       if (Array.isArray(r.ownerAliases)) data.ownerAliases = parseAliases(r.ownerAliases);
-      if (Array.isArray(r.briefingHours)) data.briefingHours = parseHours(r.briefingHours);
+      if (Array.isArray(r.briefingHours)) data.briefingHours = parseBriefingSlots(r.briefingHours);
       if (typeof r.aspriChannel === "string" && ASPRI_CHANNELS.has(r.aspriChannel as AspriChannel)) data.aspriChannel = r.aspriChannel as AspriChannel;
       if (typeof r.triageDebounceSec === "number" && Number.isInteger(r.triageDebounceSec) && r.triageDebounceSec >= 0 && r.triageDebounceSec <= 600) data.triageDebounceSec = r.triageDebounceSec;
       if (typeof r.triageMaxWaitSec === "number" && Number.isInteger(r.triageMaxWaitSec) && r.triageMaxWaitSec >= 0 && r.triageMaxWaitSec <= 3600) data.triageMaxWaitSec = r.triageMaxWaitSec;
@@ -273,7 +302,7 @@ export function setWaAspri(homeDir: string, patch: Record<string, unknown>): WaA
   }
   if ("briefingHours" in patch) {
     if (patch.briefingHours === null) delete all.briefingHours;
-    else all.briefingHours = parseHours(patch.briefingHours);
+    else all.briefingHours = parseBriefingSlots(patch.briefingHours);
   }
   if ("aspriChannel" in patch) {
     if (patch.aspriChannel === null || patch.aspriChannel === "") delete all.aspriChannel;
@@ -302,13 +331,13 @@ export function setWaAspri(homeDir: string, patch: Record<string, unknown>): WaA
 }
 
 /** pengaturan Aspri efektif: runtime dashboard (`wa-aspri.json`) menimpa `config.json` */
-export function effectiveWaAspri(cfg: { homeDir: string; whatsapp: { triageEnabled?: boolean; ownerAliases?: string[]; briefingHours?: number[]; aspriChannel?: AspriChannel; triageDebounceSec?: number; triageMaxWaitSec?: number } }) {
+export function effectiveWaAspri(cfg: { homeDir: string; whatsapp: { triageEnabled?: boolean; ownerAliases?: string[]; briefingHours?: BriefingSlot[]; aspriChannel?: AspriChannel; triageDebounceSec?: number; triageMaxWaitSec?: number } }) {
   const rt = readWaAspri(cfg.homeDir);
   const w = cfg.whatsapp;
   return {
     triageEnabled: rt.triageEnabled ?? !!w.triageEnabled,
     ownerAliases: rt.ownerAliases ?? w.ownerAliases ?? [],
-    briefingHours: rt.briefingHours ?? w.briefingHours ?? [],
+    briefingHours: parseBriefingSlots(rt.briefingHours ?? w.briefingHours ?? []),
     aspriChannel: rt.aspriChannel ?? w.aspriChannel ?? "whatsapp",
     triageDebounceSec: rt.triageDebounceSec ?? w.triageDebounceSec ?? 90,
     triageMaxWaitSec: rt.triageMaxWaitSec ?? w.triageMaxWaitSec ?? 300,

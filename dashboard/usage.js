@@ -324,12 +324,13 @@ export function createUsageController({ get, api, esc, toast }) {
     const noOwnerWarn = (aspri.triageEnabled || aspri.briefingHours?.length) && !(allow?.numbers?.length)
       ? `<div class="c-hint" style="margin-bottom:.4em">⚠ Nomor pemilik (<code>allowNumbers</code>) masih kosong — triage proaktif &amp; briefing tidak akan berjalan sampai minimal 1 nomor pemilik diisi di atas.</div>`
       : "";
-    const st = `${aspri.triageEnabled ? "aktif" : "mati"}${aspri.briefingHours?.length ? ` · briefing ${aspri.briefingHours.map((h) => `${String(h).padStart(2, "0")}:00`).join(", ")}` : ""}${stt?.enabled ? " · STT on" : ""}`;
+    const fmtSlot = (s) => (typeof s === "number" ? `${String(s).padStart(2, "0")}:00` : String(s));
+    const st = `${aspri.triageEnabled ? "aktif" : "mati"}${aspri.briefingHours?.length ? ` · briefing ${aspri.briefingHours.map(fmtSlot).join(", ")}` : ""}${stt?.enabled ? " · STT on" : ""}`;
     return `<details class="small c-groups c-aspri"><summary>Mode Aspri & STT: ${esc(st)}</summary>
       ${noOwnerWarn}
       <div class="c-group"><span>Mode Aspri proaktif (2-Tier Triage & kartu 1-klik)</span><label><input type="checkbox" data-wa-aspri="triageEnabled"${aspri.triageEnabled ? " checked" : ""}> aktif</label></div>
       <div class="c-group"><span>Panggilan owner global <span class="muted">(pisah koma; bisa ditimpa per grup)</span></span><input type="text" data-wa-aspri="ownerAliases" value="${esc((aspri.ownerAliases || []).join(", "))}" placeholder="Sir, Youhan, Bos" style="width:16em"></div>
-      <div class="c-group"><span>Jam briefing harian <span class="muted">(0–23, pisah koma; kosong = mati)</span></span><input type="text" data-wa-aspri="briefingHours" value="${esc((aspri.briefingHours || []).join(", "))}" placeholder="8, 18" style="width:10em"></div>
+      <div class="c-group"><span>Jam briefing harian <span class="muted">(0–23 atau HH:MM, pisah koma; kosong = mati)</span></span><input type="text" data-wa-aspri="briefingHours" value="${esc((aspri.briefingHours || []).join(", "))}" placeholder="8, 13:30, 18" style="width:12em"></div>
       <div class="c-group"><span>Channel utama laporan Aspri</span><select data-wa-aspri="aspriChannel">${chOpts}</select></div>
       ${sttBlock}
       <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-aspri.json</code> & <code>auth.json</code>).</div></details>`;

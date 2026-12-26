@@ -7,11 +7,11 @@ import { Assistant } from "../src/assistant/assistant.ts";
 import { assistantTools } from "../src/assistant/tools.ts";
 import { groupContext, logGroupMessage, setGroupSubject } from "../src/assistant/group-log.ts";
 import {
-  aspriChatId, detectFastTrackSignals, parseTriageJson, resolveOwnerIds, TRIAGE_SYSTEM,
+  aspriChatId, consolidateNeedsOwner, deliverTriageOutcome, detectFastTrackSignals, mergeProposals, parseTriageJson, resolveOwnerIds, TRIAGE_SYSTEM,
 } from "../src/assistant/group-triage.ts";
 import { clearSttConfig, resolveSttConfig, saveSttConfig, sttReport, transcribeAudio } from "../src/assistant/stt.ts";
 import { AuthStore } from "../src/providers/auth-store.ts";
-import { effectiveWaAllowNumbers, effectiveWaAspri, groupOwnerAliases, parseAllowNumbers, readGroupMeta, readGroupSettings, readWaAllow, setGroupMeta, setGroupSetting, setWaAllow, setWaAspri } from "../src/wa-groups.ts";
+import { effectiveWaAllowNumbers, effectiveWaAspri, groupOwnerAliases, parseAllowNumbers, parseBriefingSlots, readGroupMeta, readGroupSettings, readWaAllow, setGroupMeta, setGroupSetting, setWaAllow, setWaAspri } from "../src/wa-groups.ts";
 import { WhatsApp, type WaSocket } from "../src/integrations/whatsapp.ts";
 import { Harness } from "../src/harness.ts";
 import { loadConfig } from "../src/config.ts";
@@ -345,7 +345,7 @@ describe("Sprint 2: 2-Tier Heuristic + Structured Triage, @lid, Edit/Revoke, 1-k
     expect(b1).toHaveLength(1);
     expect(b1[0]!.text).toContain("Klien Alpha");
     expect(b1[0]!.text).toContain("1 keputusan");
-    expect(b1[0]!.text).toContain("1 menunggu Sir");
+    expect(b1[0]!.text).toContain("1 menunggu kamu");
 
     // dipanggil ulang di jam yang sama → tidak kirim dua kali
     await w.triageTick(now + 60_000);
@@ -512,5 +512,92 @@ describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-repl
     // null kembali ikut config
     setWaAllow(home, { allowNumbers: null });
     expect(effectiveWaAllowNumbers(a.cfg)).toEqual([]);
+  });
+
+  test("Optimasi triage: gabung burst needs_owner, dedup proposal lintas kategori, strip kutip, & briefing HH:MM", async () => {
+    // 1) parseBriefingSlots dukung jam bulat & HH:MM
+    expect(parseBriefingSlots("18, 08:00, 13:30, 8, 17:45, 25:00, 10:99")).toEqual([8, "13:30", "17:45", 18]);
+
+    // 2) parseTriageJson bersihkan tanda kutip nyasar pada suggested_reply
+    const parsed = parseTriageJson(JSON.stringify({
+      needs_owner: [{ kind: "question", msg_id: "m1", sender: "Michael", summary: "Tanya auto logout", suggested_reply: 'Betul, fokus validasi sesi."' }],
+      owner_commitments: [],
+      owner_tasks: [],
+      decisions: [],
+    }));
+    expect(parsed?.needs_owner[0]?.suggested_reply).toBe("Betul, fokus validasi sesi.");
+
+    // 3) consolidateNeedsOwner menggabung 3 chat beruntun pengirim sama (≤10 mnt), pengirim beda tetap terpisah
+    const t0 = Date.now() - 120_000;
+    const rows = [
+      { gid: G1, msg_id: "b1", at: t0, user: "628222", alt: null, name: "Michael", text: "Salah login?", sender_jid: "628222@s.whatsapp.net" },
+      { gid: G1, msg_id: "b2", at: t0 + 30_000, user: "628222", alt: null, name: "Michael", text: "Auto logout tetep kena?", sender_jid: "628222@s.whatsapp.net" },
+      { gid: G1, msg_id: "b3", at: t0 + 60_000, user: "628222", alt: null, name: "Michael", text: "ACC pembatasan login?", sender_jid: "628222@s.whatsapp.net" },
+      { gid: G1, msg_id: "b4", at: t0 + 70_000, user: "628333", alt: null, name: "Andi", text: "Invoice perlu TTD", sender_jid: "628333@s.whatsapp.net" },
+      { gid: G1, msg_id: "o1", at: t0 + 80_000, user: "628111", alt: null, name: "Evan", text: "Besok gua kirim revisi", sender_jid: "628111@s.whatsapp.net" },
+    ];
+    const rowMap = new Map(rows.map((r) => [r.msg_id, r]));
+    const mergedNeeds = consolidateNeedsOwner([
+      { kind: "question", msg_id: "b1", sender: "Michael", summary: "Tanya salah login.", suggested_reply: "Draf 1" },
+      { kind: "question", msg_id: "b2", sender: "Michael", summary: "Tanya auto logout.", suggested_reply: "Draf 2" },
+      { kind: "approval", msg_id: "b3", sender: "Michael", summary: "Minta ACC pembatasan login.", suggested_reply: "Draf gabungan" },
+      { kind: "urgent", msg_id: "b4", sender: "Andi", summary: "Invoice mendesak.", suggested_reply: "Oke segera TTD" },
+    ], rowMap);
+    expect(mergedNeeds).toHaveLength(2);
+    expect(mergedNeeds[0]).toMatchObject({ kind: "approval", msg_id: "b3", sender: "Michael", suggested_reply: "Draf gabungan" });
+    expect(mergedNeeds[1]).toMatchObject({ kind: "urgent", msg_id: "b4", sender: "Andi" });
+
+    // 4) mergeProposals + deliverTriageOutcome: 1 msg_id di commitments & tasks sekaligus → HANYA 1 kartu proposal, & tidak kirim ulang saat pending
+    const { a, home } = makeAssistant(
+      () => ({ text: JSON.stringify({ needs_owner: [], owner_commitments: [], owner_tasks: [], decisions: [] }) }),
+      { triageEnabled: false, briefingHours: ["11:25"], aspriChannel: "whatsapp" },
+    );
+    setGroupSetting(home, G1, "observe");
+    setGroupSetting(home, G2, "observe");
+    setGroupMeta(home, G1, { alias: "IT Midory" });
+    setGroupMeta(home, G2, { alias: "Grup Sepi" });
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    w.sock = sock;
+    a.waNotifier = w;
+
+    const dupResult = {
+      needs_owner: [
+        { kind: "question" as const, msg_id: "b1", sender: "Michael", summary: "Tanya 1", suggested_reply: "Jawab 1" },
+        { kind: "question" as const, msg_id: "b2", sender: "Michael", summary: "Tanya 2", suggested_reply: "Jawab 2" },
+      ],
+      owner_commitments: [{ msg_id: "o1", title: "Kirim revisi", when_iso: null, quote: "Besok gua kirim revisi" }],
+      owner_tasks: [{ msg_id: "o1", title: "Kirim revisi modul login", pic: "Evan", due_iso: null, relation: "owner_is_pic" as const, quote: "Besok gua kirim revisi" }],
+      decisions: [],
+    };
+    expect(mergeProposals(dupResult)).toHaveLength(1);
+    const out1 = await deliverTriageOutcome(a, { gid: G1, rows, result: dupResult, ownerChat: OWNER_CHAT, sendAlerts: true, at: t0 + 90_000 });
+    expect(out1.alertsSent).toBe(1);
+    expect(out1.proposalsSent).toBe(1);
+    // panggil ulang dengan sourceRef sama saat masih pending → 0 proposal baru
+    const out2 = await deliverTriageOutcome(a, { gid: G1, rows, result: { ...dupResult, needs_owner: [] }, ownerChat: OWNER_CHAT, sendAlerts: true, at: t0 + 95_000 });
+    expect(out2.proposalsSent).toBe(0);
+
+    // 5) Executive Briefing presisi HH:MM ("11:25"): belum jalan di 11:24, jalan sekali di 11:25, grup 0 pesan masuk (Sepi: ...)
+    const at1124 = Date.parse("2026-12-26T11:24:00+07:00");
+    const at1125 = Date.parse("2026-12-26T11:25:00+07:00");
+    const at1126 = Date.parse("2026-12-26T11:26:00+07:00");
+    logGroupMessage(a.h.db, { gid: G1, id: "bf1", at: at1124 - 60_000, user: "628222", name: "Michael", text: "halo pagi" });
+    logGroupMessage(a.h.db, { gid: G2, id: "bf_old", at: at1124 - 36 * 3600_000, user: "628333", name: "Andi", text: "pesan kemarin lusa" });
+    sent.length = 0;
+
+    await w.triageTick(at1124);
+    expect(sent.filter((s) => s.text.includes("Briefing Grup"))).toHaveLength(0);
+
+    await w.triageTick(at1125);
+    const br = sent.filter((s) => s.text.includes("Briefing Grup"));
+    expect(br).toHaveLength(1);
+    expect(br[0]!.text).toContain("Briefing Grup — 11:25");
+    expect(br[0]!.text).toContain("Sepi: Grup Sepi");
+
+    // tick berikutnya di 11:26 → idempoten, tidak kirim lagi
+    await w.triageTick(at1126);
+    expect(sent.filter((s) => s.text.includes("Briefing Grup"))).toHaveLength(1);
   });
 });

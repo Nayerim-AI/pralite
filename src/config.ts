@@ -98,8 +98,8 @@ export interface Config {
     triageDebounceSec?: number;
     /** batas tunggu maksimum sejak sinyal pertama di grup ramai sebelum paksa Tier 2 (detik, default 300) */
     triageMaxWaitSec?: number;
-    /** jam lokal pengiriman Executive Briefing harian lintas grup (mis. [8, 18]); [] = mati */
-    briefingHours?: number[];
+    /** jam lokal pengiriman Executive Briefing harian lintas grup (mis. [8, "13:30", 18]); [] = mati */
+    briefingHours?: Array<number | string>;
     /** konfigurasi STT OpenAI-compatible untuk voice note (opsional; kosong = no-op) */
     stt?: { enabled?: boolean; baseUrl?: string; model?: string; language?: string; maxSeconds?: number; apiKey?: string };
     /** catat juga grup yang belum dilayani (bot diam, tanpa deskripsi gambar/ringkasan harian) → riwayat sudah ada saat grup dinyalakan; pengaturan dashboard "mati" = tidak dicatat */
