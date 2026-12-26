@@ -6,6 +6,15 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 
 ## [Belum dirilis]
 
+### Ditambahkan
+- **Jadwal briefing Aspri presisi menit (`HH:MM`):** `briefingHours` kini mendukung format `HH:MM` (mis. `8, 13:30, 17:45`) selain jam bulat `0–23`, langsung bisa diatur dari dashboard.
+
+### Diubah
+- **Optimasi kualitas & anti-spam Mode Aspri WhatsApp:**
+  - Menggabungkan chat beruntun dari pengirim/topik yang sama dalam 10 menit menjadi 1 kartu `needs_owner` (plus instruksi agar tidak mengirim alert jika pemilik sudah membalas di grup).
+  - Dedup proposal `owner_commitments` & `owner_tasks` berdasarkan `msg_id` dalam satu batch maupun terhadap proposal pending (`waprop:*`), serta menyaring pengumuman aksi sesaat agar tidak membuat todo palsu.
+  - Merapikan briefing harian (grup tanpa pesan/temuan masuk baris *Sepi*, menghapus label hardcoded *"menunggu Sir"*, membersihkan tanda kutip nyasar di draf, serta mempersempit jendela cold-start triage dari 24 jam menjadi 2 jam).
+
 ## [0.20.0] — 2026-12-26
 
 Mode Aspri WhatsApp (triage proaktif, briefing harian, draf balasan, STT voice note, dan pengaturan `allowNumbers` live dari dashboard) serta upgrade besar aplikasi Android (0.6.0).

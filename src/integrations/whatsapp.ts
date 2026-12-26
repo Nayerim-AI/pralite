@@ -1384,7 +1384,8 @@ export class WhatsApp {
 
         for (const gid of servedGids) {
           const aliases = groupOwnerAliases(this.a.cfg, gid);
-          const cursor = getTriageCursor(db, gid) || at - 24 * 3600_000;
+          // cold-start (belum ada cursor): lihat 2 jam terakhir saja agar tidak membanjiri alert dari obrolan kemarin
+          const cursor = getTriageCursor(db, gid) || at - 2 * 3600_000;
           const fresh = groupLog(db, gid, cursor, at, 300);
           if (!fresh.length) {
             setPendingTriage(db, gid, null);
