@@ -254,14 +254,16 @@ export function createUsageController({ get, api, esc, toast }) {
     try {
       const r = await get("/api/channels");
       if (r.error) throw new Error(r.error);
-      const open = body.querySelector("details.c-groups:not(.c-limits):not(.c-aspri)")?.open;
+      const open = body.querySelector("details.c-groups:not(.c-limits):not(.c-aspri):not(.c-allow)")?.open;
       const openLim = body.querySelector("details.c-limits")?.open;
       const openAspri = body.querySelector("details.c-aspri")?.open;
-      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus, input[data-wa-group-limit]:focus, input[data-wa-meta-alias]:focus, input[data-wa-meta-role]:focus, input[data-wa-meta-aliases]:focus, input[data-wa-aspri]:focus, select[data-wa-aspri]:focus, input[data-stt]:focus")) return; // jangan ganggu yang sedang mengisi
+      const openAllow = body.querySelector("details.c-allow")?.open;
+      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus, input[data-wa-group-limit]:focus, input[data-wa-meta-alias]:focus, input[data-wa-meta-role]:focus, input[data-wa-meta-aliases]:focus, input[data-wa-aspri]:focus, select[data-wa-aspri]:focus, input[data-wa-allow]:focus, input[data-stt]:focus")) return; // jangan ganggu yang sedang mengisi
       body.innerHTML = connHtml(r);
-      if (open) body.querySelector("details.c-groups:not(.c-limits):not(.c-aspri)")?.setAttribute("open", "");
+      if (open) body.querySelector("details.c-groups:not(.c-limits):not(.c-aspri):not(.c-allow)")?.setAttribute("open", "");
       if (openLim) body.querySelector("details.c-limits")?.setAttribute("open", "");
       if (openAspri) body.querySelector("details.c-aspri")?.setAttribute("open", "");
+      if (openAllow) body.querySelector("details.c-allow")?.setAttribute("open", "");
     } catch (e) {
       body.innerHTML = `<p class="err-msg">gagal memuat: ${esc(e.message)}</p>`;
     }
@@ -285,7 +287,24 @@ export function createUsageController({ get, api, esc, toast }) {
       <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-limits.json</code>). Kosongkan = ikut config. Pemilik (<code>allowNumbers</code>) tidak dihitung. Hitungan reset jam 00:00.</div></details>`;
   }
 
-  function aspriHtml(aspri, stt) {
+  function allowHtml(allow) {
+    if (!allow) return "";
+    const nums = allow.numbers || [];
+    const st = nums.length ? `${nums.length} nomor` : "belum diisi ⚠";
+    const src = allow.runtime != null ? "diatur dari dashboard" : allow.config?.length ? "ikut config.json" : "kosong";
+    return `<details class="small c-groups c-allow"><summary>Nomor pemilik (allowNumbers): ${esc(st)}</summary>
+      <div class="c-group">
+        <span>Daftar nomor / LID pemilik <span class="muted">(${esc(src)})</span></span>
+        <span style="display:flex;gap:.3em;flex-wrap:wrap;align-items:center">
+          <input type="text" data-wa-allow="allowNumbers" value="${esc(nums.join(", "))}" placeholder="628123456789, 628987654321" style="width:18em" aria-label="Nomor pemilik WhatsApp">
+          <button type="button" data-wa-allow-op="save">Simpan</button>
+          ${allow.runtime != null ? `<button type="button" data-wa-allow-op="reset" title="Hapus override dashboard dan kembali ikut config.json">Ikut config</button>` : ""}
+        </span>
+      </div>
+      <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-allow.json</code>). Pisahkan dengan koma, pakai format kode negara (mis. <code>628…</code>). ⚠ Nomor di sini punya <b>akses penuh sebagai pemilik</b> (chat agen, memori, tool, & tujuan laporan Aspri).</div></details>`;
+  }
+
+  function aspriHtml(aspri, stt, allow) {
     if (!aspri) return "";
     const chOpts = [
       ["whatsapp", "WA pribadi"],
@@ -302,8 +321,12 @@ export function createUsageController({ get, api, esc, toast }) {
              ${stt.enabled ? `<button type="button" data-stt-op="clear">Hapus</button>` : ""}`
           : `<span class="muted">diatur di config.json</span>`}
       </span></div>` : "";
+    const noOwnerWarn = (aspri.triageEnabled || aspri.briefingHours?.length) && !(allow?.numbers?.length)
+      ? `<div class="c-hint" style="margin-bottom:.4em">⚠ Nomor pemilik (<code>allowNumbers</code>) masih kosong — triage proaktif &amp; briefing tidak akan berjalan sampai minimal 1 nomor pemilik diisi di atas.</div>`
+      : "";
     const st = `${aspri.triageEnabled ? "aktif" : "mati"}${aspri.briefingHours?.length ? ` · briefing ${aspri.briefingHours.map((h) => `${String(h).padStart(2, "0")}:00`).join(", ")}` : ""}${stt?.enabled ? " · STT on" : ""}`;
     return `<details class="small c-groups c-aspri"><summary>Mode Aspri & STT: ${esc(st)}</summary>
+      ${noOwnerWarn}
       <div class="c-group"><span>Mode Aspri proaktif (2-Tier Triage & kartu 1-klik)</span><label><input type="checkbox" data-wa-aspri="triageEnabled"${aspri.triageEnabled ? " checked" : ""}> aktif</label></div>
       <div class="c-group"><span>Panggilan owner global <span class="muted">(pisah koma; bisa ditimpa per grup)</span></span><input type="text" data-wa-aspri="ownerAliases" value="${esc((aspri.ownerAliases || []).join(", "))}" placeholder="Sir, Youhan, Bos" style="width:16em"></div>
       <div class="c-group"><span>Jam briefing harian <span class="muted">(0–23, pisah koma; kosong = mati)</span></span><input type="text" data-wa-aspri="briefingHours" value="${esc((aspri.briefingHours || []).join(", "))}" placeholder="8, 18" style="width:10em"></div>
@@ -348,8 +371,9 @@ export function createUsageController({ get, api, esc, toast }) {
         ${c.hint ? `<div class="small c-hint">${esc(c.hint)}</div>` : ""}
         ${c.rejected ? `<div class="small muted">ditolak terakhir: ${esc(c.rejected)}</div>` : ""}
         ${c.rejectedGroup ? `<div class="small muted">grup belum diizinkan: ${esc(c.rejectedGroup)}</div>` : ""}
+        ${c.allowNumbers ? allowHtml(c.allowNumbers) : ""}
         ${c.groups?.length ? groupsHtml(c.groups, c.limits?.groupActivePerDay?.value) : ""}
-        ${c.aspri ? aspriHtml(c.aspri, c.stt) : ""}
+        ${c.aspri ? aspriHtml(c.aspri, c.stt, c.allowNumbers) : ""}
         ${c.limits ? limitsHtml(c.limits) : ""}
       </div>`)
       .join("");
@@ -414,6 +438,15 @@ export function createUsageController({ get, api, esc, toast }) {
     const t = ev.target.closest("button, tr[data-c-ses]");
     if (!t) return;
     try {
+      if (t.dataset.waAllowOp) {
+        const box = t.closest("details.c-allow");
+        const val = t.dataset.waAllowOp === "reset"
+          ? null
+          : (box?.querySelector('input[data-wa-allow="allowNumbers"]')?.value ?? "");
+        t.disabled = true;
+        await api("/api/whatsapp/allow", { allowNumbers: val });
+        return loadConn();
+      }
       if (t.dataset.sttOp) {
         const box = t.closest("details.c-aspri");
         const body = t.dataset.sttOp === "clear"

@@ -22,6 +22,7 @@ import { parsePick, pickToString } from "./providers/index.ts";
 import { fmtLocal, lastBoundary } from "./time.ts";
 import { assistantDir, usageReport, usageSources } from "./usage.ts";
 import { allowedChatIds, canAccessChat, getUser, parseUserChatId, userChatId, type AuthActor } from "./users.ts";
+import { effectiveWaAllowNumbers } from "./wa-groups.ts";
 
 export class ForbiddenError extends Error {
   readonly status = 403;
@@ -110,7 +111,7 @@ export function itemSource(
     let delivery: ItemSource["delivery"] = null;
     if (opts.includeDefaultDelivery !== false) {
       const tgUser = h.cfg.telegram?.allowUsers?.[0]?.trim();
-      const waNum = h.cfg.whatsapp?.allowNumbers?.map((n) => n.replace(/\D/g, "")).find(Boolean);
+      const waNum = effectiveWaAllowNumbers(h.cfg).map((n) => n.replace(/\D/g, "")).find(Boolean);
       const defId = tgUser || (waNum ? `wa:${waNum}@s.whatsapp.net` : null);
       if (defId) {
         const d = itemSource(db, defId, h, { waGroups, includeDefaultDelivery: false });
@@ -531,7 +532,7 @@ export function assistantItems(h: Harness, actor?: AuthActor, chatFilter?: strin
   } else {
     for (const u of h.cfg.telegram?.allowUsers ?? []) addTarget(String(u).trim());
     for (const c of h.cfg.telegram?.allowChats ?? []) addTarget(String(c).trim());
-    for (const n of h.cfg.whatsapp?.allowNumbers ?? []) {
+    for (const n of effectiveWaAllowNumbers(h.cfg)) {
       const digits = String(n).replace(/\D/g, "");
       if (digits) addTarget(`wa:${digits}@s.whatsapp.net`);
     }

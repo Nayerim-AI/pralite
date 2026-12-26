@@ -8,7 +8,7 @@
  *   harus sama dengan host dashboard.
  * - Anti DNS rebinding: tanpa autentikasi, header Host harus loopback / host yang diizinkan.
  */
-import { setGroupMeta, setGroupSetting, setWaAspri, setWaLimits, type GroupSetting } from "./wa-groups.ts";
+import { setGroupMeta, setGroupSetting, setWaAllow, setWaAspri, setWaLimits, type GroupSetting } from "./wa-groups.ts";
 import { groupContext, groupDisplayName } from "./assistant/group-log.ts";
 import { clearSttConfig, saveSttConfig, sttReport } from "./assistant/stt.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -500,6 +500,16 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         return json({ error: e?.message ?? String(e) }, 400);
       }
       h.bus.emit("whatsapp.aspri", {}, body ?? {});
+      return json(channelsReport(h, { host: hostname, port: server.port }));
+    }
+    if (p === "/api/whatsapp/allow" && m === "POST") {
+      requireOwner();
+      try {
+        setWaAllow(h.cfg.homeDir, body ?? {});
+      } catch (e: any) {
+        return json({ error: e?.message ?? String(e) }, 400);
+      }
+      h.bus.emit("whatsapp.allow", {}, { count: Array.isArray(body?.allowNumbers) ? body.allowNumbers.length : body?.allowNumbers === null ? null : undefined });
       return json(channelsReport(h, { host: hostname, port: server.port }));
     }
     if (p === "/api/whatsapp/group-context" && m === "GET") {

@@ -9,7 +9,7 @@ import { account } from "../agent/loop.ts";
 import { kvGet, kvSet, shortId, type DB } from "../db.ts";
 import { parsePick } from "../providers/index.ts";
 import { fmtLocal, isoLocal, lastBoundary, zonedParts } from "../time.ts";
-import { effectiveWaAspri, groupOwnerAliases, readGroupMeta } from "../wa-groups.ts";
+import { effectiveWaAllowNumbers, effectiveWaAspri, groupOwnerAliases, readGroupMeta } from "../wa-groups.ts";
 import type { Assistant, Button } from "./assistant.ts";
 import { groupDisplayName, groupLog, groupSubject, isBotEcho, ECHO_MARK, knownNames, type LogRow } from "./group-log.ts";
 
@@ -165,7 +165,7 @@ const digits = (list: string[] | undefined) => (list ?? []).map((n) => String(n)
  * alias runtime Baileys, dan pasangan `user`/`alt` yang pernah tercatat di `group_log`.
  */
 export function resolveOwnerIds(db: DB, cfg: Assistant["cfg"], extra: string[] = []): string[] {
-  const base = new Set<string>([...digits(cfg.whatsapp.allowNumbers), ...digits(cfg.whatsapp.ownerLids), ...digits(extra)]);
+  const base = new Set<string>([...digits(effectiveWaAllowNumbers(cfg)), ...digits(cfg.whatsapp.ownerLids), ...digits(extra)]);
   if (!base.size) return [];
   const list = [...base];
   const q = list.map(() => "?").join(",");
@@ -182,7 +182,7 @@ export function resolveOwnerIds(db: DB, cfg: Assistant["cfg"], extra: string[] =
 /** chat tujuan utama laporan Aspri (briefing, fast-alert, kartu 1-klik) */
 export function aspriChatId(a: Assistant): string | undefined {
   const pref = effectiveWaAspri(a.cfg).aspriChannel;
-  const waNum = digits(a.cfg.whatsapp.allowNumbers)[0];
+  const waNum = digits(effectiveWaAllowNumbers(a.cfg))[0];
   const waChat = waNum && a.waNotifier ? `wa:${waNum}@s.whatsapp.net` : undefined;
   const tgChat = a.cfg.telegram.allowUsers[0];
   if (pref === "whatsapp") return waChat ?? a.defaultChat();
