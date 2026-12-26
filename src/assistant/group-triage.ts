@@ -9,7 +9,7 @@ import { account } from "../agent/loop.ts";
 import { kvGet, kvSet, shortId, type DB } from "../db.ts";
 import { parsePick } from "../providers/index.ts";
 import { fmtLocal, isoLocal, lastBoundary, zonedParts } from "../time.ts";
-import { effectiveWaAllowNumbers, effectiveWaAspri, groupOwnerAliases, parseBriefingSlot, readGroupMeta } from "../wa-groups.ts";
+import { effectiveWaAllowNumbers, effectiveWaAspri, groupOwnerAliases, parseBriefingSlot, readGroupMeta, type BriefingSlot, type ResolvedAspriProfile } from "../wa-groups.ts";
 import type { Assistant, Button } from "./assistant.ts";
 import { groupDisplayName, groupLog, groupSubject, isBotEcho, ECHO_MARK, knownNames, type LogRow } from "./group-log.ts";
 
@@ -166,11 +166,11 @@ export function parseTriageJson(raw: string): TriageResult | null {
 const digits = (list: string[] | undefined) => (list ?? []).map((n) => String(n).replace(/\D/g, "")).filter(Boolean);
 
 /**
- * Semua ID (nomor telepon + @lid) milik pemilik: gabungan `allowNumbers`, `ownerLids`,
- * alias runtime Baileys, dan pasangan `user`/`alt` yang pernah tercatat di `group_log`.
+ * Semua ID (nomor telepon + @lid) milik satu user: gabungan nomor dasar + alias runtime Baileys
+ * + pasangan `user`/`alt` yang pernah tercatat di `group_log`.
  */
-export function resolveOwnerIds(db: DB, cfg: Assistant["cfg"], extra: string[] = []): string[] {
-  const base = new Set<string>([...digits(effectiveWaAllowNumbers(cfg)), ...digits(cfg.whatsapp.ownerLids), ...digits(extra)]);
+export function resolveUserIds(db: DB, seeds: string[]): string[] {
+  const base = new Set<string>(digits(seeds));
   if (!base.size) return [];
   const list = [...base];
   const q = list.map(() => "?").join(",");
@@ -182,6 +182,26 @@ export function resolveOwnerIds(db: DB, cfg: Assistant["cfg"], extra: string[] =
     }
   } catch {}
   return [...base];
+}
+
+/**
+ * Semua ID (nomor telepon + @lid) milik pemilik: gabungan `allowNumbers`, `ownerLids`,
+ * alias runtime Baileys, dan pasangan `user`/`alt` yang pernah tercatat di `group_log`.
+ */
+export function resolveOwnerIds(db: DB, cfg: Assistant["cfg"], extra: string[] = []): string[] {
+  return resolveUserIds(db, [...effectiveWaAllowNumbers(cfg), ...(cfg.whatsapp.ownerLids ?? []), ...extra]);
+}
+
+/** chat tujuan laporan Aspri untuk satu profil (owner utama ikut `aspriChannel`; profil lain selalu ke WA pribadinya) */
+export function aspriChatIdFor(a: Assistant, profile: Pick<ResolvedAspriProfile, "phone" | "aspriChannel" | "isOwner" | "scope">): string | undefined {
+  if (!profile.scope && profile.isOwner) return aspriChatId(a);
+  const waNum = profile.phone.replace(/\D/g, "");
+  const waChat = waNum && a.waNotifier ? `wa:${waNum}@s.whatsapp.net` : undefined;
+  if (!profile.isOwner) return waChat;
+  const tgChat = a.cfg.telegram.allowUsers[0];
+  if (profile.aspriChannel === "telegram") return tgChat ?? waChat ?? a.defaultChat();
+  if (profile.aspriChannel === "default") return a.defaultChat() ?? waChat;
+  return waChat ?? a.defaultChat();
 }
 
 /** chat tujuan utama laporan Aspri (briefing, fast-alert, kartu 1-klik) */
@@ -286,9 +306,10 @@ export function detectFastTrackSignals(
 
 // ---------------------------------------------------------------- Debounce & Cursor helpers (`kv`)
 
-const cursorKey = (gid: string) => `triage:cursor:${gid}`;
-const pendingKey = (gid: string) => `triage:pending:${gid}`;
-const briefingBufKey = (gid: string, dayKey: string) => `briefing:buf:${gid}:${dayKey}`;
+const scopePre = (scope?: string) => (scope ? `${scope}:` : "");
+const cursorKey = (gid: string, scope = "") => `triage:cursor:${scopePre(scope)}${gid}`;
+const pendingKey = (gid: string, scope = "") => `triage:pending:${scopePre(scope)}${gid}`;
+const briefingBufKey = (gid: string, dayKey: string, scope = "") => `briefing:buf:${scopePre(scope)}${gid}:${dayKey}`;
 
 export interface PendingTriage {
   firstAt: number;
@@ -296,22 +317,22 @@ export interface PendingTriage {
   retries?: number;
 }
 
-export function getTriageCursor(db: DB, gid: string): number {
-  return Number(kvGet(db, cursorKey(gid)) ?? 0);
+export function getTriageCursor(db: DB, gid: string, scope = ""): number {
+  return Number(kvGet(db, cursorKey(gid, scope)) ?? 0);
 }
-export function setTriageCursor(db: DB, gid: string, at: number) {
-  kvSet(db, cursorKey(gid), String(at));
+export function setTriageCursor(db: DB, gid: string, at: number, scope = "") {
+  kvSet(db, cursorKey(gid, scope), String(at));
 }
-export function getPendingTriage(db: DB, gid: string): PendingTriage | null {
+export function getPendingTriage(db: DB, gid: string, scope = ""): PendingTriage | null {
   try {
-    const v = JSON.parse(kvGet(db, pendingKey(gid)) || "null");
+    const v = JSON.parse(kvGet(db, pendingKey(gid, scope)) || "null");
     return v && typeof v.firstAt === "number" && typeof v.lastAt === "number" ? v : null;
   } catch {
     return null;
   }
 }
-export function setPendingTriage(db: DB, gid: string, p: PendingTriage | null) {
-  kvSet(db, pendingKey(gid), p ? JSON.stringify(p) : "");
+export function setPendingTriage(db: DB, gid: string, p: PendingTriage | null, scope = "") {
+  kvSet(db, pendingKey(gid, scope), p ? JSON.stringify(p) : "");
 }
 
 // ---------------------------------------------------------------- Temp KV Stores: Proposals & Drafts (TTL 12h)
@@ -517,10 +538,10 @@ export interface BriefingEntry {
   tasks: Array<{ title: string; pic: string; due?: string }>;
 }
 
-export function appendBriefingBuffer(db: DB, gid: string, dayKey: string, res: TriageResult, at = Date.now()) {
+export function appendBriefingBuffer(db: DB, gid: string, dayKey: string, res: TriageResult, at = Date.now(), scope = "") {
   const mergedTasks = mergeProposals(res);
   const hasNew = res.decisions.length > 0 || res.needs_owner.length > 0 || mergedTasks.length > 0;
-  const k = briefingBufKey(gid, dayKey);
+  const k = briefingBufKey(gid, dayKey, scope);
   let prev: BriefingEntry | null = null;
   try {
     prev = JSON.parse(kvGet(db, k) || "null");
@@ -542,9 +563,9 @@ export function appendBriefingBuffer(db: DB, gid: string, dayKey: string, res: T
   kvSet(db, k, JSON.stringify(cur));
 }
 
-export function readBriefingBuffer(db: DB, gid: string, dayKey: string): BriefingEntry | null {
+export function readBriefingBuffer(db: DB, gid: string, dayKey: string, scope = ""): BriefingEntry | null {
   try {
-    return JSON.parse(kvGet(db, briefingBufKey(gid, dayKey)) || "null");
+    return JSON.parse(kvGet(db, briefingBufKey(gid, dayKey, scope)) || "null");
   } catch {
     return null;
   }
@@ -587,7 +608,7 @@ function formatRefTime(at: number, tz: string): string {
  */
 export async function runGroupTriage(
   a: Assistant,
-  opts: { gid: string; newRows: LogRow[]; contextRows?: LogRow[]; ownerIds: string[]; at?: number },
+  opts: { gid: string; newRows: LogRow[]; contextRows?: LogRow[]; ownerIds: string[]; aliases?: string[]; ownerLabel?: string; at?: number },
 ): Promise<TriageResult | null> {
   const at = opts.at ?? Date.now();
   const db = a.h.db;
@@ -598,8 +619,11 @@ export async function runGroupTriage(
   const meta = readGroupMeta(a.cfg.homeDir)[opts.gid];
   const subject = groupSubject(db, opts.gid) || opts.gid;
   const label = groupDisplayName(db, a.cfg.homeDir, opts.gid);
-  const aliases = groupOwnerAliases(a.cfg, opts.gid);
-  const ownerNames = knownNames(db, opts.ownerIds);
+  const aliases = opts.aliases ?? groupOwnerAliases(a.cfg, opts.gid);
+  const ownerNames = [
+    ...(opts.ownerLabel ? [opts.ownerLabel] : []),
+    ...knownNames(db, opts.ownerIds),
+  ];
 
   const fmtRow = (r: LogRow) => {
     const tag = isOwnerRow(r, ownerSet) ? `${r.name || "Owner"} (OWNER)` : r.name || `anggota …${r.user.slice(-4)}`;
@@ -690,9 +714,11 @@ export function buildDraftCard(d: GroupDraft, intro?: string): { text: string; b
  */
 export async function deliverTriageOutcome(
   a: Assistant,
-  opts: { gid: string; rows: LogRow[]; result: TriageResult; ownerChat: string; sendAlerts: boolean; at?: number },
+  opts: { gid: string; rows: LogRow[]; result: TriageResult; ownerChat: string; sendAlerts: boolean; scope?: string; allowApprovedSend?: boolean; at?: number },
 ): Promise<{ alertsSent: number; proposalsSent: number }> {
   const at = opts.at ?? Date.now();
+  const scope = opts.scope ?? "";
+  const canSendApproved = opts.allowApprovedSend !== false;
   const db = a.h.db;
   const label = groupDisplayName(db, a.cfg.homeDir, opts.gid);
   const meta = readGroupMeta(a.cfg.homeDir)[opts.gid];
@@ -707,7 +733,7 @@ export async function deliverTriageOutcome(
     decisions: opts.result.decisions,
   };
 
-  appendBriefingBuffer(db, opts.gid, dayKey, cleanResult, at);
+  appendBriefingBuffer(db, opts.gid, dayKey, cleanResult, at, scope);
   let alertsSent = 0;
   let proposalsSent = 0;
 
@@ -728,7 +754,7 @@ export async function deliverTriageOutcome(
           replyToMsgId: row.msg_id,
           replyToJid: row.sender_jid ?? null,
           replyToQuote: row.text.slice(0, 180),
-          allowSend: !!meta?.allowApprovedSend,
+          allowSend: canSendApproved && !!meta?.allowApprovedSend,
           botPrefix: meta?.botPrefix,
         }, at);
         const card = buildDraftCard(draft, `${intro}\n\nSaran draf balasan:`);
@@ -745,7 +771,7 @@ export async function deliverTriageOutcome(
     for (const t of mergedTasks.slice(0, 4)) {
       const row = rowById.get(t.msg_id);
       if (!row) continue;
-      const sourceRef = `wa:${opts.gid}:${row.msg_id}`;
+      const sourceRef = scope ? `wa:${scope}:${opts.gid}:${row.msg_id}` : `wa:${opts.gid}:${row.msg_id}`;
       if (seenRefs.has(sourceRef) || a.items.findBySourceRef(sourceRef) || hasPendingProposal(db, sourceRef, at)) continue;
       seenRefs.add(sourceRef);
       let dueAt: number | null = null;
@@ -782,9 +808,11 @@ export async function deliverTriageOutcome(
  */
 export async function maybeSendExecutiveBriefing(
   a: Assistant,
-  opts: { gids: string[]; ownerIds: string[]; ownerChat: string; at?: number },
+  opts: { gids: string[]; ownerIds: string[]; ownerChat: string; scope?: string; briefingHours?: BriefingSlot[]; aliases?: string[]; ownerLabel?: string; at?: number },
 ): Promise<boolean> {
-  const slots = effectiveWaAspri(a.cfg).briefingHours
+  const scope = opts.scope ?? "";
+  const rawSlots = opts.briefingHours ?? effectiveWaAspri(a.cfg).briefingHours;
+  const slots = rawSlots
     .map((raw) => parseBriefingSlot(raw))
     .filter((x): x is { h: number; m: number } => !!x);
   if (!slots.length || !opts.gids.length || !opts.ownerChat) return false;
@@ -799,7 +827,9 @@ export async function maybeSendExecutiveBriefing(
     if (s.m > 0 && p.mi < s.m) continue;
     const hh = String(s.h).padStart(2, "0");
     const mm = String(s.m).padStart(2, "0");
-    const slotKey = s.m === 0 ? `briefing:last:${dayKey}:${s.h}` : `briefing:last:${dayKey}:${hh}:${mm}`;
+    const slotKey = s.m === 0
+      ? `briefing:last:${scopePre(scope)}${dayKey}:${s.h}`
+      : `briefing:last:${scopePre(scope)}${dayKey}:${hh}:${mm}`;
     if (kvGet(a.h.db, slotKey)) continue;
     dueSlot = { h: s.h, m: s.m, slotKey, label: `${hh}:${mm}` };
     break;
@@ -833,12 +863,12 @@ export async function maybeSendExecutiveBriefing(
 
   for (const gid of opts.gids) {
     const label = groupDisplayName(db, a.cfg.homeDir, gid);
-    const cursor = Math.max(getTriageCursor(db, gid), dayStart - DAY);
+    const cursor = Math.max(getTriageCursor(db, gid, scope), dayStart - DAY);
     const newRows = groupLog(db, gid, cursor, at, 300).filter((r) => !isNoiseRow(r) && r.user !== "bot");
     if (newRows.length) {
       const ctxRows = groupLog(db, gid, Math.max(0, cursor - 2 * 3600_000), cursor, 5);
       try {
-        const res = await runGroupTriage(a, { gid, newRows, contextRows: ctxRows, ownerIds: opts.ownerIds, at });
+        const res = await runGroupTriage(a, { gid, newRows, contextRows: ctxRows, ownerIds: opts.ownerIds, aliases: opts.aliases, ownerLabel: opts.ownerLabel, at });
         if (res) {
           const rowMap = new Map(newRows.map((r) => [r.msg_id, r]));
           const clean: TriageResult = {
@@ -847,15 +877,15 @@ export async function maybeSendExecutiveBriefing(
             owner_tasks: mergeProposals(res),
             decisions: res.decisions,
           };
-          appendBriefingBuffer(db, gid, dayKey, clean, at);
-          setTriageCursor(db, gid, newRows[newRows.length - 1]!.at);
-          setPendingTriage(db, gid, null);
+          appendBriefingBuffer(db, gid, dayKey, clean, at, scope);
+          setTriageCursor(db, gid, newRows[newRows.length - 1]!.at, scope);
+          setPendingTriage(db, gid, null, scope);
         }
       } catch (e: any) {
         a.h.bus.emit("whatsapp.error", {}, { error: `briefing triage ${gid}: ${e?.message ?? e}` });
       }
     }
-    const buf = readBriefingBuffer(db, gid, dayKey);
+    const buf = readBriefingBuffer(db, gid, dayKey, scope);
     const todayCount = groupLog(db, gid, dayStart, at, 500).filter((r) => !isNoiseRow(r) && r.user !== "bot").length;
     const hasBufItems = !!(buf && (buf.decisions.length || buf.needsOwner.length || buf.tasks.length));
     if (!hasBufItems) {

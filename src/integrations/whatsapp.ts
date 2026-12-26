@@ -13,7 +13,7 @@
  *   Pilihan hanya berlaku untuk pesan bot terakhir di chat itu.
  * - Koneksi putus → sambung ulang otomatis (backoff); logout dari HP → berhenti, status channel error.
  */
-import { effectiveWaAllowNumbers, effectiveWaAspri, groupOwnerAliases, readGroupMeta, readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
+import { effectiveWaAllowNumbers, effectiveWaAspri, effectiveWaAspriProfiles, groupOwnerAliases, readGroupMeta, readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
 import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Assistant, Button } from "../assistant/assistant.ts";
@@ -24,8 +24,8 @@ import { pickButton, waButtons, waChunks, waFormat } from "./wa-format.ts";
 import { isImageMime, MAX_IMAGE_BYTES, saveImage, type ImageRef } from "../assistant/media.ts";
 import { getVoiceCache, MAX_VOICE_BYTES, resolveSttConfig, setVoiceCache, transcribeAudio, voiceHash } from "../assistant/stt.ts";
 import {
-  aspriChatId, deliverTriageOutcome, detectFastTrackSignals, getPendingTriage, getTriageCursor, maybeSendExecutiveBriefing,
-  pruneTempKv, resolveOwnerIds, runGroupTriage, setPendingTriage, setTriageCursor, type GroupDraft,
+  aspriChatId, aspriChatIdFor, deliverTriageOutcome, detectFastTrackSignals, getPendingTriage, getTriageCursor, maybeSendExecutiveBriefing,
+  pruneTempKv, resolveOwnerIds, resolveUserIds, runGroupTriage, setPendingTriage, setTriageCursor, type GroupDraft,
 } from "../assistant/group-triage.ts";
 import {
   autoReason, autoUsed, countAuto, countDigest, DEFAULT_DIGEST_PER_DAY, DEFAULT_LOG_DAYS, DEFAULT_SUMMARY_DAYS, deleteGroupMessage, deleteUserLog,
@@ -1116,21 +1116,37 @@ export class WhatsApp {
    */
   private async memberDigest(m: any): Promise<boolean> {
     const cfg = this.a.cfg.whatsapp;
+    const key = m.key ?? {};
+    const jid = canonicalJid(key);
+    if (!jid) return false;
+    const chatId = `wa:${jid}`;
+    let text = (messageText(m) ?? "").trim();
+    // balasan tombol kartu Aspri (`gp:*` / `gd:*`) untuk user Aspri non-owner (berjalan meski digest harian = 0)
+    const qOpts = this.quotedButtons(chatId, m);
+    const opts = qOpts.length ? qOpts : this.pendingButtons(chatId);
+    const picked = opts.length && text ? pickButton(text, opts) : undefined;
+    if (picked && /^(gp|gd):/.test(picked.data)) {
+      try { await this.sock?.readMessages?.([key]); } catch {}
+      let reply: string;
+      try {
+        reply = await this.a.action(chatId, picked.data);
+      } catch (e: any) {
+        reply = `⚠ ${e?.message ?? e}`;
+      }
+      await this.send(chatId, reply);
+      return true;
+    }
+
     const perDay = this.digestPerDay();
     if (perDay <= 0) return false;
-    const key = m.key ?? {};
     const ids = this.expand(await this.senderIds(key));
     if (!ids.length) return false;
     const groups = await this.groupsOf(ids);
     if (!groups.length) return false;
-    const jid = canonicalJid(key);
-    if (!jid) return false;
-    const chatId = `wa:${jid}`;
     const db = this.a.h.db;
     const who = jid.split("@")[0];
     const name = m.pushName ? String(m.pushName).slice(0, 40) : undefined;
     try { await this.sock?.readMessages?.([key]); } catch {}
-    let text = (messageText(m) ?? "").trim();
     const low = text.toLowerCase();
     const reply = (t: string) => this.send(chatId, t).then(() => true);
     const autoPer = cfg.groupAutoPerDay ?? 2;
@@ -1138,6 +1154,21 @@ export class WhatsApp {
     const savePref = (p: Partial<MemberPref>) => setMemberPref(db, who, { ...pref, ...p, chat: chatId, ids, name });
     const qh = cfg.groupQuietHours ?? [22, 7];
     const autoRules = `setelah obrolan reda ${cfg.groupQuietMin ?? 45} menit, maks ${autoPer}x/hari, nggak dikirim jam ${qh[0]}.00–${qh[1]}.00`;
+
+    // ---- daftar todo / reminder pribadi user (khusus chat_id miliknya sendiri)
+    if (/^(todo|tugas|reminder|pengingat|jadwal)\s+(aku|saya|gua|gue|ku)\W*$/.test(low)) {
+      const todos = this.a.items.todos("open", { chat: chatId });
+      const rems = this.a.items.reminders({ scope: { chat: chatId } });
+      const lines: string[] = [];
+      if (rems.length) {
+        lines.push("**Reminder aktif:**", ...rems.slice(0, 15).map((r) => `• ${r.title}${r.due_at ? ` — ${this.a.fmt(r.due_at)}` : ""}`));
+      }
+      if (todos.length) {
+        if (lines.length) lines.push("");
+        lines.push("**Todo terbuka:**", ...todos.slice(0, 15).map((t) => `• ${t.title}`));
+      }
+      return reply(lines.length ? lines.join("\n") : "Belum ada todo atau reminder aktif milikmu.");
+    }
 
     if (/^\/(help|start)\b/.test(low) || /^(halo|hai|hi|hello|p|menu|bantuan|help)\W*$/.test(low))
       return reply([
@@ -1354,94 +1385,118 @@ export class WhatsApp {
 
   /**
    * Mode Aspri 2-Tier Pipeline (dipanggil tiap 60 detik atau langsung dari test):
-   * - Tier 1: Heuristic Gate 0 token + sliding debounce (`triageDebounceSec` / `triageMaxWaitSec`)
-   * - Tier 2: Re-read baris terbaru `group_log` (edit/revoke tercermin) → Structured Triage LLM (`tools: []`)
-   * - Executive Briefing harian pada `whatsapp.briefingHours`
+   * Mendukung multi-nomor (`wa-aspri.json -> users`) di mana setiap profil hanya memantau grup yang
+   * berisi nomor tersebut, dengan alias, cursor, buffer briefing, dan jadwal `HH:MM` masing-masing.
    */
   async triageTick(at = Date.now()) {
     if (this.triageBusy || !this.sock) return;
     const cfg = this.a.cfg.whatsapp;
     const aspri = effectiveWaAspri(this.a.cfg);
-    const hasBriefing = aspri.briefingHours.length > 0;
-    if (!aspri.triageEnabled && !hasBriefing) return;
+    const profiles = effectiveWaAspriProfiles(this.a.cfg).filter((p) => p.triageEnabled || p.briefingHours.length > 0);
+    if (!profiles.length) return;
     this.triageBusy = true;
     const err = (e: any) => this.a.h.bus.emit("whatsapp.error", {}, { error: `aspri triage: ${e?.message ?? e}` });
     try {
       const db = this.a.h.db;
       pruneTempKv(db, at);
-      const ownerChat = aspriChatId(this.a);
-      const ownerIds = resolveOwnerIds(db, this.a.cfg, this.expand([...digitsSet(this.allowNumbers())]));
-      if (!ownerChat || !ownerIds.length) return;
       const servedGids: string[] = [];
       for (const g of loggedGroups(db)) if (await this.groupMode(g.gid)) servedGids.push(g.gid);
       if (!servedGids.length) return;
 
-      if (aspri.triageEnabled) {
-        const debounceMs = Math.max(0, aspri.triageDebounceSec * 1000);
-        const maxWaitMs = Math.max(debounceMs, aspri.triageMaxWaitSec * 1000);
-        const ownerNames = knownNames(db, ownerIds);
-        const quiet = inQuietHours(at, this.a.tz, cfg.groupQuietHours ?? [22, 7]);
+      const debounceMs = Math.max(0, aspri.triageDebounceSec * 1000);
+      const maxWaitMs = Math.max(debounceMs, aspri.triageMaxWaitSec * 1000);
+      const quiet = inQuietHours(at, this.a.tz, cfg.groupQuietHours ?? [22, 7]);
 
-        for (const gid of servedGids) {
-          const aliases = groupOwnerAliases(this.a.cfg, gid);
-          // cold-start (belum ada cursor): lihat 2 jam terakhir saja agar tidak membanjiri alert dari obrolan kemarin
-          const cursor = getTriageCursor(db, gid) || at - 2 * 3600_000;
-          const fresh = groupLog(db, gid, cursor, at, 300);
-          if (!fresh.length) {
-            setPendingTriage(db, gid, null);
-            continue;
-          }
-          const sig = detectFastTrackSignals(fresh, { ownerIds, ownerAliases: aliases, ownerNames });
-          const pending = getPendingTriage(db, gid);
-          const newestAt = fresh[fresh.length - 1]!.at;
-          if (!sig.hit) {
-            // pesan pemicu sebelumnya mungkin sudah di-revoke → bersihkan pending tanpa panggil LLM
-            if (pending) setPendingTriage(db, gid, null);
-            continue;
-          }
-          if (!pending) {
-            setPendingTriage(db, gid, { firstAt: at, lastAt: newestAt, retries: 0 });
-            // jika debounce 0 (mis. test), langsung lanjut di tick ini
-            if (debounceMs > 0) continue;
-          } else if (newestAt > pending.lastAt) {
-            const updated = { ...pending, lastAt: newestAt };
-            setPendingTriage(db, gid, updated);
-            if (at - updated.lastAt < debounceMs && at - updated.firstAt < maxWaitMs) continue;
-          } else if (at - pending.lastAt < debounceMs && at - pending.firstAt < maxWaitMs) {
-            continue;
-          }
+      for (const profile of profiles) {
+        const userChat = aspriChatIdFor(this.a, profile);
+        const isPrimary = profile.isOwner && !profile.scope;
+        const userIds = isPrimary
+          ? resolveOwnerIds(db, this.a.cfg, this.expand([...digitsSet(this.allowNumbers())]))
+          : resolveUserIds(db, this.expand([profile.phone]));
+        if (!userChat || !userIds.length) continue;
 
-          // debounce terpenuhi → baca ulang baris terbaru (edit/revoke sudah tercermin) lalu jalankan Tier 2
-          const latest = groupLog(db, gid, cursor, at, 300);
-          if (!detectFastTrackSignals(latest, { ownerIds, ownerAliases: aliases, ownerNames }).hit) {
-            setPendingTriage(db, gid, null);
-            continue;
-          }
-          const ctxRows = groupLog(db, gid, Math.max(0, cursor - 2 * 3600_000), cursor, 5);
-          try {
-            const res = await runGroupTriage(this.a, { gid, newRows: latest, contextRows: ctxRows, ownerIds, at });
-            if (!res) {
-              const retries = (pending?.retries ?? 0) + 1;
-              if (retries >= 2) {
-                setTriageCursor(db, gid, latest[latest.length - 1]!.at);
-                setPendingTriage(db, gid, null);
-              } else {
-                setPendingTriage(db, gid, { firstAt: pending?.firstAt ?? at, lastAt: at, retries });
-              }
+        // owner utama memantau semua grup yang dilayani; profil tambahan hanya grup yang berisi nomornya
+        const userGids = isPrimary
+          ? servedGids
+          : (await this.groupsOf(userIds)).map((g) => g.gid);
+        if (!userGids.length) continue;
+
+        const scope = profile.scope;
+        const userNames = [
+          ...(profile.name ? [profile.name] : []),
+          ...knownNames(db, userIds),
+        ];
+
+        if (profile.triageEnabled) {
+          for (const gid of userGids) {
+            const aliases = isPrimary ? groupOwnerAliases(this.a.cfg, gid) : profile.aliases;
+            // cold-start (belum ada cursor): lihat 2 jam terakhir saja agar tidak membanjiri alert dari obrolan kemarin
+            const cursor = getTriageCursor(db, gid, scope) || at - 2 * 3600_000;
+            const fresh = groupLog(db, gid, cursor, at, 300);
+            if (!fresh.length) {
+              setPendingTriage(db, gid, null, scope);
               continue;
             }
-            const hasUrgent = res.needs_owner.some((n) => n.kind === "urgent");
-            await deliverTriageOutcome(this.a, { gid, rows: latest, result: res, ownerChat, sendAlerts: !quiet || hasUrgent, at });
-            setTriageCursor(db, gid, latest[latest.length - 1]!.at);
-            setPendingTriage(db, gid, null);
-          } catch (e) {
-            err(e);
+            const sig = detectFastTrackSignals(fresh, { ownerIds: userIds, ownerAliases: aliases, ownerNames: userNames });
+            const pending = getPendingTriage(db, gid, scope);
+            const newestAt = fresh[fresh.length - 1]!.at;
+            if (!sig.hit) {
+              // pesan pemicu sebelumnya mungkin sudah di-revoke → bersihkan pending tanpa panggil LLM
+              if (pending) setPendingTriage(db, gid, null, scope);
+              continue;
+            }
+            if (!pending) {
+              setPendingTriage(db, gid, { firstAt: at, lastAt: newestAt, retries: 0 }, scope);
+              // jika debounce 0 (mis. test), langsung lanjut di tick ini
+              if (debounceMs > 0) continue;
+            } else if (newestAt > pending.lastAt) {
+              const updated = { ...pending, lastAt: newestAt };
+              setPendingTriage(db, gid, updated, scope);
+              if (at - updated.lastAt < debounceMs && at - updated.firstAt < maxWaitMs) continue;
+            } else if (at - pending.lastAt < debounceMs && at - pending.firstAt < maxWaitMs) {
+              continue;
+            }
+
+            // debounce terpenuhi → baca ulang baris terbaru (edit/revoke sudah tercermin) lalu jalankan Tier 2
+            const latest = groupLog(db, gid, cursor, at, 300);
+            if (!detectFastTrackSignals(latest, { ownerIds: userIds, ownerAliases: aliases, ownerNames: userNames }).hit) {
+              setPendingTriage(db, gid, null, scope);
+              continue;
+            }
+            const ctxRows = groupLog(db, gid, Math.max(0, cursor - 2 * 3600_000), cursor, 5);
+            try {
+              const res = await runGroupTriage(this.a, { gid, newRows: latest, contextRows: ctxRows, ownerIds: userIds, aliases, ownerLabel: profile.name, at });
+              if (!res) {
+                const retries = (pending?.retries ?? 0) + 1;
+                if (retries >= 2) {
+                  setTriageCursor(db, gid, latest[latest.length - 1]!.at, scope);
+                  setPendingTriage(db, gid, null, scope);
+                } else {
+                  setPendingTriage(db, gid, { firstAt: pending?.firstAt ?? at, lastAt: at, retries }, scope);
+                }
+                continue;
+              }
+              const hasUrgent = res.needs_owner.some((n) => n.kind === "urgent");
+              await deliverTriageOutcome(this.a, {
+                gid, rows: latest, result: res, ownerChat: userChat, sendAlerts: !quiet || hasUrgent,
+                scope, allowApprovedSend: profile.isOwner, at,
+              });
+              setTriageCursor(db, gid, latest[latest.length - 1]!.at, scope);
+              setPendingTriage(db, gid, null, scope);
+            } catch (e) {
+              err(e);
+            }
           }
         }
-      }
 
-      if (hasBriefing) {
-        await maybeSendExecutiveBriefing(this.a, { gids: servedGids, ownerIds, ownerChat, at }).catch(err);
+        if (profile.briefingHours.length > 0) {
+          await maybeSendExecutiveBriefing(this.a, {
+            gids: userGids, ownerIds: userIds, ownerChat: userChat,
+            scope, briefingHours: profile.briefingHours,
+            aliases: isPrimary ? undefined : profile.aliases,
+            ownerLabel: profile.name, at,
+          }).catch(err);
+        }
       }
     } finally {
       this.triageBusy = false;

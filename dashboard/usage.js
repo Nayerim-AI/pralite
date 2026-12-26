@@ -258,7 +258,7 @@ export function createUsageController({ get, api, esc, toast }) {
       const openLim = body.querySelector("details.c-limits")?.open;
       const openAspri = body.querySelector("details.c-aspri")?.open;
       const openAllow = body.querySelector("details.c-allow")?.open;
-      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus, input[data-wa-group-limit]:focus, input[data-wa-meta-alias]:focus, input[data-wa-meta-role]:focus, input[data-wa-meta-aliases]:focus, input[data-wa-aspri]:focus, select[data-wa-aspri]:focus, input[data-wa-allow]:focus, input[data-stt]:focus")) return; // jangan ganggu yang sedang mengisi
+      if (body.querySelector("select[data-wa-group]:focus, input[data-wa-limit]:focus, input[data-wa-group-limit]:focus, input[data-wa-meta-alias]:focus, input[data-wa-meta-role]:focus, input[data-wa-meta-aliases]:focus, input[data-wa-aspri]:focus, select[data-wa-aspri]:focus, input[data-wa-aspri-user]:focus, input[data-wa-allow]:focus, input[data-stt]:focus")) return; // jangan ganggu yang sedang mengisi
       body.innerHTML = connHtml(r);
       if (open) body.querySelector("details.c-groups:not(.c-limits):not(.c-aspri):not(.c-allow)")?.setAttribute("open", "");
       if (openLim) body.querySelector("details.c-limits")?.setAttribute("open", "");
@@ -321,17 +321,40 @@ export function createUsageController({ get, api, esc, toast }) {
              ${stt.enabled ? `<button type="button" data-stt-op="clear">Hapus</button>` : ""}`
           : `<span class="muted">diatur di config.json</span>`}
       </span></div>` : "";
-    const noOwnerWarn = (aspri.triageEnabled || aspri.briefingHours?.length) && !(allow?.numbers?.length)
-      ? `<div class="c-hint" style="margin-bottom:.4em">⚠ Nomor pemilik (<code>allowNumbers</code>) masih kosong — triage proaktif &amp; briefing tidak akan berjalan sampai minimal 1 nomor pemilik diisi di atas.</div>`
+    const userEntries = Object.entries(aspri.users || {});
+    const noOwnerWarn = (aspri.triageEnabled || aspri.briefingHours?.length) && !(allow?.numbers?.length) && !userEntries.length
+      ? `<div class="c-hint" style="margin-bottom:.4em">⚠ Nomor pemilik (<code>allowNumbers</code>) masih kosong — triage proaktif &amp; briefing tidak akan berjalan sampai minimal 1 nomor pemilik atau nomor Aspri diisi.</div>`
       : "";
     const fmtSlot = (s) => (typeof s === "number" ? `${String(s).padStart(2, "0")}:00` : String(s));
-    const st = `${aspri.triageEnabled ? "aktif" : "mati"}${aspri.briefingHours?.length ? ` · briefing ${aspri.briefingHours.map(fmtSlot).join(", ")}` : ""}${stt?.enabled ? " · STT on" : ""}`;
+    const userRows = userEntries.map(([phone, u]) => `<div class="c-group" data-aspri-row="${esc(phone)}" style="flex-wrap:wrap;gap:.35em;padding:.3em 0;border-bottom:1px dashed var(--border,#333)">
+      <code>${esc(phone)}</code>
+      <input type="text" data-wa-aspri-user="name" value="${esc(u.name || "")}" placeholder="nama" style="width:7em" aria-label="Nama ${esc(phone)}">
+      <input type="text" data-wa-aspri-user="aliases" value="${esc((u.aliases || []).join(", "))}" placeholder="panggilan (pisah koma)" style="width:11em" aria-label="Panggilan ${esc(phone)}">
+      <input type="text" data-wa-aspri-user="briefingHours" value="${esc((u.briefingHours || []).join(", "))}" placeholder="jam briefing (mis. 9, 17:30)" style="width:11em" aria-label="Jam briefing ${esc(phone)}">
+      <label><input type="checkbox" data-wa-aspri-user="triageEnabled"${u.triageEnabled ? " checked" : ""}> triage</label>
+      <button type="button" data-wa-aspri-user-op="save" data-phone="${esc(phone)}">Simpan</button>
+      <button type="button" data-wa-aspri-user-op="del" data-phone="${esc(phone)}">Hapus</button>
+    </div>`).join("");
+    const usersBlock = `<div style="margin-top:.5em;padding-top:.4em;border-top:1px solid var(--border,#333)">
+      <div class="small"><strong>Profil Aspri per nomor</strong> <span class="muted">(${userEntries.length ? `${userEntries.length} nomor tambahan` : "opsional"} — tiap nomor hanya memantau grup yang ada nomornya, dengan jadwal &amp; panggilan sendiri; non-owner tetap terisolasi tanpa akses server/memori owner)</span></div>
+      ${userRows}
+      <div class="c-group" data-aspri-new="1" style="flex-wrap:wrap;gap:.35em;margin-top:.35em">
+        <input type="text" data-wa-aspri-user="phone" placeholder="628… (nomor WA)" style="width:10em" aria-label="Nomor WA baru">
+        <input type="text" data-wa-aspri-user="name" placeholder="nama" style="width:7em" aria-label="Nama baru">
+        <input type="text" data-wa-aspri-user="aliases" placeholder="panggilan (pisah koma)" style="width:11em" aria-label="Panggilan baru">
+        <input type="text" data-wa-aspri-user="briefingHours" placeholder="8, 17:30" style="width:9em" aria-label="Jam briefing baru">
+        <label><input type="checkbox" data-wa-aspri-user="triageEnabled" checked> triage</label>
+        <button type="button" data-wa-aspri-user-op="add">Tambah</button>
+      </div>
+    </div>`;
+    const st = `${aspri.triageEnabled ? "aktif" : "mati"}${aspri.briefingHours?.length ? ` · briefing ${aspri.briefingHours.map(fmtSlot).join(", ")}` : ""}${userEntries.length ? ` · ${userEntries.length} profil` : ""}${stt?.enabled ? " · STT on" : ""}`;
     return `<details class="small c-groups c-aspri"><summary>Mode Aspri & STT: ${esc(st)}</summary>
       ${noOwnerWarn}
       <div class="c-group"><span>Mode Aspri proaktif (2-Tier Triage & kartu 1-klik)</span><label><input type="checkbox" data-wa-aspri="triageEnabled"${aspri.triageEnabled ? " checked" : ""}> aktif</label></div>
       <div class="c-group"><span>Panggilan owner global <span class="muted">(pisah koma; bisa ditimpa per grup)</span></span><input type="text" data-wa-aspri="ownerAliases" value="${esc((aspri.ownerAliases || []).join(", "))}" placeholder="Sir, Youhan, Bos" style="width:16em"></div>
       <div class="c-group"><span>Jam briefing harian <span class="muted">(0–23 atau HH:MM, pisah koma; kosong = mati)</span></span><input type="text" data-wa-aspri="briefingHours" value="${esc((aspri.briefingHours || []).join(", "))}" placeholder="8, 13:30, 18" style="width:12em"></div>
       <div class="c-group"><span>Channel utama laporan Aspri</span><select data-wa-aspri="aspriChannel">${chOpts}</select></div>
+      ${usersBlock}
       ${sttBlock}
       <div class="muted">Berlaku langsung tanpa restart (disimpan di <code>~/.pralite/wa-aspri.json</code> & <code>auth.json</code>).</div></details>`;
   }
@@ -439,6 +462,25 @@ export function createUsageController({ get, api, esc, toast }) {
     const t = ev.target.closest("button, tr[data-c-ses]");
     if (!t) return;
     try {
+      if (t.dataset.waAspriUserOp) {
+        const op = t.dataset.waAspriUserOp;
+        t.disabled = true;
+        if (op === "del") {
+          await api("/api/whatsapp/aspri", { deleteUser: t.dataset.phone });
+          return loadConn();
+        }
+        const row = t.closest("[data-aspri-row], [data-aspri-new]");
+        const phone = op === "save" ? t.dataset.phone : (row?.querySelector('input[data-wa-aspri-user="phone"]')?.value ?? "");
+        const user = {
+          phone,
+          name: row?.querySelector('input[data-wa-aspri-user="name"]')?.value ?? "",
+          aliases: row?.querySelector('input[data-wa-aspri-user="aliases"]')?.value ?? "",
+          briefingHours: row?.querySelector('input[data-wa-aspri-user="briefingHours"]')?.value ?? "",
+          triageEnabled: !!row?.querySelector('input[data-wa-aspri-user="triageEnabled"]')?.checked,
+        };
+        await api("/api/whatsapp/aspri", { user });
+        return loadConn();
+      }
       if (t.dataset.waAllowOp) {
         const box = t.closest("details.c-allow");
         const val = t.dataset.waAllowOp === "reset"
