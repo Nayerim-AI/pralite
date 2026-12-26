@@ -725,9 +725,9 @@ export class Assistant {
       return `💬 dijawab: ${opt} — agen lanjut kerja${r.status === "active" ? "" : ` (status goal: ${r.status})`}`;
     }
     if (kind === "gp") {
-      if (!isOwnerChat(this, chatId)) return "aksi ini hanya untuk pemilik";
       const prop = getProposal(this.h.db, b);
       if (!prop) return "usulan ini sudah diproses atau kedaluwarsa";
+      if (!isOwnerChat(this, chatId) && prop.ownerChatId !== chatId) return "aksi ini hanya untuk pemilik kartu";
       deleteProposal(this.h.db, b);
       if (a === "no") {
         this.items.note(chatId, `✖ user mengabaikan usulan "${prop.title}" dari grup ${prop.meta.group}`);
@@ -747,15 +747,18 @@ export class Assistant {
       return `📝 Disimpan sebagai todo: **${it.title}**`;
     }
     if (kind === "gd") {
-      if (!isOwnerChat(this, chatId)) return "aksi ini hanya untuk pemilik";
       if (a === "no") {
         const d = getDraft(this.h.db, b);
-        deleteDraft(this.h.db, b);
         if (!d) return "draf sudah dibatalkan atau kedaluwarsa";
+        if (!isOwnerChat(this, chatId) && d.ownerChatId !== chatId) return "aksi ini hanya untuk pemilik draf";
+        deleteDraft(this.h.db, b);
         this.items.note(chatId, `❌ user membatalkan draf ke grup ${d.targetName}`);
         return `❌ Draf ke **${d.targetName}** dibatalkan.`;
       }
       if (a === "copy") {
+        const peek = getDraft(this.h.db, b);
+        if (!peek) return "draf sudah dipakai atau kedaluwarsa";
+        if (!isOwnerChat(this, chatId) && peek.ownerChatId !== chatId) return "aksi ini hanya untuk pemilik draf";
         const d = consumeDraft(this.h.db, b);
         if (!d) return "draf sudah dipakai atau kedaluwarsa";
         this.items.note(chatId, `📋 user mengambil teks draf copy-paste untuk grup ${d.targetName}`);
@@ -763,6 +766,7 @@ export class Assistant {
         return d.text;
       }
       if (a === "ok") {
+        if (!isOwnerChat(this, chatId)) return "aksi ini hanya untuk pemilik";
         const d = consumeDraft(this.h.db, b);
         if (!d) return "draf sudah dipakai atau kedaluwarsa";
         const meta = readGroupMeta(this.cfg.homeDir)[d.targetGid];

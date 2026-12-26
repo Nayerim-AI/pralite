@@ -7,6 +7,7 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ## [Belum dirilis]
 
 ### Ditambahkan
+- **Mode Aspri multi-nomor (`wa-aspri.json -> users`):** kini bisa mendaftarkan beberapa nomor WhatsApp sebagai pengguna Aspri langsung dari dashboard tanpa restart. Tiap nomor memiliki nama, panggilan/alias, status triage proaktif, dan jadwal briefing `HH:MM` sendiri, serta hanya memantau grup yang berisi nomornya. Non-owner tetap terisolasi tanpa akses server/memori owner (draf selalu mode copy-paste, tombol kartu & perintah DM `todo aku` / `reminder aku` khusus data miliknya sendiri).
 - **Jadwal briefing Aspri presisi menit (`HH:MM`):** `briefingHours` kini mendukung format `HH:MM` (mis. `8, 13:30, 17:45`) selain jam bulat `0–23`, langsung bisa diatur dari dashboard.
 
 ### Diubah

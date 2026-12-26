@@ -11,7 +11,7 @@ import {
 } from "../src/assistant/group-triage.ts";
 import { clearSttConfig, resolveSttConfig, saveSttConfig, sttReport, transcribeAudio } from "../src/assistant/stt.ts";
 import { AuthStore } from "../src/providers/auth-store.ts";
-import { effectiveWaAllowNumbers, effectiveWaAspri, groupOwnerAliases, parseAllowNumbers, parseBriefingSlots, readGroupMeta, readGroupSettings, readWaAllow, setGroupMeta, setGroupSetting, setWaAllow, setWaAspri } from "../src/wa-groups.ts";
+import { effectiveWaAllowNumbers, effectiveWaAspri, effectiveWaAspriProfiles, groupOwnerAliases, parseAllowNumbers, parseBriefingSlots, readGroupMeta, readGroupSettings, readWaAllow, setGroupMeta, setGroupSetting, setWaAllow, setWaAspri } from "../src/wa-groups.ts";
 import { WhatsApp, type WaSocket } from "../src/integrations/whatsapp.ts";
 import { Harness } from "../src/harness.ts";
 import { loadConfig } from "../src/config.ts";
@@ -602,5 +602,100 @@ describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-repl
     // tick berikutnya di 11:26 → idempoten, tidak kirim lagi
     await w.triageTick(at1126);
     expect(sent.filter((s) => s.text.includes("Briefing Grup"))).toHaveLength(1);
+  });
+
+  test("Multi-user Aspri: isolasi grup per nomor, jadwal briefing berbeda, tombol kartu & todo aku non-owner", async () => {
+    const { a, home } = makeAssistant(
+      (req) => {
+        const txt = String(req.messages[0]?.content ?? "");
+        if (txt.includes("Grup Khusus Kevin") && txt.includes("Kev")) {
+          return {
+            text: JSON.stringify({
+              needs_owner: [{ kind: "question", msg_id: "k1", sender: "Nizar", summary: "Tanya jadwal deploy ke Kevin", suggested_reply: "Siap, sore ini gua deploy." }],
+              owner_commitments: [{ msg_id: "k2", title: "Deploy modul baru", when_iso: null, quote: "nanti sore gua deploy" }],
+              owner_tasks: [],
+              decisions: [],
+            }),
+          };
+        }
+        return { text: JSON.stringify({ needs_owner: [], owner_commitments: [], owner_tasks: [], decisions: [{ msg_id: "e1", summary: "Keputusan grup Evan" }] }) };
+      },
+      { allowNumbers: ["628111"], triageEnabled: false, triageDebounceSec: 0, briefingHours: ["08:30"], groupQuietHours: [0, 0], aspriChannel: "whatsapp" },
+    );
+
+    setGroupSetting(home, G1, "observe");
+    setGroupSetting(home, G2, "observe");
+    setGroupMeta(home, G1, { alias: "Grup Rahasia Evan" });
+    setGroupMeta(home, G2, { alias: "Grup Khusus Kevin", allowApprovedSend: true });
+
+    // Tambah profil Aspri untuk Kevin (non-owner, jadwal briefing 09:15)
+    setWaAspri(home, {
+      user: { phone: "+62 899-9000", name: "Kevin", aliases: "Kev, Ketua", triageEnabled: true, briefingHours: "09:15" },
+    });
+    const profiles = effectiveWaAspriProfiles(a.cfg);
+    expect(profiles).toHaveLength(2);
+    expect(profiles[1]).toMatchObject({ phone: "628999000", name: "Kevin", aliases: ["Kev", "Ketua"], briefingHours: ["09:15"], isOwner: false });
+
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    w.sock = sock;
+    a.waNotifier = w;
+
+    const at0830 = Date.parse("2099-01-15T08:30:00+07:00");
+    const at0915 = Date.parse("2099-01-15T09:15:00+07:00");
+    // Evan ada di G1; Kevin hanya di G2 (tidak pernah ada di G1)
+    logGroupMessage(a.h.db, { gid: G1, id: "e1", at: at0830 - 60_000, user: "628111", name: "Evan", text: "keputusan internal G1" });
+    logGroupMessage(a.h.db, { gid: G2, id: "k1", at: at0915 - 120_000, user: "628333", name: "Nizar", text: "Kev kapan deploy?", senderJid: "628333@s.whatsapp.net" });
+    logGroupMessage(a.h.db, { gid: G2, id: "k2", at: at0915 - 60_000, user: "628999000", name: "Kevin", text: "nanti sore gua deploy", senderJid: "628999000@s.whatsapp.net" });
+
+    // 1) Jam 08:30 → hanya Owner (628111) dapat briefing; Kevin tidak dapat briefing di 08:30
+    await w.triageTick(at0830);
+    const ownerBr = sent.filter((s) => s.jid === "628111@s.whatsapp.net" && s.text.includes("Briefing Grup — 08:30"));
+    expect(ownerBr).toHaveLength(1);
+    expect(ownerBr[0]!.text).toContain("Grup Rahasia Evan");
+    expect(sent.filter((s) => s.jid === "628999000@s.whatsapp.net" && s.text.includes("Briefing Grup"))).toHaveLength(0);
+
+    // 2) Jam 09:15 → Kevin dapat alert (mode copy-paste meski G2 allowApprovedSend=true!), kartu todo, & briefing 09:15 HANYA dari G2 (bukan G1!)
+    sent.length = 0;
+    await w.triageTick(at0915);
+    const kevMsgs = sent.filter((s) => s.jid === "628999000@s.whatsapp.net");
+    const kevBr = kevMsgs.filter((s) => s.text.includes("Briefing Grup — 09:15"));
+    expect(kevBr).toHaveLength(1);
+    expect(kevBr[0]!.text).toContain("Grup Khusus Kevin");
+    expect(kevBr[0]!.text).not.toContain("Grup Rahasia Evan");
+    // non-owner draft tidak pernah menampilkan tombol "Kirim ke ..." (wajib copy-paste)
+    const kevDraft = kevMsgs.find((s) => s.text.includes("Saran draf balasan"));
+    expect(kevDraft?.text).toContain("Ambil teks siap salin");
+    expect(kevDraft?.text).not.toContain("Kirim ke Grup Khusus Kevin");
+
+    // 3) Kevin balas "1" pada kartu proposal todo di DM (walau bukan allowNumbers!) → tersimpan ke todo miliknya sendiri
+    const kevPropCard = kevMsgs.find((s) => s.text.includes("Deploy modul baru"));
+    expect(kevPropCard).toBeDefined();
+    // kirim kartu proposal sebagai pesan terakhir di chat Kevin lalu Kevin balas "1"
+    const kevChat = "wa:628999000@s.whatsapp.net";
+    // ambil ID proposal Kevin dari kv
+    const propRow = a.h.db.query("SELECT k, v FROM kv WHERE k LIKE 'waprop:%'").all() as { k: string; v: string }[];
+    const kevProp = propRow.map((r) => JSON.parse(r.v)).find((v) => v.ownerChatId === kevChat);
+    expect(kevProp).toBeDefined();
+    const resTodo = await a.action(kevChat, `gp:todo:${kevProp.id}`);
+    expect(resTodo).toContain("Disimpan sebagai todo");
+    // cek lewat DM "todo aku" dari Kevin → muncul todo miliknya, tidak bocor ke owner
+    sent.length = 0;
+    await w.handle({ key: { remoteJid: "628999000@s.whatsapp.net", fromMe: false, id: "dm_k1" }, pushName: "Kevin", message: { conversation: "todo aku" }, messageTimestamp: Math.floor(Date.now() / 1000) });
+    expect(sent.some((s) => s.jid === "628999000@s.whatsapp.net" && s.text.includes("Deploy modul baru"))).toBe(true);
+    expect(a.items.todos("open", { chat: OWNER_CHAT }).some((t) => t.title.includes("Deploy modul baru"))).toBe(false);
+
+    // 4) Non-owner tetap ditolak jika mencoba `gd:ok:` (kirim via bot ke grup)
+    const draftRow = a.h.db.query("SELECT v FROM kv WHERE k LIKE 'wadraft:%'").all() as { v: string }[];
+    const kevD = draftRow.map((r) => JSON.parse(r.v)).find((v) => v.ownerChatId === kevChat);
+    expect(kevD).toBeDefined();
+    expect(await a.action(kevChat, `gd:ok:${kevD.id}`)).toContain("hanya untuk pemilik");
+    // tapi `gd:copy:` untuk kartunya sendiri diizinkan!
+    expect(await a.action(kevChat, `gd:copy:${kevD.id}`)).toBe("Siap, sore ini gua deploy.");
+
+    // 5) Hapus profil Kevin
+    setWaAspri(home, { deleteUser: "628999000" });
+    expect(effectiveWaAspriProfiles(a.cfg)).toHaveLength(1);
   });
 });
