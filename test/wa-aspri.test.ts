@@ -344,8 +344,10 @@ describe("Sprint 2: 2-Tier Heuristic + Structured Triage, @lid, Edit/Revoke, 1-k
     const b1 = sent.filter((s) => s.text.includes("Briefing Grup"));
     expect(b1).toHaveLength(1);
     expect(b1[0]!.text).toContain("Klien Alpha");
-    expect(b1[0]!.text).toContain("1 keputusan");
-    expect(b1[0]!.text).toContain("1 menunggu kamu");
+    expect(b1[0]!.text).toContain("Keputusan:");
+    expect(b1[0]!.text).toContain("Rilis Jumat jam 15:00");
+    expect(b1[0]!.text).toContain("Butuh kamu");
+    expect(b1[0]!.text).toContain("Budi");
 
     // dipanggil ulang di jam yang sama → tidak kirim dua kali
     await w.triageTick(now + 60_000);
@@ -594,6 +596,7 @@ describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-repl
     const br = sent.filter((s) => s.text.includes("Briefing Grup"));
     expect(br).toHaveLength(1);
     expect(br[0]!.text).toContain("Briefing Grup — 11:25");
+    expect(br[0]!.text).toContain("Kirim revisi modul login");
     expect(br[0]!.text).toContain("Sepi: Grup Sepi");
 
     // tick berikutnya di 11:26 → idempoten, tidak kirim lagi

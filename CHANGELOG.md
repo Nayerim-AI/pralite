@@ -13,7 +13,7 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 - **Optimasi kualitas & anti-spam Mode Aspri WhatsApp:**
   - Menggabungkan chat beruntun dari pengirim/topik yang sama dalam 10 menit menjadi 1 kartu `needs_owner` (plus instruksi agar tidak mengirim alert jika pemilik sudah membalas di grup).
   - Dedup proposal `owner_commitments` & `owner_tasks` berdasarkan `msg_id` dalam satu batch maupun terhadap proposal pending (`waprop:*`), serta menyaring pengumuman aksi sesaat agar tidak membuat todo palsu.
-  - Merapikan briefing harian (grup tanpa pesan/temuan masuk baris *Sepi*, menghapus label hardcoded *"menunggu Sir"*, membersihkan tanda kutip nyasar di draf, serta mempersempit jendela cold-start triage dari 24 jam menjadi 2 jam).
+  - Merapikan briefing harian: menampilkan detail poin per grup aktif (Butuh kamu/ACC/Mendesak, Keputusan, dan Tugas/janji) yang diurutkan berdasarkan prioritas tanpa memotong kata di tengah kalimat, memisahkan ringkasan grup *Aman* & *Sepi* di bagian bawah, membersihkan tanda kutip nyasar di draf, serta mempersempit jendela cold-start triage dari 24 jam menjadi 2 jam.
 
 ## [0.20.0] — 2026-12-26
 
