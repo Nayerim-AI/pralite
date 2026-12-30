@@ -481,6 +481,7 @@ export function serve(h: Harness, port = h.cfg.port, hostname = h.cfg.gateway.ho
         const patch = body.clear ? null : {
           ...("alias" in body ? { alias: body.alias } : {}),
           ...("role" in body ? { role: body.role } : {}),
+          ...("aspriMode" in body ? { aspriMode: body.aspriMode } : {}),
           ...("ownerAliases" in body ? { ownerAliases: body.ownerAliases } : {}),
           ...("allowApprovedSend" in body ? { allowApprovedSend: !!body.allowApprovedSend } : {}),
           ...("botPrefix" in body ? { botPrefix: body.botPrefix } : {}),

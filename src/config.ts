@@ -94,6 +94,8 @@ export interface Config {
     aspriChannel?: "whatsapp" | "telegram" | "default";
     /** aktifkan mode Aspri proaktif (2-Tier Heuristic + Structured Triage + kartu janji/tugas) */
     triageEnabled?: boolean;
+    /** mode fast-alert DM: "off" (hanya rekap/briefing) | "escalate_only" (urgent/approval atau belum dibalas) | "all" */
+    fastAlertMode?: "off" | "escalate_only" | "all";
     /** debounce sliding window Tier 1 sebelum panggil Tier 2 (detik, default 90) */
     triageDebounceSec?: number;
     /** batas tunggu maksimum sejak sinyal pertama di grup ramai sebelum paksa Tier 2 (detik, default 300) */
@@ -234,7 +236,7 @@ export const DEFAULTS: Omit<Config, "workspace" | "dataDir" | "globalLookDir" | 
   gateway: { host: "127.0.0.1", allowedHosts: [] },
   discord: { allowUsers: [], notify: true },
   telegram: { allowUsers: [], allowChats: [], notifyLifecycle: true },
-  whatsapp: { allowNumbers: [], allowGroups: [], observeGroups: [], autoGroups: true, groupLogDays: 30, groupDigestPerDay: 20, groupAutoMin: 15, groupQuietMin: 45, groupAutoPerDay: 2, groupQuietHours: [22, 7], groupSummaryDays: 180, groupImagesPerDay: 30, groupVoicePerDay: 20, ownerAliases: [], ownerLids: [], aspriChannel: "whatsapp", triageEnabled: false, triageDebounceSec: 90, triageMaxWaitSec: 300, briefingHours: [], logAllGroups: true, groupActivePerDay: 150, enabled: true },
+  whatsapp: { allowNumbers: [], allowGroups: [], observeGroups: [], autoGroups: true, groupLogDays: 30, groupDigestPerDay: 20, groupAutoMin: 15, groupQuietMin: 45, groupAutoPerDay: 2, groupQuietHours: [22, 7], groupSummaryDays: 180, groupImagesPerDay: 30, groupVoicePerDay: 20, ownerAliases: [], ownerLids: [], aspriChannel: "whatsapp", triageEnabled: false, fastAlertMode: "escalate_only", triageDebounceSec: 90, triageMaxWaitSec: 300, briefingHours: [], logAllGroups: true, groupActivePerDay: 150, enabled: true },
   assistant: { profile: "asisten", idleResetMin: 180, dailyResetHour: 4, maxMessages: 40, confirmDelegation: true, hostWorkers: true, recapDay: 0, recapHour: 19, nagEveryMin: 10, nagMax: 3 },
   pricing: DEFAULT_PRICING,
   provider: {

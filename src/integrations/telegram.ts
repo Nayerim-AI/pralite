@@ -86,6 +86,9 @@ export class Telegram implements Notifier {
   }
 
   private bot?: string;
+  private startupTimers: ReturnType<typeof setTimeout>[] = [];
+  /** jeda retry startup (ms) bila getMe / setMyCommands gagal saat boot sebelum NTP sync */
+  startupRetryDelaysMs = [5_000, 15_000, 30_000, 60_000];
 
   /** notifier sebelumnya (konsol) — untuk chat non-Telegram seperti "cli" */
   private fallback?: Notifier;
@@ -93,15 +96,42 @@ export class Telegram implements Notifier {
   start() {
     if (this.a.notifier !== this) this.fallback = this.a.notifier;
     this.a.notifier = this;
-    void this.api("getMe", {})
-      .then((me) => {
-        this.bot = me?.username ? `@${me.username}` : undefined;
-        setChannelState(this.a.h.db, "telegram", { status: "online", bot: this.bot });
-        try { this.onOnline?.(); } catch {}
-      })
-      .catch(() => {});
-    void this.registerCommands().catch((e) => this.a.h.bus.emit("telegram.error", {}, { error: `setMyCommands: ${e?.message ?? e}` }));
+    void this.initBotWithRetry(0);
+    void this.registerCommandsWithRetry(0);
     void this.loop();
+  }
+
+  private scheduleStartup(fn: () => void, ms: number) {
+    if (this.stopped) return;
+    const t = setTimeout(() => {
+      this.startupTimers = this.startupTimers.filter((x) => x !== t);
+      if (!this.stopped) fn();
+    }, ms);
+    (t as any).unref?.();
+    this.startupTimers.push(t);
+  }
+
+  private async initBotWithRetry(attempt: number) {
+    try {
+      const me = await this.api("getMe", {});
+      if (this.stopped) return;
+      this.bot = me?.username ? `@${me.username}` : undefined;
+      setChannelState(this.a.h.db, "telegram", { status: "online", bot: this.bot });
+      try { this.onOnline?.(); } catch {}
+    } catch {
+      const delay = this.startupRetryDelaysMs[attempt];
+      if (delay !== undefined && !this.stopped) this.scheduleStartup(() => void this.initBotWithRetry(attempt + 1), delay);
+    }
+  }
+
+  private async registerCommandsWithRetry(attempt: number) {
+    try {
+      await this.registerCommands();
+    } catch (e: any) {
+      this.a.h.bus.emit("telegram.error", {}, { error: `setMyCommands: ${e?.message ?? e}` });
+      const delay = this.startupRetryDelaysMs[attempt];
+      if (delay !== undefined && !this.stopped) this.scheduleStartup(() => void this.registerCommandsWithRetry(attempt + 1), delay);
+    }
   }
 
   /**
@@ -118,6 +148,8 @@ export class Telegram implements Notifier {
   stop() {
     this.stopped = true;
     this.poll?.abort();
+    for (const t of this.startupTimers) clearTimeout(t);
+    this.startupTimers = [];
     for (const { timer } of this.typing.values()) clearInterval(timer);
     this.typing.clear();
     setChannelState(this.a.h.db, "telegram", { status: "stopped", bot: this.bot });

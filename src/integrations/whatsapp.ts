@@ -13,7 +13,7 @@
  *   Pilihan hanya berlaku untuk pesan bot terakhir di chat itu.
  * - Koneksi putus → sambung ulang otomatis (backoff); logout dari HP → berhenti, status channel error.
  */
-import { effectiveWaAllowNumbers, effectiveWaAspri, effectiveWaAspriProfiles, groupOwnerAliases, readGroupMeta, readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
+import { effectiveWaAllowNumbers, effectiveWaAspri, effectiveWaAspriProfiles, findAspriUser, groupOwnerAliases, primaryOwnerPhone, readGroupMeta, readGroupSettings, readWaLimits, type GroupSetting } from "../wa-groups.ts";
 import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Assistant, Button } from "../assistant/assistant.ts";
@@ -25,7 +25,7 @@ import { isImageMime, MAX_IMAGE_BYTES, saveImage, type ImageRef } from "../assis
 import { getVoiceCache, MAX_VOICE_BYTES, resolveSttConfig, setVoiceCache, transcribeAudio, voiceHash } from "../assistant/stt.ts";
 import {
   aspriChatId, aspriChatIdFor, deliverTriageOutcome, detectFastTrackSignals, getPendingTriage, getTriageCursor, maybeSendExecutiveBriefing,
-  pruneTempKv, resolveOwnerIds, resolveUserIds, runGroupTriage, setPendingTriage, setTriageCursor, type GroupDraft,
+  pruneTempKv, readBriefingBuffer, resolveOwnerIds, resolveUserIds, runGroupTriage, setPendingTriage, setTriageCursor, type GroupDraft,
 } from "../assistant/group-triage.ts";
 import {
   autoReason, autoUsed, countAuto, countDigest, DEFAULT_DIGEST_PER_DAY, DEFAULT_LOG_DAYS, DEFAULT_SUMMARY_DAYS, deleteGroupMessage, deleteUserLog,
@@ -35,7 +35,7 @@ import {
   isBotEcho,
   ECHO_MARK,
 } from "../assistant/group-log.ts";
-import { lastBoundary } from "../time.ts";
+import { isoLocal, lastBoundary } from "../time.ts";
 
 export const waDir = (cfg: Pick<Config, "homeDir">) => join(cfg.homeDir, "whatsapp");
 export const waAuthDir = (cfg: Pick<Config, "homeDir">) => join(waDir(cfg), "auth");
@@ -210,7 +210,7 @@ const IGNORED_WA_KEYS = new Set([
   "protocolMessage", "reactionMessage", "encReactionMessage", "senderKeyDistributionMessage",
   "messageContextInfo", "pollUpdateMessage", "pinInChatMessage", "keepInChatMessage",
   "albumMessage", "encEventResponseMessage", "eventResponseMessage", "fastRatchetKeySenderKeyDistributionMessage",
-  "secretEncryptedMessage",
+  "secretEncryptedMessage", "messageHistoryBundle", "messageHistoryNotice",
 ]);
 
 /** jenis pesan non-teks yang belum didukung (untuk balasan sopan) */
@@ -293,6 +293,10 @@ const CTX_MAX_MSGS = 15;
 const CTX_MAX_CHARS = 1500;
 /** cek kiriman otomatis (rangkuman/alert grup) & rangkuman harian tiap sekian ms */
 const AUTO_TICK_MS = 5 * 60_000;
+/** jeda diam bot di DM setelah pemilik mengetik manual dari HP akun WA bot (10 menit) */
+const MANUAL_TAKEOVER_MS = 10 * 60_000;
+/** anggap user sedang aktif di grup jika baru bicara dalam 10 menit terakhir */
+const OWNER_ACTIVE_WINDOW_MS = 10 * 60_000;
 /** cek Tier 1 Heuristic Gate & sliding debounce mode Aspri tiap 60 detik (0 token) */
 const TRIAGE_TICK_MS = 60_000;
 
@@ -303,6 +307,12 @@ export class WhatsApp {
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private sendChain: Promise<unknown> = Promise.resolve();
   private seen = new Set<string>();
+  /** ID pesan keluar yang dikirim oleh bot (untuk membedakan dari chat manual via HP akun bot) */
+  private sentByBotIds = new Set<string>();
+  /** ID pesan manual yang diketik pemilik dari HP akun WA bot */
+  private manualMsgIds = new Set<string>();
+  /** chatId DM → timestamp berakhirnya cooldown diam pasca chat manual */
+  private manualTakeoverUntil = new Map<string, number>();
   private bot?: string;
   private groupNames = new Map<string, string>();
   /** anggota grup (semua ID angka: nomor & LID) dari metadata + pesan yang terlihat */
@@ -825,7 +835,7 @@ export class WhatsApp {
           ...(m.pushName ? { name: String(m.pushName).slice(0, 40) } : {}),
         });
       } else if (m.message && !messageText(m) && !unsupportedKind(m)) {
-        const unknown = Object.keys(unwrap(m.message) ?? {}).filter((k) => !IGNORED_WA_KEYS.has(k));
+        const unknown = Object.keys(unwrap(m.message) ?? {}).filter((k) => !IGNORED_WA_KEYS.has(k) && k !== "extendedTextMessage" && k !== "conversation");
         if (unknown.length) this.a.h.bus.emit("whatsapp.error", {}, { error: `tipe pesan grup tidak dikenali: ${unknown.join(",")}`, group: gid, id: key.id });
       }
       try { this.logIncoming(gid, m, allowed); } catch (e: any) { this.a.h.bus.emit("whatsapp.error", {}, { error: `catatan grup: ${e?.message ?? e}` }); }
@@ -1015,9 +1025,10 @@ export class WhatsApp {
       if (!sock) throw new Error("WhatsApp belum tersambung");
       const buf = readFileSync(path);
       const cap = caption ? waFormat(caption).slice(0, 1000) : undefined;
-      await sock.sendMessage(jid, mime
+      const sent = await sock.sendMessage(jid, mime
         ? { image: buf, mimetype: mime, ...(cap ? { caption: cap } : {}) }
-        : { document: buf, fileName: path.split("/").pop() || "file", mimetype: "application/octet-stream", ...(cap ? { caption: cap } : {}) });
+        : { document: buf, fileName: path.split("/").pop() || "file", mimetype: "application/octet-stream", ...(cap ? { caption: cap } : {}) }) as any;
+      this.trackBotSentId(sent?.key?.id);
       if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
     });
     this.sendChain = p.catch(() => {});
@@ -1095,18 +1106,68 @@ export class WhatsApp {
     return [...ids];
   }
 
+  /** catat ID pesan yang dikirim oleh bot agar tidak dikira chat manual `fromMe` */
+  private trackBotSentId(id?: string | null) {
+    if (!id) return;
+    this.sentByBotIds.add(id);
+    if (this.sentByBotIds.size > 1000) this.sentByBotIds.delete(this.sentByBotIds.values().next().value!);
+  }
+
   /** grup yang dilayani dan berisi orang ini (dari daftar anggota, atau pernah bicara di catatan grup) */
   async groupsOf(ids: string[]): Promise<{ gid: string; subject: string }[]> {
     const db = this.a.h.db;
     const gids = new Set<string>();
     for (const [gid, info] of this.groupInfo) if (ids.some((u) => info.members.has(u))) gids.add(gid);
-    for (const g of loggedGroups(db)) if (!gids.has(g.gid) && lastSpoke(db, g.gid, ids)) gids.add(g.gid);
+    for (const g of loggedGroups(db)) {
+      if (gids.has(g.gid)) continue;
+      // jika metadata grup sudah diketahui & berisi daftar anggota resmi, jangan fallback ke log lama yang mungkin basi
+      const info = this.groupInfo.get(g.gid);
+      if (info && info.members.size > 0) continue;
+      if (lastSpoke(db, g.gid, ids)) gids.add(g.gid);
+    }
     const out: { gid: string; subject: string }[] = [];
     for (const gid of gids) {
       if (!(await this.groupMode(gid))) continue;
       out.push({ gid, subject: this.groupNames.get(gid) || groupSubject(db, gid) || `grup ${gid.split("@")[0].slice(-6)}` });
     }
     return out;
+  }
+
+  /** Notifier: daftar GID grup yang boleh diakses oleh pemanggil `chatId` (isolasi antar-user di tool group_*) */
+  async allowedGroupsForChat(chatId: string): Promise<string[] | null> {
+    if (!chatId) return null;
+    const db = this.a.h.db;
+    if (chatId.startsWith("wa:") && !chatId.endsWith("@g.us")) {
+      const raw = chatId.slice(3).split("@")[0]?.replace(/\D/g, "");
+      if (!raw) return [];
+      const aspri = this.a.aspriProfileForChat(chatId);
+      const seeds = aspri
+        ? [aspri.phone, raw, ...(aspri.isOwner ? (this.a.cfg.whatsapp.ownerLids ?? []) : [])]
+        : [raw];
+      const ids = resolveUserIds(db, this.expand(seeds));
+      return (await this.groupsOf(ids)).map((g) => g.gid);
+    }
+    // Telegram / web / cli → Owner utama: tetap dibatasi ke grup tempat nomor Owner utama berada (bila nomor dikonfigurasi)
+    const primary = primaryOwnerPhone(this.a.cfg);
+    if (!primary) return null;
+    const ids = resolveUserIds(db, this.expand([primary, ...(this.a.cfg.whatsapp.ownerLids ?? [])]));
+    if (!ids.length) return null;
+    return (await this.groupsOf(ids)).map((g) => g.gid);
+  }
+
+  /** Notifier: daftar nama anggota grup yang dikenal (untuk konteks triage/briefing agar tahu anggota vs pihak luar) */
+  groupRosterNames(gid: string): string[] {
+    const db = this.a.h.db;
+    const names = new Set<string>();
+    const me = new Set(this.myIds());
+    for (const [u, v] of Object.entries(this.members(gid))) {
+      if (!me.has(u) && v.name?.trim()) names.add(v.name.trim());
+    }
+    try {
+      const rows = db.query("SELECT DISTINCT user, name FROM group_log WHERE gid=? AND name IS NOT NULL AND user!='bot' LIMIT 100").all(gid) as { user: string; name: string }[];
+      for (const r of rows) if (!me.has(r.user) && r.name?.trim()) names.add(r.name.trim());
+    } catch {}
+    return [...names].slice(0, 40);
   }
 
   /**
@@ -1410,18 +1471,22 @@ export class WhatsApp {
       for (const profile of profiles) {
         const userChat = aspriChatIdFor(this.a, profile);
         const isPrimary = profile.isOwner && !profile.scope;
+        // Owner utama HANYA memakai nomornya sendiri + ownerLids (TIDAK menyedot nomor user Aspri lain dari wa-allow.json)
+        const primarySeeds = [profile.phone, ...(cfg.ownerLids ?? [])].filter(Boolean);
         const userIds = isPrimary
-          ? resolveOwnerIds(db, this.a.cfg, this.expand([...digitsSet(this.allowNumbers())]))
+          ? resolveUserIds(db, this.expand(primarySeeds))
           : resolveUserIds(db, this.expand([profile.phone]));
         if (!userChat || !userIds.length) continue;
 
-        // owner utama memantau semua grup yang dilayani; profil tambahan hanya grup yang berisi nomornya
-        const userGids = isPrimary
-          ? servedGids
-          : (await this.groupsOf(userIds)).map((g) => g.gid);
+        // Baik owner utama maupun profil tambahan HANYA memantau grup yang berisi nomornya sendiri (isolasi penuh)
+        const metaAll = readGroupMeta(this.a.cfg.homeDir);
+        const userGids = (await this.groupsOf(userIds))
+          .map((g) => g.gid)
+          .filter((gid) => (metaAll[gid]?.aspriMode ?? "work") !== "off");
         if (!userGids.length) continue;
 
         const scope = profile.scope;
+        const dayKey = isoLocal(at, this.a.tz).slice(0, 10);
         const userNames = [
           ...(profile.name ? [profile.name] : []),
           ...knownNames(db, userIds),
@@ -1429,6 +1494,7 @@ export class WhatsApp {
 
         if (profile.triageEnabled) {
           for (const gid of userGids) {
+            const gMeta = metaAll[gid];
             const aliases = isPrimary ? groupOwnerAliases(this.a.cfg, gid) : profile.aliases;
             // cold-start (belum ada cursor): lihat 2 jam terakhir saja agar tidak membanjiri alert dari obrolan kemarin
             const cursor = getTriageCursor(db, gid, scope) || at - 2 * 3600_000;
@@ -1463,9 +1529,11 @@ export class WhatsApp {
               setPendingTriage(db, gid, null, scope);
               continue;
             }
-            const ctxRows = groupLog(db, gid, Math.max(0, cursor - 2 * 3600_000), cursor, 5);
+            const ctxRows = groupLog(db, gid, Math.max(0, cursor - 2 * 3600_000), cursor, 20);
+            const roster = this.groupRosterNames(gid);
+            const openNeeds = readBriefingBuffer(db, gid, dayKey, scope)?.needsOwner ?? [];
             try {
-              const res = await runGroupTriage(this.a, { gid, newRows: latest, contextRows: ctxRows, ownerIds: userIds, aliases, ownerLabel: profile.name, at });
+              const res = await runGroupTriage(this.a, { gid, newRows: latest, contextRows: ctxRows, ownerIds: userIds, aliases, ownerLabel: profile.name, roster, openNeeds, at });
               if (!res) {
                 const retries = (pending?.retries ?? 0) + 1;
                 if (retries >= 2) {
@@ -1477,8 +1545,12 @@ export class WhatsApp {
                 continue;
               }
               const hasUrgent = res.needs_owner.some((n) => n.kind === "urgent");
+              const lastOwnerAt = lastSpoke(db, gid, userIds) ?? 0;
+              const ownerActiveRecently = lastOwnerAt > 0 && at - lastOwnerAt <= OWNER_ACTIVE_WINDOW_MS;
+              const effectiveFastMode = gMeta?.aspriMode === "casual" ? "off" : profile.fastAlertMode;
               await deliverTriageOutcome(this.a, {
                 gid, rows: latest, result: res, ownerChat: userChat, sendAlerts: !quiet || hasUrgent,
+                fastAlertMode: effectiveFastMode, ownerActiveRecently, roster,
                 scope, allowApprovedSend: profile.isOwner, at,
               });
               setTriageCursor(db, gid, latest[latest.length - 1]!.at, scope);
@@ -1494,7 +1566,9 @@ export class WhatsApp {
             gids: userGids, ownerIds: userIds, ownerChat: userChat,
             scope, briefingHours: profile.briefingHours,
             aliases: isPrimary ? undefined : profile.aliases,
-            ownerLabel: profile.name, at,
+            ownerLabel: profile.name,
+            rosterOf: (g) => this.groupRosterNames(g),
+            at,
           }).catch(err);
         }
       }
@@ -1533,6 +1607,7 @@ export class WhatsApp {
       let last: any;
       for (const [i, part] of waChunks(body).entries()) {
         last = await sock.sendMessage(gid, mentions?.length ? { text: part, mentions } : { text: part }, i === 0 && quoted ? { quoted } : undefined);
+        this.trackBotSentId(last?.key?.id);
         if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
       }
       const id = last?.key?.id;
@@ -1571,6 +1646,7 @@ export class WhatsApp {
       let last: any;
       for (const [i, part] of waChunks(body).entries()) {
         last = await sock.sendMessage(jid, mentions?.length ? { text: part, mentions } : { text: part }, i === 0 && quoted ? { quoted } : undefined);
+        this.trackBotSentId(last?.key?.id);
         if (this.sendGapMs) await Bun.sleep(this.sendGapMs);
       }
       // pilihan juga diingat per pesan → reply ke pesan lama yang bertombol tetap bisa dipakai
@@ -1623,7 +1699,25 @@ export class WhatsApp {
   async handle(m: any) {
     const key = m?.key ?? {};
     const group = isGroupJid(key.remoteJid);
-    if (key.fromMe || (!group && !isPersonalJid(key.remoteJid))) return;
+    // deteksi pesan manual dari HP akun WA bot (fromMe yang ID-nya bukan dikirim bot) → cegah bot menyela
+    if (key.fromMe) {
+      if (!group && isPersonalJid(key.remoteJid) && key.id && !this.sentByBotIds.has(key.id)) {
+        const jid = canonicalJid(key);
+        if (jid) {
+          const chatId = `wa:${jid}`;
+          const ts = Number(m.messageTimestamp ?? 0) * 1000 || Date.now();
+          this.manualMsgIds.add(key.id);
+          if (this.manualMsgIds.size > 500) this.manualMsgIds.delete(this.manualMsgIds.values().next().value!);
+          // cooldown 10 menit khusus DM ke pihak lain (bukan chat pemilik utama sendiri agar sync perangkat tidak membisukan owner)
+          const peer = jid.split("@")[0]?.replace(/\D/g, "") ?? "";
+          if (peer && peer !== primaryOwnerPhone(this.a.cfg)) {
+            this.manualTakeoverUntil.set(chatId, ts + MANUAL_TAKEOVER_MS);
+          }
+        }
+      }
+      return;
+    }
+    if (!group && !isPersonalJid(key.remoteJid)) return;
     if (key.id) {
       if (this.seen.has(key.id)) return;
       this.seen.add(key.id);
@@ -1632,7 +1726,10 @@ export class WhatsApp {
     const ts = Number(m.messageTimestamp ?? 0) * 1000;
     if (ts && Date.now() - ts > MAX_AGE_MS) return;
     if (group) return this.handleGroup(m);
-    if (!waAllowed(this.allowNumbers(), key)) {
+    const isAllowListed = waAllowed(this.allowNumbers(), key);
+    const dmIds = this.expand(await this.senderIds(key));
+    const aspriUser = findAspriUser(this.a.cfg, dmIds);
+    if (!isAllowListed && !aspriUser) {
       // anggota grup yang dilayani (nomornya tidak terdaftar) → mode terbatas: hanya rangkuman grup
       if (await this.memberDigest(m)) return;
       const who = [key.remoteJid, key.remoteJidAlt].map(parseJid).filter(Boolean).map((j) => j!.user).join(" / ");
@@ -1654,7 +1751,7 @@ export class WhatsApp {
       return;
     }
     if (!text) text = "(mengirim gambar)";
-    // balasan untuk pilihan bernomor dari pesan bot terakhir
+    // balasan untuk pilihan bernomor dari pesan bot terakhir (selalu diproses meski sedang cooldown manual)
     const qOpts = this.quotedButtons(chatId, m);
     const opts = qOpts.length ? qOpts : this.pendingButtons(chatId);
     const picked = opts.length ? pickButton(text, opts) : undefined;
@@ -1671,6 +1768,32 @@ export class WhatsApp {
     if (cmd) {
       const reply = await this.command(chatId, cmd[1].toLowerCase());
       if (reply !== undefined) return this.send(chatId, reply);
+    }
+    // anti-nyamber: jika user me-reply pesan manual pemilik atau masih dalam cooldown chat manual → bot diam
+    const qId = quotedOf(m)?.id;
+    const takeoverUntil = this.manualTakeoverUntil.get(chatId) ?? 0;
+    const nowMs = ts || Date.now();
+    if (qId && this.manualMsgIds.has(qId)) {
+      const peer = jid.split("@")[0]?.replace(/\D/g, "") ?? "";
+      if (peer && peer !== primaryOwnerPhone(this.a.cfg)) {
+        this.manualTakeoverUntil.set(chatId, nowMs + 5 * 60_000);
+      }
+      return;
+    }
+    if (takeoverUntil > nowMs && !cmd) {
+      return;
+    }
+    // shortcut cepat (0 token) "todo aku" / "reminder aku" untuk user Aspri sekunder
+    if (this.a.isSecondaryAspriChat(chatId) && /^(todo|tugas|reminder|pengingat|jadwal)\s+(aku|saya|gua|gue|ku)\W*$/i.test(text.trim())) {
+      const todos = this.a.items.todos("open", { chat: chatId });
+      const rems = this.a.items.reminders({ scope: { chat: chatId } });
+      const lines: string[] = [];
+      if (rems.length) lines.push("**Reminder aktif:**", ...rems.slice(0, 15).map((r) => `• ${r.title}${r.due_at ? ` — ${this.a.fmt(r.due_at)}` : ""}`));
+      if (todos.length) {
+        if (lines.length) lines.push("");
+        lines.push("**Todo terbuka:**", ...todos.slice(0, 15).map((t) => `• ${t.title}${t.tags ? ` _(${t.tags})_` : ""}`));
+      }
+      return this.send(chatId, lines.length ? lines.join("\n") : "Belum ada todo atau reminder pribadi yang tersimpan buat kamu.");
     }
     text = `${this.formatQuoted(m, this.myIds())}${text}`;
     await this.typing(jid, async () => {
@@ -1718,11 +1841,11 @@ export class WhatsApp {
       case "today": {
         const { lastBoundary, fmtLocal } = await import("../time.ts");
         const start = lastBoundary(Date.now(), a.tz, 0);
-        const list = a.items.reminders({ from: start, to: start + 864e5, scope: "private" });
+        const list = a.items.reminders({ from: start, to: start + 864e5, scope: a.chatItemScope(chatId) });
         return list.length ? `📅 Hari ini:\n${list.map((r) => `• ${fmtLocal(r.due_at!, a.tz, false)} ${r.title}`).join("\n")}` : "📅 Tidak ada reminder hari ini.";
       }
       case "todo": {
-        const list = a.items.todos("open", "private");
+        const list = a.items.todos("open", a.chatItemScope(chatId));
         return list.length ? `📋 Todo:\n${list.map((t) => `• ${t.title}${t.progress ? ` (${t.progress})` : ""}`).join("\n")}` : "📋 Todo kosong.";
       }
     }

@@ -7,8 +7,18 @@ perubahan yang tidak kompatibel — selalu baca bagian **Perlu diperhatikan saat
 ## [Belum dirilis]
 
 ### Ditambahkan
+- **Mode Aspri v2 (Follow-Up First, Self-Service, & Isolasi Ketat):**
+  - **Mode fast-alert (`fastAlertMode`: `off` / `escalate_only` / `all`) & peran grup (`aspriMode`: `work` / `casual` / `off`):** atur langsung dari dashboard maupun lewat chat (tool `aspri_settings`) agar user bisa mematikan notif `@mention` yang dobel dengan WhatsApp dan fokus pada rekap follow-up saja.
+  - **Sintesis Briefing 3 Status (🔴 Belum di-follow up · 🟡 Sedang jalan / delegasi · 🟢 Sudah beres) + Carryover Lintas Hari:** briefing harian disintesis 1× oleh model dengan bahasa langsung ("kamu"), daftar anggota grup (`roster`) untuk membedakan staf internal vs vendor/pihak luar (`(luar grup)`), auto-resolve pertanyaan yang sudah dijawab (`resolved_msg_ids`), dan pelacakan item terbuka dari hari kemarin.
+  - **Sandbox DM terisolasi untuk user Aspri (`wa-aspri.json -> users`):** user Aspri tambahan bisa chat langsung, minta rekap grupnya, balas kartu 1-klik, dan ubah setelan Aspri-nya sendiri lewat chat tanpa perlu masuk `wa-allow.json`, dengan memori pribadi (`USER.md`), `search_history`, `items`, dan akses `group_digest`/`group_search`/`group_draft_send` yang 100% terisolasi hanya ke grup miliknya sendiri.
+  - **Anti-nyamber pesan manual (`fromMe`):** saat pemilik mengetik manual dari HP akun WhatsApp bot di DM, bot mendeteksi pesan manual tersebut dan tidak menyela ketika lawan bicara membalasnya.
 - **Mode Aspri multi-nomor (`wa-aspri.json -> users`):** kini bisa mendaftarkan beberapa nomor WhatsApp sebagai pengguna Aspri langsung dari dashboard tanpa restart. Tiap nomor memiliki nama, panggilan/alias, status triage proaktif, dan jadwal briefing `HH:MM` sendiri, serta hanya memantau grup yang berisi nomornya. Non-owner tetap terisolasi tanpa akses server/memori owner (draf selalu mode copy-paste, tombol kartu & perintah DM `todo aku` / `reminder aku` khusus data miliknya sendiri).
 - **Jadwal briefing Aspri presisi menit (`HH:MM`):** `briefingHours` kini mendukung format `HH:MM` (mis. `8, 13:30, 17:45`) selain jam bulat `0–23`, langsung bisa diatur dari dashboard.
+
+### Diperbaiki
+- **Isolasi grup & identitas Owner utama di Mode Aspri:** profil Owner utama kini hanya memakai nomornya sendiri (`allowNumbers[0]` + `ownerLids`) dan hanya memantau grup tempat nomornya terdaftar (`groupsOf`), sehingga tidak lagi menerima alert/briefing dari grup milik user Aspri lain dan mencegah panggilan triage dobel.
+- **Judul kartu proposal tidak terpotong di tengah kata & tidak dobel PIC:** menggunakan pemotongan di batas kata (`clipWords`) tanpa mengulang `[PIC]` jika judul sudah menyebut nama PIC, serta deteksi burst multi-bubble (2 menit) di Tier 1 Heuristic Gate.
+- **False-positive `whatsapp.error` & retry startup Telegram:** mengabaikan `messageHistoryBundle`, `messageHistoryNotice`, dan `extendedTextMessage` kosong agar tidak memicu error palsu, serta menambahkan retry otomatis dengan backoff untuk `getMe` / `setMyCommands` Telegram saat boot sebelum jam NTP tersinkron.
 
 ### Diubah
 - **Optimasi kualitas & anti-spam Mode Aspri WhatsApp:**

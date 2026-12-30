@@ -16,8 +16,8 @@ import { inScope, isSharedChat, isUserSpaceChat, noteImages, planReminder, previ
 import { imageById } from "./media.ts";
 import { groupMemory, groupMemoryAdd, groupMemoryRemove, groupMemoryReplace } from "./group-memory.ts";
 import { groupAsk, groupDigest, groupDigestAll, groupDisplayName, groupSearch, groupSubject, loggedGroups, parseRange } from "./group-log.ts";
-import { isOwnerChat, resolveOwnerIds, saveDraft } from "./group-triage.ts";
-import { readGroupMeta } from "../wa-groups.ts";
+import { isOwnerChat, resolveOwnerIds, resolveUserIds, saveDraft } from "./group-triage.ts";
+import { effectiveWaAspri, primaryOwnerPhone, readGroupMeta, setWaAspri } from "../wa-groups.ts";
 import { listWorkspaces } from "./workspaces.ts";
 import { DELEGATION_TOOLS, type DelegationScope } from "../profiles.ts";
 import { CHECK_TOPICS, serverCheck } from "./server-check.ts";
@@ -169,10 +169,9 @@ const reminderTools: Tool[] = [
   },
 ];
 
-/** lingkup item untuk chat ini: chat bersama (grup) hanya melihat itemnya sendiri; chat pemilik tanpa item grup */
+/** lingkup item untuk chat ini: chat bersama (grup), user web, & user Aspri sekunder hanya melihat itemnya sendiri; chat pemilik tanpa item grup */
 function itemScope(ctx: Ctx): ItemScope {
-  if (!ctx.chatId) return undefined;
-  return ctx.assistant.profile(ctx.chatId).shared || isSharedChat(ctx.chatId) || isUserSpaceChat(ctx.chatId) ? { chat: ctx.chatId } : "private";
+  return ctx.assistant.chatItemScope(ctx.chatId);
 }
 /** item dengan id, ditolak kalau di luar lingkup chat ini (grup tidak bisa menyentuh item pemilik, dan sebaliknya) */
 function owned(ctx: Ctx, id: string, kind?: Item["kind"]): Item {
@@ -339,11 +338,13 @@ const noteTools: Tool[] = [
       const own = shared && /^wa:[\w.-]+@g\.us$/.test(ctx.chatId!) ? ctx.chatId!.slice(3) : undefined;
       if (shared && !own) throw new Error("rangkuman grup hanya lewat chat pribadi pemilik atau di grup WhatsApp itu sendiri");
       const metaAll = readGroupMeta(A.cfg.homeDir);
+      const allowedList = !own && ctx.chatId ? await A.waNotifier?.allowedGroupsForChat?.(ctx.chatId) : null;
+      const allowedSet = Array.isArray(allowedList) ? new Set(allowedList) : null;
       const groups = loggedGroups(db)
         .map((g) => ({ ...g, subject: groupSubject(db, g.gid) || g.gid, alias: metaAll[g.gid]?.alias ?? "", role: metaAll[g.gid]?.role ?? "" }))
-        .filter((g) => !own || g.gid === own);
+        .filter((g) => (own ? g.gid === own : (!allowedSet || allowedSet.has(g.gid))));
       if (own && !groups.length) return "Belum ada catatan obrolan di grup ini.";
-      if (!groups.length) return "Belum ada catatan obrolan grup (bot belum ada di grup yang dilayani, atau grupnya belum ramai).";
+      if (!groups.length) return "Belum ada catatan obrolan grup yang bisa diakses di akun ini (bot belum ada di grupmu, atau grupnya belum ramai).";
       const at = Date.now();
       let since: number | undefined;
       if (a.since) {
@@ -351,10 +352,15 @@ const noteTools: Tool[] = [
         since = hasOffset(s) ? Date.parse(s) : parseRange(s, at, lastBoundary(at, A.tz, 0));
         if (since === undefined || !Number.isFinite(since)) throw new Error(`since "${s}" tidak dikenali — pakai ISO dengan offset atau 3h / 1d / hari ini / kemarin`);
       }
+      const callerAspri = !own ? A.aspriProfileForChat(ctx.chatId) : null;
+      const callerIds = callerAspri
+        ? resolveUserIds(db, [callerAspri.phone, ...(callerAspri.isOwner ? (A.cfg.whatsapp.ownerLids ?? []) : [])])
+        : resolveOwnerIds(db, A.cfg);
+      const callerWho = callerAspri && !callerAspri.isOwner ? callerAspri.phone : "owner";
+      const callerName = callerAspri?.name || "pemilik";
       const q = String(a.group ?? "").trim().toLowerCase();
       if (!own && (q === "all" || q === "semua" || q === "*")) {
-        const ids = resolveOwnerIds(db, A.cfg);
-        return groupDigestAll(A, { gids: groups.map((g) => g.gid), ids, who: "owner", name: "pemilik", since, at });
+        return groupDigestAll(A, { gids: groups.map((g) => g.gid), ids: callerIds, who: callerWho, name: callerName, since, at });
       }
       const hits = own
         ? groups
@@ -374,34 +380,40 @@ const noteTools: Tool[] = [
         if (String(a.question ?? "").trim()) return groupAsk(A, { gid: g.gid, subject: label, question: String(a.question), ids: [], name: "anggota grup" });
         return groupDigest(A, { gid: g.gid, subject: label, ids: [], who: "group", since });
       }
-      const ids = resolveOwnerIds(db, A.cfg);
-      if (String(a.question ?? "").trim()) return groupAsk(A, { gid: g.gid, subject: label, question: String(a.question), ids, name: "pemilik" });
-      return groupDigest(A, { gid: g.gid, subject: label, ids, who: "owner", since });
+      if (String(a.question ?? "").trim()) return groupAsk(A, { gid: g.gid, subject: label, question: String(a.question), ids: callerIds, name: callerName });
+      return groupDigest(A, { gid: g.gid, subject: label, ids: callerIds, who: callerWho, since });
     },
   },
   {
     def: {
       name: "group_search",
       description:
-        "Cari pesan, keputusan, atau konteks lintas SEMUA grup WhatsApp (atau grup tertentu) berdasarkan kata kunci. Khusus chat pribadi pemilik — pakai untuk melacak topik lintas grup atau mengambil konteks sebelum koordinasi ke grup sebelah.",
+        "Cari pesan, keputusan, atau konteks lintas grup WhatsApp yang diikuti user (atau grup tertentu) berdasarkan kata kunci. Khusus chat pribadi.",
       parameters: obj({
         query: str("kata kunci pencarian (mis. 'revisi login', 'invoice', 'Andi')"),
         group: str("opsional: batasi ke nama/alias/ID grup tertentu"),
         days: num("opsional: rentang hari ke belakang (default 30, maks 180)"),
       }, ["query"]),
     },
-    run(a, ctx: Ctx) {
+    async run(a, ctx: Ctx) {
       const A = ctx.assistant;
-      if (!ctx.chatId || isSharedChat(ctx.chatId) || A.profile(ctx.chatId).shared || !isOwnerChat(A, ctx.chatId))
-        throw new Error("group_search hanya tersedia di chat pribadi pemilik");
+      const secAspri = A.isSecondaryAspriChat(ctx.chatId);
+      if (!ctx.chatId || isSharedChat(ctx.chatId) || A.profile(ctx.chatId).shared || (!isOwnerChat(A, ctx.chatId) && !secAspri))
+        throw new Error("group_search hanya tersedia di chat pribadi pemilik atau user Aspri");
       const db = A.h.db;
       const metaAll = readGroupMeta(A.cfg.homeDir);
-      let gids: string[] | undefined;
+      const allowedList = await A.waNotifier?.allowedGroupsForChat?.(ctx.chatId);
+      const allowedSet = Array.isArray(allowedList) ? new Set(allowedList) : null;
+      const all = loggedGroups(db)
+        .filter((g) => !allowedSet || allowedSet.has(g.gid))
+        .map((g) => ({ gid: g.gid, subject: groupSubject(db, g.gid), alias: metaAll[g.gid]?.alias ?? "" }));
+      let gids: string[] | undefined = allowedSet ? all.map((g) => g.gid) : undefined;
       const q = String(a.group ?? "").trim().toLowerCase();
       if (q) {
-        const all = loggedGroups(db).map((g) => ({ gid: g.gid, subject: groupSubject(db, g.gid), alias: metaAll[g.gid]?.alias ?? "" }));
         gids = all.filter((g) => g.gid.toLowerCase() === q || g.gid.split("@")[0] === q || g.subject.toLowerCase().includes(q) || (g.alias && g.alias.toLowerCase().includes(q))).map((g) => g.gid);
         if (!gids.length) return JSON.stringify({ hits: [], note: `tidak ada grup yang cocok dengan "${a.group}"` });
+      } else if (allowedSet && !all.length) {
+        return JSON.stringify({ hits: [], scannedGroups: 0, note: "belum ada grup yang bisa diakses akun ini" });
       }
       const res = groupSearch(db, A, { query: String(a.query ?? ""), gids, days: a.days ? Number(a.days) : undefined });
       return JSON.stringify(res);
@@ -412,8 +424,8 @@ const noteTools: Tool[] = [
       name: "group_draft_send",
       description:
         "Siapkan draf pesan untuk membalas atau berkoordinasi ke sebuah grup WhatsApp (TIDAK pernah mengirim langsung ke grup!). " +
-        "Sistem menyimpan draf sementara dan mengirim kartu pratinjau bertombol ke pemilik untuk disetujui (kirim via bot jika grup diizinkan, atau ambil teks siap copy-paste). " +
-        "Khusus chat pribadi pemilik.",
+        "Sistem menyimpan draf sementara dan mengirim kartu pratinjau bertombol ke user untuk disetujui (kirim via bot jika diizinkan, atau ambil teks siap copy-paste). " +
+        "Khusus chat pribadi.",
       parameters: obj({
         target_group: str("nama, alias, atau ID grup tujuan (mis. 'Tim Dev', 'Klien Alpha', atau '1203…@g.us')"),
         text: str("isi pesan draf yang sudah rapi, siap kirim/salin"),
@@ -423,12 +435,17 @@ const noteTools: Tool[] = [
     sideEffect: true,
     async run(a, ctx: Ctx) {
       const A = ctx.assistant;
-      if (!ctx.chatId || isSharedChat(ctx.chatId) || A.profile(ctx.chatId).shared || !isOwnerChat(A, ctx.chatId))
-        throw new Error("group_draft_send hanya tersedia di chat pribadi pemilik");
+      const secAspri = A.isSecondaryAspriChat(ctx.chatId);
+      if (!ctx.chatId || isSharedChat(ctx.chatId) || A.profile(ctx.chatId).shared || (!isOwnerChat(A, ctx.chatId) && !secAspri))
+        throw new Error("group_draft_send hanya tersedia di chat pribadi pemilik atau user Aspri");
       const db = A.h.db;
       const metaAll = readGroupMeta(A.cfg.homeDir);
+      const allowedList = await A.waNotifier?.allowedGroupsForChat?.(ctx.chatId);
+      const allowedSet = Array.isArray(allowedList) ? new Set(allowedList) : null;
       const allGids = new Set<string>([...loggedGroups(db).map((g) => g.gid), ...Object.keys(metaAll)]);
-      const groups = [...allGids].map((gid) => ({ gid, subject: groupSubject(db, gid) || gid, alias: metaAll[gid]?.alias ?? "", role: metaAll[gid]?.role ?? "" }));
+      const groups = [...allGids]
+        .filter((gid) => !allowedSet || allowedSet.has(gid))
+        .map((gid) => ({ gid, subject: groupSubject(db, gid) || gid, alias: metaAll[gid]?.alias ?? "", role: metaAll[gid]?.role ?? "" }));
       const q = String(a.target_group ?? "").trim().toLowerCase();
       const hits = groups.filter((g) => g.gid.toLowerCase() === q || g.gid.split("@")[0] === q || g.subject.toLowerCase().includes(q) || (g.alias && g.alias.toLowerCase().includes(q)));
       if (hits.length !== 1) {
@@ -462,7 +479,7 @@ const noteTools: Tool[] = [
         replyToMsgId,
         replyToJid,
         replyToQuote,
-        allowSend: !!meta?.allowApprovedSend,
+        allowSend: !secAspri && !!meta?.allowApprovedSend,
         botPrefix: meta?.botPrefix,
       });
       await A.sendDraftCard(ctx.chatId, draft);
@@ -472,6 +489,83 @@ const noteTools: Tool[] = [
         allow_send: draft.allowSend,
         status: "pending_approval",
         note: "Kartu pratinjau draf bertombol sudah dikirim ke chat ini dan itulah balasanmu — jangan ulangi isi draf atau mengirim teks tambahan.",
+      });
+    },
+  },
+  {
+    def: {
+      name: "aspri_settings",
+      description:
+        "Lihat atau ubah pengaturan Mode Aspri milik user chat ini sendiri (berlaku langsung tanpa restart, TIDAK bisa mengubah profil orang lain). " +
+        "Pakai saat user minta matikan/nyalakan alert real-time grup (mis. 'ga perlu alert mention, cukup rekap sore aja' → fast_alert_mode='off'), ubah jam briefing harian ('briefing jam 18:00'), jeda triage, atau ubah panggilan.",
+      parameters: obj({
+        fast_alert_mode: { type: "string", enum: ["off", "escalate_only", "all"], description: "off = tanpa alert real-time (rekap/briefing saja); escalate_only = hanya urgent/approval atau pertanyaan lama belum dijawab; all = semua alert" },
+        triage_enabled: { type: "boolean", description: "true = aktifkan pemantauan triage, false = matikan sementara" },
+        briefing_hours: str("jadwal briefing harian (jam 0–23 atau HH:MM, pisah koma, mis. '18:00' atau '12:00, 18:00'; string kosong '' = matikan briefing)"),
+        aliases: str("panggilan user di grup, pisah koma (opsional)"),
+      }),
+    },
+    sideEffect: true,
+    run(a, ctx: Ctx) {
+      const A = ctx.assistant;
+      if (!ctx.chatId || isSharedChat(ctx.chatId) || A.profile(ctx.chatId).shared)
+        throw new Error("aspri_settings hanya tersedia di chat pribadi");
+      const secAspri = A.isSecondaryAspriChat(ctx.chatId) ? A.aspriProfileForChat(ctx.chatId) : null;
+      const isPrimary = !secAspri && isOwnerChat(A, ctx.chatId);
+      if (!secAspri && !isPrimary) throw new Error("akun ini tidak terdaftar di Mode Aspri");
+
+      const hasChange = "fast_alert_mode" in a || "triage_enabled" in a || "briefing_hours" in a || "aliases" in a;
+      if (secAspri) {
+        if (hasChange) {
+          const userPatch: Record<string, unknown> = { phone: secAspri.phone };
+          if ("fast_alert_mode" in a) userPatch.fastAlertMode = a.fast_alert_mode;
+          if ("triage_enabled" in a) userPatch.triageEnabled = Boolean(a.triage_enabled);
+          if ("briefing_hours" in a) userPatch.briefingHours = String(a.briefing_hours ?? "");
+          if ("aliases" in a) userPatch.aliases = String(a.aliases ?? "");
+          setWaAspri(A.cfg.homeDir, { user: userPatch });
+        }
+        const updated = A.aspriProfileForChat(ctx.chatId) ?? secAspri;
+        return JSON.stringify({
+          ok: true,
+          scope: updated.phone,
+          name: updated.name ?? updated.phone,
+          fast_alert_mode: updated.fastAlertMode,
+          triage_enabled: updated.triageEnabled,
+          briefing_hours: updated.briefingHours,
+          aliases: updated.aliases,
+        });
+      }
+
+      // Owner utama: ubah pengaturan global Aspri (atau override profil utamanya jika ada)
+      const primary = primaryOwnerPhone(A.cfg);
+      const eff = effectiveWaAspri(A.cfg);
+      const hasOverride = !!primary && !!eff.users[primary];
+      if (hasChange) {
+        if (hasOverride) {
+          const userPatch: Record<string, unknown> = { phone: primary };
+          if ("fast_alert_mode" in a) userPatch.fastAlertMode = a.fast_alert_mode;
+          if ("triage_enabled" in a) userPatch.triageEnabled = Boolean(a.triage_enabled);
+          if ("briefing_hours" in a) userPatch.briefingHours = String(a.briefing_hours ?? "");
+          if ("aliases" in a) userPatch.aliases = String(a.aliases ?? "");
+          setWaAspri(A.cfg.homeDir, { user: userPatch });
+        } else {
+          const patch: Record<string, unknown> = {};
+          if ("fast_alert_mode" in a) patch.fastAlertMode = a.fast_alert_mode;
+          if ("triage_enabled" in a) patch.triageEnabled = Boolean(a.triage_enabled);
+          if ("briefing_hours" in a) patch.briefingHours = String(a.briefing_hours ?? "");
+          if ("aliases" in a) patch.ownerAliases = String(a.aliases ?? "");
+          setWaAspri(A.cfg.homeDir, patch);
+        }
+      }
+      const after = effectiveWaAspri(A.cfg);
+      const ov = primary ? after.users[primary] : undefined;
+      return JSON.stringify({
+        ok: true,
+        scope: "owner",
+        fast_alert_mode: ov?.fastAlertMode ?? after.fastAlertMode,
+        triage_enabled: ov?.triageEnabled ?? after.triageEnabled,
+        briefing_hours: ov?.briefingHours ?? after.briefingHours,
+        aliases: ov?.aliases ?? after.ownerAliases,
       });
     },
   },
