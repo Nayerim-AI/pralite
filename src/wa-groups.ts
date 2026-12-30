@@ -121,9 +121,14 @@ export function setWaLimits(homeDir: string, patch: Record<string, unknown>): Wa
  * - allowApprovedSend: izinkan bot mengirim draf yang sudah di-ACC pemilik ke grup ini (default false = copy-paste)
  * - botPrefix: prefiks opsional saat bot mengirim draf terotorisasi (mis. "📌 [Info dari Sir]\n")
  */
+export type GroupAspriMode = "work" | "casual" | "off";
+export const GROUP_ASPRI_MODES: readonly GroupAspriMode[] = ["work", "casual", "off"];
+
 export interface GroupMeta {
   alias?: string;
   role?: string;
+  /** peran grup untuk Mode Aspri: work (penuh), casual (tanpa fast-alert), off (abaikan dari Aspri) */
+  aspriMode?: GroupAspriMode;
   /** alias panggilan pemilik khusus grup ini (jika diisi, menggantikan `ownerAliases` global untuk grup ini) */
   ownerAliases?: string[];
   allowApprovedSend?: boolean;
@@ -144,6 +149,7 @@ function cleanMeta(raw: unknown): GroupMeta | null {
   const out: GroupMeta = {};
   if (typeof r.alias === "string" && r.alias.trim()) out.alias = r.alias.trim().slice(0, 60);
   if (typeof r.role === "string" && r.role.trim()) out.role = r.role.trim().slice(0, 240);
+  if (typeof r.aspriMode === "string" && GROUP_ASPRI_MODES.includes(r.aspriMode as GroupAspriMode)) out.aspriMode = r.aspriMode as GroupAspriMode;
   const oa = parseAliases(r.ownerAliases);
   if (oa.length) out.ownerAliases = oa;
   if (typeof r.allowApprovedSend === "boolean") out.allowApprovedSend = r.allowApprovedSend;
@@ -190,6 +196,11 @@ export function setGroupMeta(homeDir: string, gid: string, patch: Partial<GroupM
       if (v) cur.role = v;
       else delete cur.role;
     }
+    if ("aspriMode" in patch) {
+      const v = typeof patch.aspriMode === "string" ? patch.aspriMode.trim() : "";
+      if (GROUP_ASPRI_MODES.includes(v as GroupAspriMode) && v !== "work") cur.aspriMode = v as GroupAspriMode;
+      else delete cur.aspriMode;
+    }
     if ("ownerAliases" in patch) {
       const v = parseAliases(patch.ownerAliases);
       if (v.length) cur.ownerAliases = v;
@@ -218,17 +229,21 @@ export function setGroupMeta(homeDir: string, gid: string, patch: Partial<GroupM
  * Menimpa config.json dan dibaca proses asisten per mtime (berlaku langsung tanpa restart).
  */
 export type AspriChannel = "whatsapp" | "telegram" | "default";
+export type FastAlertMode = "off" | "escalate_only" | "all";
+export const FAST_ALERT_MODES: readonly FastAlertMode[] = ["off", "escalate_only", "all"];
 /** jadwal briefing: jam bulat (0–23) atau "HH:MM" (menit > 0) */
 export type BriefingSlot = number | string;
 export interface WaAspriUser {
   name?: string;
   aliases?: string[];
   triageEnabled?: boolean;
+  fastAlertMode?: FastAlertMode;
   briefingHours?: BriefingSlot[];
   aspriChannel?: AspriChannel;
 }
 export interface WaAspriSettings {
   triageEnabled?: boolean;
+  fastAlertMode?: FastAlertMode;
   ownerAliases?: string[];
   briefingHours?: BriefingSlot[];
   aspriChannel?: AspriChannel;
@@ -243,6 +258,7 @@ export interface ResolvedAspriProfile {
   name?: string;
   aliases: string[];
   triageEnabled: boolean;
+  fastAlertMode: FastAlertMode;
   briefingHours: BriefingSlot[];
   aspriChannel: AspriChannel;
   isOwner: boolean;
@@ -251,6 +267,7 @@ export interface ResolvedAspriProfile {
 const aspriFile = (homeDir: string) => join(homeDir, "wa-aspri.json");
 const aspriCache = new Map<string, { mtime: number; data: WaAspriSettings }>();
 const ASPRI_CHANNELS = new Set<AspriChannel>(["whatsapp", "telegram", "default"]);
+const FAST_ALERT_SET = new Set<FastAlertMode>(FAST_ALERT_MODES);
 
 /** urai satu slot briefing ("8", 8, "08:00" → {h:8,m:0}; "8:30", "08:30" → {h:8,m:30}) */
 export function parseBriefingSlot(raw: unknown): { h: number; m: number } | null {
@@ -296,6 +313,7 @@ export function readWaAspri(homeDir: string): WaAspriSettings {
     try {
       const r = JSON.parse(readFileSync(f, "utf8")) ?? {};
       if (typeof r.triageEnabled === "boolean") data.triageEnabled = r.triageEnabled;
+      if (typeof r.fastAlertMode === "string" && FAST_ALERT_SET.has(r.fastAlertMode as FastAlertMode)) data.fastAlertMode = r.fastAlertMode as FastAlertMode;
       if (Array.isArray(r.ownerAliases)) data.ownerAliases = parseAliases(r.ownerAliases);
       if (Array.isArray(r.briefingHours)) data.briefingHours = parseBriefingSlots(r.briefingHours);
       if (typeof r.aspriChannel === "string" && ASPRI_CHANNELS.has(r.aspriChannel as AspriChannel)) data.aspriChannel = r.aspriChannel as AspriChannel;
@@ -311,6 +329,7 @@ export function readWaAspri(homeDir: string): WaAspriSettings {
           if (typeof u.name === "string" && u.name.trim()) ent.name = u.name.trim().slice(0, 40);
           if (Array.isArray(u.aliases)) ent.aliases = parseAliases(u.aliases);
           if (typeof u.triageEnabled === "boolean") ent.triageEnabled = u.triageEnabled;
+          if (typeof u.fastAlertMode === "string" && FAST_ALERT_SET.has(u.fastAlertMode as FastAlertMode)) ent.fastAlertMode = u.fastAlertMode as FastAlertMode;
           if (Array.isArray(u.briefingHours)) ent.briefingHours = parseBriefingSlots(u.briefingHours);
           if (typeof u.aspriChannel === "string" && ASPRI_CHANNELS.has(u.aspriChannel as AspriChannel)) ent.aspriChannel = u.aspriChannel as AspriChannel;
           users[phone] = ent;
@@ -330,6 +349,11 @@ export function setWaAspri(homeDir: string, patch: Record<string, unknown>): WaA
     if (patch.triageEnabled === null) delete all.triageEnabled;
     else if (typeof patch.triageEnabled === "boolean") all.triageEnabled = patch.triageEnabled;
     else throw new Error("triageEnabled harus boolean atau null");
+  }
+  if ("fastAlertMode" in patch) {
+    if (patch.fastAlertMode === null || patch.fastAlertMode === "") delete all.fastAlertMode;
+    else if (typeof patch.fastAlertMode === "string" && FAST_ALERT_SET.has(patch.fastAlertMode as FastAlertMode)) all.fastAlertMode = patch.fastAlertMode as FastAlertMode;
+    else throw new Error("fastAlertMode harus off | escalate_only | all");
   }
   if ("ownerAliases" in patch) {
     if (patch.ownerAliases === null) delete all.ownerAliases;
@@ -381,6 +405,11 @@ export function setWaAspri(homeDir: string, patch: Record<string, unknown>): WaA
     }
     if ("aliases" in u) ent.aliases = parseAliases(u.aliases);
     if ("triageEnabled" in u) ent.triageEnabled = Boolean(u.triageEnabled);
+    if ("fastAlertMode" in u) {
+      if (u.fastAlertMode === null || u.fastAlertMode === "") delete ent.fastAlertMode;
+      else if (typeof u.fastAlertMode === "string" && FAST_ALERT_SET.has(u.fastAlertMode as FastAlertMode)) ent.fastAlertMode = u.fastAlertMode as FastAlertMode;
+      else throw new Error("fastAlertMode user harus off | escalate_only | all");
+    }
     if ("briefingHours" in u) ent.briefingHours = parseBriefingSlots(u.briefingHours);
     if ("aspriChannel" in u) {
       if (typeof u.aspriChannel === "string" && ASPRI_CHANNELS.has(u.aspriChannel as AspriChannel)) ent.aspriChannel = u.aspriChannel as AspriChannel;
@@ -393,11 +422,12 @@ export function setWaAspri(homeDir: string, patch: Record<string, unknown>): WaA
 }
 
 /** pengaturan Aspri efektif: runtime dashboard (`wa-aspri.json`) menimpa `config.json` */
-export function effectiveWaAspri(cfg: { homeDir: string; whatsapp: { triageEnabled?: boolean; ownerAliases?: string[]; briefingHours?: BriefingSlot[]; aspriChannel?: AspriChannel; triageDebounceSec?: number; triageMaxWaitSec?: number; allowNumbers?: string[] } }) {
+export function effectiveWaAspri(cfg: { homeDir: string; whatsapp: { triageEnabled?: boolean; fastAlertMode?: FastAlertMode; ownerAliases?: string[]; briefingHours?: BriefingSlot[]; aspriChannel?: AspriChannel; triageDebounceSec?: number; triageMaxWaitSec?: number; allowNumbers?: string[] } }) {
   const rt = readWaAspri(cfg.homeDir);
   const w = cfg.whatsapp;
   return {
     triageEnabled: rt.triageEnabled ?? !!w.triageEnabled,
+    fastAlertMode: rt.fastAlertMode ?? w.fastAlertMode ?? ("escalate_only" as FastAlertMode),
     ownerAliases: rt.ownerAliases ?? w.ownerAliases ?? [],
     briefingHours: parseBriefingSlots(rt.briefingHours ?? w.briefingHours ?? []),
     aspriChannel: rt.aspriChannel ?? w.aspriChannel ?? "whatsapp",
@@ -408,17 +438,34 @@ export function effectiveWaAspri(cfg: { homeDir: string; whatsapp: { triageEnabl
   };
 }
 
+/** nomor telepon Owner utama (entri pertama di allowNumbers) */
+export function primaryOwnerPhone(cfg: { homeDir: string; whatsapp: { allowNumbers?: string[] } }): string {
+  return effectiveWaAllowNumbers(cfg).map((n) => n.replace(/\D/g, "")).find(Boolean) ?? "";
+}
+
+/** cari profil user Aspri tambahan di `wa-aspri.json -> users` yang cocok dengan salah satu ID (nomor/LID) */
+export function findAspriUser(cfg: { homeDir: string; whatsapp: { allowNumbers?: string[] } }, ids: Iterable<string>): { phone: string; user: WaAspriUser } | null {
+  const users = readWaAspri(cfg.homeDir).users ?? {};
+  const idSet = new Set<string>();
+  for (const x of ids) {
+    const d = String(x ?? "").replace(/\D/g, "");
+    if (d) idSet.add(d);
+  }
+  for (const [phone, user] of Object.entries(users)) {
+    if (idSet.has(phone)) return { phone, user };
+  }
+  return null;
+}
+
 /**
  * Daftar profil Aspri aktif (multi-nomor):
  * - Owner utama (`allowNumbers[0]`) memakai setting global kecuali punya entri khusus di `wa-aspri.json -> users`.
- * - Setiap entri di `users` berjalan dengan scope, alias, grup, dan jadwal briefing sendiri.
- *   Non-owner tetap terisolasi ke WA pribadinya sendiri (tidak pernah memakai channel Telegram owner).
+ * - Setiap entri di `users` (selain Owner utama) berjalan dengan scope, alias, grup, dan jadwal briefing sendiri
+ *   sebagai user Aspri terisolasi (`isOwner: false`, selalu ke WA pribadinya sendiri).
  */
-export function effectiveWaAspriProfiles(cfg: { homeDir: string; whatsapp: { triageEnabled?: boolean; ownerAliases?: string[]; briefingHours?: BriefingSlot[]; aspriChannel?: AspriChannel; triageDebounceSec?: number; triageMaxWaitSec?: number; allowNumbers?: string[] } }): ResolvedAspriProfile[] {
+export function effectiveWaAspriProfiles(cfg: { homeDir: string; whatsapp: { triageEnabled?: boolean; fastAlertMode?: FastAlertMode; ownerAliases?: string[]; briefingHours?: BriefingSlot[]; aspriChannel?: AspriChannel; triageDebounceSec?: number; triageMaxWaitSec?: number; allowNumbers?: string[] } }): ResolvedAspriProfile[] {
   const eff = effectiveWaAspri(cfg);
-  const owners = effectiveWaAllowNumbers(cfg).map((n) => n.replace(/\D/g, "")).filter(Boolean);
-  const ownerSet = new Set(owners);
-  const primary = owners[0] ?? "";
+  const primary = primaryOwnerPhone(cfg);
   const out: ResolvedAspriProfile[] = [];
   const seen = new Set<string>();
 
@@ -431,6 +478,7 @@ export function effectiveWaAspriProfiles(cfg: { homeDir: string; whatsapp: { tri
       name: ov?.name,
       aliases: ov?.aliases !== undefined ? ov.aliases : eff.ownerAliases,
       triageEnabled: ov?.triageEnabled !== undefined ? ov.triageEnabled : eff.triageEnabled,
+      fastAlertMode: ov?.fastAlertMode ?? eff.fastAlertMode,
       briefingHours: ov?.briefingHours !== undefined ? ov.briefingHours : eff.briefingHours,
       aspriChannel: ov?.aspriChannel ?? eff.aspriChannel,
       isOwner: true,
@@ -440,16 +488,16 @@ export function effectiveWaAspriProfiles(cfg: { homeDir: string; whatsapp: { tri
   for (const [phone, u] of Object.entries(eff.users)) {
     if (seen.has(phone)) continue;
     seen.add(phone);
-    const isOwner = ownerSet.has(phone);
     out.push({
       scope: phone,
       phone,
       name: u.name,
       aliases: u.aliases ?? [],
       triageEnabled: !!u.triageEnabled,
+      fastAlertMode: u.fastAlertMode ?? eff.fastAlertMode,
       briefingHours: u.briefingHours ?? [],
-      aspriChannel: isOwner ? (u.aspriChannel ?? "whatsapp") : "whatsapp",
-      isOwner,
+      aspriChannel: "whatsapp",
+      isOwner: false,
     });
   }
 

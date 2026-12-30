@@ -311,6 +311,11 @@ export function createUsageController({ get, api, esc, toast }) {
       ["telegram", "Telegram"],
       ["default", "Ikut default"],
     ].map(([v, l]) => `<option value="${v}"${aspri.aspriChannel === v ? " selected" : ""}>${esc(l)}</option>`).join("");
+    const alertOpts = (cur) => [
+      ["escalate_only", "eskalasi saja"],
+      ["off", "rekap saja (off)"],
+      ["all", "semua alert"],
+    ].map(([v, l]) => `<option value="${v}"${(cur || "escalate_only") === v ? " selected" : ""}>${esc(l)}</option>`).join("");
     const sttBlock = stt ? `<div class="c-group" style="margin-top:.4em;padding-top:.4em;border-top:1px solid var(--border,#333)">
       <span>🎙 STT Voice Note <span class="muted">(${stt.enabled ? `aktif · ${esc(stt.model)}` : "nonaktif / no-op"})</span></span>
       <span style="display:flex;gap:.3em;flex-wrap:wrap;align-items:center">
@@ -329,20 +334,22 @@ export function createUsageController({ get, api, esc, toast }) {
     const userRows = userEntries.map(([phone, u]) => `<div class="c-group" data-aspri-row="${esc(phone)}" style="flex-wrap:wrap;gap:.35em;padding:.3em 0;border-bottom:1px dashed var(--border,#333)">
       <code>${esc(phone)}</code>
       <input type="text" data-wa-aspri-user="name" value="${esc(u.name || "")}" placeholder="nama" style="width:7em" aria-label="Nama ${esc(phone)}">
-      <input type="text" data-wa-aspri-user="aliases" value="${esc((u.aliases || []).join(", "))}" placeholder="panggilan (pisah koma)" style="width:11em" aria-label="Panggilan ${esc(phone)}">
-      <input type="text" data-wa-aspri-user="briefingHours" value="${esc((u.briefingHours || []).join(", "))}" placeholder="jam briefing (mis. 9, 17:30)" style="width:11em" aria-label="Jam briefing ${esc(phone)}">
+      <input type="text" data-wa-aspri-user="aliases" value="${esc((u.aliases || []).join(", "))}" placeholder="panggilan (pisah koma)" style="width:10em" aria-label="Panggilan ${esc(phone)}">
+      <input type="text" data-wa-aspri-user="briefingHours" value="${esc((u.briefingHours || []).join(", "))}" placeholder="jam briefing (mis. 9, 17:30)" style="width:10em" aria-label="Jam briefing ${esc(phone)}">
+      <select data-wa-aspri-user="fastAlertMode" aria-label="Mode alert ${esc(phone)}">${alertOpts(u.fastAlertMode || aspri.fastAlertMode)}</select>
       <label><input type="checkbox" data-wa-aspri-user="triageEnabled"${u.triageEnabled ? " checked" : ""}> triage</label>
       <button type="button" data-wa-aspri-user-op="save" data-phone="${esc(phone)}">Simpan</button>
       <button type="button" data-wa-aspri-user-op="del" data-phone="${esc(phone)}">Hapus</button>
     </div>`).join("");
     const usersBlock = `<div style="margin-top:.5em;padding-top:.4em;border-top:1px solid var(--border,#333)">
-      <div class="small"><strong>Profil Aspri per nomor</strong> <span class="muted">(${userEntries.length ? `${userEntries.length} nomor tambahan` : "opsional"} — tiap nomor hanya memantau grup yang ada nomornya, dengan jadwal &amp; panggilan sendiri; non-owner tetap terisolasi tanpa akses server/memori owner)</span></div>
+      <div class="small"><strong>Profil Aspri per nomor</strong> <span class="muted">(${userEntries.length ? `${userEntries.length} nomor tambahan` : "opsional"} — tiap nomor hanya memantau grup yang ada nomornya, dengan jadwal &amp; panggilan sendiri; non-owner terisolasi tanpa perlu masuk allowNumbers)</span></div>
       ${userRows}
       <div class="c-group" data-aspri-new="1" style="flex-wrap:wrap;gap:.35em;margin-top:.35em">
         <input type="text" data-wa-aspri-user="phone" placeholder="628… (nomor WA)" style="width:10em" aria-label="Nomor WA baru">
         <input type="text" data-wa-aspri-user="name" placeholder="nama" style="width:7em" aria-label="Nama baru">
-        <input type="text" data-wa-aspri-user="aliases" placeholder="panggilan (pisah koma)" style="width:11em" aria-label="Panggilan baru">
-        <input type="text" data-wa-aspri-user="briefingHours" placeholder="8, 17:30" style="width:9em" aria-label="Jam briefing baru">
+        <input type="text" data-wa-aspri-user="aliases" placeholder="panggilan (pisah koma)" style="width:10em" aria-label="Panggilan baru">
+        <input type="text" data-wa-aspri-user="briefingHours" placeholder="18:00" style="width:8em" aria-label="Jam briefing baru">
+        <select data-wa-aspri-user="fastAlertMode" aria-label="Mode alert baru">${alertOpts("off")}</select>
         <label><input type="checkbox" data-wa-aspri-user="triageEnabled" checked> triage</label>
         <button type="button" data-wa-aspri-user-op="add">Tambah</button>
       </div>
@@ -351,6 +358,7 @@ export function createUsageController({ get, api, esc, toast }) {
     return `<details class="small c-groups c-aspri"><summary>Mode Aspri & STT: ${esc(st)}</summary>
       ${noOwnerWarn}
       <div class="c-group"><span>Mode Aspri proaktif (2-Tier Triage & kartu 1-klik)</span><label><input type="checkbox" data-wa-aspri="triageEnabled"${aspri.triageEnabled ? " checked" : ""}> aktif</label></div>
+      <div class="c-group"><span>Mode fast-alert DM <span class="muted">(off = rekap saja, tanpa notif mention)</span></span><select data-wa-aspri="fastAlertMode">${alertOpts(aspri.fastAlertMode)}</select></div>
       <div class="c-group"><span>Panggilan owner global <span class="muted">(pisah koma; bisa ditimpa per grup)</span></span><input type="text" data-wa-aspri="ownerAliases" value="${esc((aspri.ownerAliases || []).join(", "))}" placeholder="Sir, Youhan, Bos" style="width:16em"></div>
       <div class="c-group"><span>Jam briefing harian <span class="muted">(0–23 atau HH:MM, pisah koma; kosong = mati)</span></span><input type="text" data-wa-aspri="briefingHours" value="${esc((aspri.briefingHours || []).join(", "))}" placeholder="8, 13:30, 18" style="width:12em"></div>
       <div class="c-group"><span>Channel utama laporan Aspri</span><select data-wa-aspri="aspriChannel">${chOpts}</select></div>
@@ -370,10 +378,12 @@ export function createUsageController({ get, api, esc, toast }) {
         const name = esc(g.subject || g.id);
         const meta = g.meta || {};
         const lim = g.mode === "active" ? `<label class="c-lim"><input type="number" min="0" step="1" data-wa-group-limit="${esc(g.id)}" value="${g.limit ?? ""}" placeholder="${perDay || "∞"}" aria-label="batas tanya per hari di grup ${name}" title="kosong = ikut jatah umum (${perDay || "tanpa batas"}); 0 = tanpa batas"> tanya/hari</label>` : "";
+        const aspriModeOpts = [["work", "Aspri: kerja"], ["casual", "Aspri: santai"], ["off", "Aspri: mati"]].map(([v, l]) => `<option value="${v}"${(meta.aspriMode || "work") === v ? " selected" : ""}>${esc(l)}</option>`).join("");
         const metaRow = `<div class="c-group small muted" style="padding-left:1.2em;gap:.4em;flex-wrap:wrap">
           <input type="text" data-wa-meta-alias="${esc(g.id)}" value="${esc(meta.alias || "")}" placeholder="alias (mis. Tim Dev)" style="width:10em" aria-label="alias grup ${name}">
           <input type="text" data-wa-meta-role="${esc(g.id)}" value="${esc(meta.role || "")}" placeholder="peran grup untuk aspri" style="flex:1;min-width:11em" aria-label="peran grup ${name}">
           <input type="text" data-wa-meta-aliases="${esc(g.id)}" value="${esc((meta.ownerAliases || []).join(", "))}" placeholder="panggilan owner khusus grup" style="width:13em" aria-label="panggilan owner khusus grup ${name}">
+          <select data-wa-meta-aspri-mode="${esc(g.id)}" aria-label="mode aspri grup ${name}">${aspriModeOpts}</select>
           <label title="izinkan bot mengirim draf yang sudah di-ACC pemilik ke grup ini"><input type="checkbox" data-wa-meta-send="${esc(g.id)}"${meta.allowApprovedSend ? " checked" : ""}> izinkan kirim draf</label>
         </div>`;
         return `<div class="c-group"><span>${icon(g.mode ?? "off")} ${esc(g.subject || "(tanpa nama)")}${meta.alias ? ` <strong>(${esc(meta.alias)})</strong>` : ""} <code>${esc(g.id)}</code></span>
@@ -476,6 +486,7 @@ export function createUsageController({ get, api, esc, toast }) {
           name: row?.querySelector('input[data-wa-aspri-user="name"]')?.value ?? "",
           aliases: row?.querySelector('input[data-wa-aspri-user="aliases"]')?.value ?? "",
           briefingHours: row?.querySelector('input[data-wa-aspri-user="briefingHours"]')?.value ?? "",
+          fastAlertMode: row?.querySelector('select[data-wa-aspri-user="fastAlertMode"]')?.value ?? "escalate_only",
           triageEnabled: !!row?.querySelector('input[data-wa-aspri-user="triageEnabled"]')?.checked,
         };
         await api("/api/whatsapp/aspri", { user });
@@ -538,12 +549,13 @@ export function createUsageController({ get, api, esc, toast }) {
       }
       return;
     }
-    const metaInp = ev.target.closest?.("input[data-wa-meta-alias], input[data-wa-meta-role], input[data-wa-meta-aliases], input[data-wa-meta-send]");
+    const metaInp = ev.target.closest?.("input[data-wa-meta-alias], input[data-wa-meta-role], input[data-wa-meta-aliases], input[data-wa-meta-send], select[data-wa-meta-aspri-mode]");
     if (metaInp) {
-      const gid = metaInp.dataset.waMetaAlias || metaInp.dataset.waMetaRole || metaInp.dataset.waMetaAliases || metaInp.dataset.waMetaSend;
+      const gid = metaInp.dataset.waMetaAlias || metaInp.dataset.waMetaRole || metaInp.dataset.waMetaAliases || metaInp.dataset.waMetaSend || metaInp.dataset.waMetaAspriMode;
       const patch = metaInp.dataset.waMetaAlias ? { alias: metaInp.value }
         : metaInp.dataset.waMetaRole ? { role: metaInp.value }
         : metaInp.dataset.waMetaAliases ? { ownerAliases: metaInp.value }
+        : metaInp.dataset.waMetaAspriMode ? { aspriMode: metaInp.value }
         : { allowApprovedSend: metaInp.checked };
       metaInp.disabled = true;
       try {

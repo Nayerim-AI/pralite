@@ -7,8 +7,10 @@ import { Assistant } from "../src/assistant/assistant.ts";
 import { assistantTools } from "../src/assistant/tools.ts";
 import { groupContext, logGroupMessage, setGroupSubject } from "../src/assistant/group-log.ts";
 import {
-  aspriChatId, consolidateNeedsOwner, deliverTriageOutcome, detectFastTrackSignals, mergeProposals, parseTriageJson, resolveOwnerIds, TRIAGE_SYSTEM,
+  aspriChatId, clipWords, consolidateNeedsOwner, deliverTriageOutcome, detectFastTrackSignals, formatProposalTitle,
+  mergeProposals, parseTriageJson, readBriefingBuffer, readFollowupCarryover, resolveOwnerIds, saveFollowupCarryover, TRIAGE_SYSTEM,
 } from "../src/assistant/group-triage.ts";
+import { Telegram } from "../src/integrations/telegram.ts";
 import { clearSttConfig, resolveSttConfig, saveSttConfig, sttReport, transcribeAudio } from "../src/assistant/stt.ts";
 import { AuthStore } from "../src/providers/auth-store.ts";
 import { effectiveWaAllowNumbers, effectiveWaAspri, effectiveWaAspriProfiles, groupOwnerAliases, parseAllowNumbers, parseBriefingSlots, readGroupMeta, readGroupSettings, readWaAllow, setGroupMeta, setGroupSetting, setWaAllow, setWaAspri } from "../src/wa-groups.ts";
@@ -332,6 +334,7 @@ describe("Sprint 2: 2-Tier Heuristic + Structured Triage, @lid, Edit/Revoke, 1-k
     );
     setGroupSetting(home, G1, "observe");
     setGroupMeta(home, G1, { alias: "Klien Alpha" });
+    logGroupMessage(a.h.db, { gid: G1, id: "b0", at: now - 120_000, user: "628111", name: "Evan", text: "halo tim" });
     logGroupMessage(a.h.db, { gid: G1, id: "b1", at: now - 60_000, user: "628222", name: "Budi", text: "jadwal rilis jumat jam 15:00 ya" });
 
     const w = new WhatsApp(a);
@@ -362,6 +365,8 @@ describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-repl
     setGroupSetting(home, G2, "observe");
     setGroupMeta(home, G1, { alias: "Klien Alpha", allowApprovedSend: false });
     setGroupMeta(home, G2, { alias: "Tim Dev", allowApprovedSend: true, botPrefix: "📌 [Info dari Sir]\n" });
+    logGroupMessage(a.h.db, { gid: G1, id: "o_g1", at: Date.now() - 20_000, user: "628111", name: "Youhan", text: "cek klien alpha", senderJid: "628111@s.whatsapp.net" });
+    logGroupMessage(a.h.db, { gid: G2, id: "o_g2", at: Date.now() - 15_000, user: "628111", name: "Youhan", text: "cek tim dev", senderJid: "628111@s.whatsapp.net" });
     logGroupMessage(a.h.db, { gid: G2, id: "orig42", at: Date.now() - 10_000, user: "628333", name: "Andi", text: "butuh estimasi revisi login?", senderJid: "628333@s.whatsapp.net" });
 
     const w = new WhatsApp(a);
@@ -582,10 +587,13 @@ describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-repl
     expect(out2.proposalsSent).toBe(0);
 
     // 5) Executive Briefing presisi HH:MM ("11:25"): belum jalan di 11:24, jalan sekali di 11:25, grup 0 pesan masuk (Sepi: ...)
-    const at1124 = Date.parse("2026-12-26T11:24:00+07:00");
-    const at1125 = Date.parse("2026-12-26T11:25:00+07:00");
-    const at1126 = Date.parse("2026-12-26T11:26:00+07:00");
+    const dayStr = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(t0 + 90_000);
+    const at1124 = Date.parse(`${dayStr}T11:24:00+07:00`);
+    const at1125 = Date.parse(`${dayStr}T11:25:00+07:00`);
+    const at1126 = Date.parse(`${dayStr}T11:26:00+07:00`);
+    logGroupMessage(a.h.db, { gid: G1, id: "bf_own1", at: at1124 - 90_000, user: "628111", name: "Evan", text: "pagi" });
     logGroupMessage(a.h.db, { gid: G1, id: "bf1", at: at1124 - 60_000, user: "628222", name: "Michael", text: "halo pagi" });
+    logGroupMessage(a.h.db, { gid: G2, id: "bf_own2", at: at1124 - 37 * 3600_000, user: "628111", name: "Evan", text: "halo kemarin lusa" });
     logGroupMessage(a.h.db, { gid: G2, id: "bf_old", at: at1124 - 36 * 3600_000, user: "628333", name: "Andi", text: "pesan kemarin lusa" });
     sent.length = 0;
 
@@ -628,9 +636,9 @@ describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-repl
     setGroupMeta(home, G1, { alias: "Grup Rahasia Evan" });
     setGroupMeta(home, G2, { alias: "Grup Khusus Kevin", allowApprovedSend: true });
 
-    // Tambah profil Aspri untuk Kevin (non-owner, jadwal briefing 09:15)
+    // Tambah profil Aspri untuk Kevin (non-owner, jadwal briefing 09:15, fastAlertMode=all agar alert question langsung terkirim)
     setWaAspri(home, {
-      user: { phone: "+62 899-9000", name: "Kevin", aliases: "Kev, Ketua", triageEnabled: true, briefingHours: "09:15" },
+      user: { phone: "+62 899-9000", name: "Kevin", aliases: "Kev, Ketua", triageEnabled: true, fastAlertMode: "all", briefingHours: "09:15" },
     });
     const profiles = effectiveWaAspriProfiles(a.cfg);
     expect(profiles).toHaveLength(2);
@@ -697,5 +705,281 @@ describe("Sprint 3: group_draft_send, One-Tap Copy vs Approved Send + quote-repl
     // 5) Hapus profil Kevin
     setWaAspri(home, { deleteUser: "628999000" });
     expect(effectiveWaAspriProfiles(a.cfg)).toHaveLength(1);
+  });
+});
+
+describe("Aspri v2: Isolasi ketat multi-user, anti-nyamber fromMe, judul rapi, follow-up briefing & self-service", () => {
+  test("Isolasi penuh Owner utama vs User Aspri sekunder (kasus Okaeri! / Kanban): tidak bocor notif, group_digest, search_history, maupun USER.md", async () => {
+    const nowMs = Date.now();
+    const curHour = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: "Asia/Jakarta" }).format(nowMs)) % 24;
+    const { a, home } = makeAssistant(
+      (req) => {
+        const txt = String(req.messages[0]?.content ?? "");
+        if (txt.includes("Okaeri!")) {
+          return {
+            text: JSON.stringify({
+              needs_owner: [{ kind: "approval", msg_id: "ok1", sender: "Admin", summary: "Konfirmasi harga kursi BRS" }],
+              owner_commitments: [],
+              owner_tasks: [],
+              decisions: [],
+            }),
+          };
+        }
+        return { text: "Ringkasan grup yang diikuti." };
+      },
+      // Simulasi kondisi prod saat Felix sempat tercantum di allowNumbers DAN wa-aspri.json -> users
+      { allowNumbers: ["628111", "628222"], triageEnabled: true, fastAlertMode: "all", triageDebounceSec: 0, briefingHours: [curHour], groupQuietHours: [0, 0], aspriChannel: "whatsapp" },
+    );
+    setWaAspri(home, {
+      user: { phone: "628222", name: "Felix", aliases: "Pak, Sil", triageEnabled: true, fastAlertMode: "all", briefingHours: String(curHour) },
+    });
+    setGroupSetting(home, G1, "observe");
+    setGroupSetting(home, G2, "observe");
+    setGroupMeta(home, G1, { alias: "Kanban Kantor Evan" });
+    setGroupMeta(home, G2, { alias: "Okaeri!" });
+
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    w.sock = sock;
+    a.waNotifier = w;
+
+    const at1800 = nowMs;
+    // Evan (628111) HANYA di G1 (Kanban); Felix (628222) HANYA di G2 (Okaeri!)
+    logGroupMessage(a.h.db, { gid: G1, id: "ev1", at: at1800 - 120_000, user: "628111", name: "Evan", text: "dashboard prod naik jam 18:35" });
+    logGroupMessage(a.h.db, { gid: G2, id: "fx0", at: at1800 - 180_000, user: "628222", name: "Sil", text: "cek kursi BRS" });
+    logGroupMessage(a.h.db, { gid: G2, id: "ok1", at: at1800 - 60_000, user: "628777", name: "Admin", text: "Pak mohon ACC harga kursi BRS Rp725.000", senderJid: "628777@s.whatsapp.net" });
+
+    // 1) Triage & Briefing: Evan TIDAK BOLEH dapat alert/briefing dari Okaeri!; Felix TIDAK BOLEH dapat dari Kanban!
+    await w.triageTick(at1800);
+    const evanMsgs = sent.filter((s) => s.jid === "628111@s.whatsapp.net").map((s) => s.text).join("\n");
+    const felixMsgs = sent.filter((s) => s.jid === "628222@s.whatsapp.net").map((s) => s.text).join("\n");
+    expect(evanMsgs).not.toContain("Okaeri!");
+    expect(evanMsgs).not.toContain("kursi BRS");
+    expect(felixMsgs).toContain("Okaeri!");
+    expect(felixMsgs).not.toContain("Kanban Kantor Evan");
+    expect(felixMsgs).not.toContain("dashboard prod");
+
+    // 2) Tool group_digest(group='all') & group_search dari DM Felix: HANYA melihat Okaeri!, nol akses ke Kanban
+    const tools = assistantTools(a.cfg);
+    const digestTool = tools.find((t) => t.def.name === "group_digest")!;
+    const searchTool = tools.find((t) => t.def.name === "group_search")!;
+    const felixChat = "wa:628222@s.whatsapp.net";
+    const felixCtx = { assistant: a, chatId: felixChat, cfg: a.cfg, db: a.h.db, beads: a.h.beads, memory: a.h.memory.forUser("wa-628222", "asisten") } as any;
+
+    const felixDigestAll = await digestTool.run({ group: "all" }, felixCtx);
+    expect(felixDigestAll).not.toContain("Kanban Kantor Evan");
+    const felixSearch = JSON.parse(await searchTool.run({ query: "dashboard" }, felixCtx));
+    expect(felixSearch.scannedGroups).toBe(1);
+    expect(felixSearch.hits).toHaveLength(0);
+    const felixSearchOwn = JSON.parse(await searchTool.run({ query: "kursi" }, felixCtx));
+    expect(felixSearchOwn.hits.some((h: any) => h.group === "Okaeri!")).toBe(true);
+
+    // 3) memory_learn dari DM Felix menulis ke memori pribadi Felix, TIDAK menyentuh global USER.md milik Evan!
+    const learnTool = tools.find((t) => t.def.name === "memory_learn")!;
+    await learnTool.run(
+      { key: "alert_grup", value: "Tidak perlu alert mention", evidence: "alert mention ga perlu" },
+      { ...felixCtx, userText: "alert mention ga perlu", learned: [] },
+    );
+    expect(a.h.memory.entries("user")).toHaveLength(0); // global USER.md milik Evan tetap bersih!
+    expect(a.h.memory.forUser("wa-628222", "asisten").entries("user").some((e) => e.includes("alert_grup"))).toBe(true);
+
+    // 4) Tool aspri_settings dari DM Felix: hanya mengubah profil Felix (628222), TIDAK mengubah setting global Evan
+    const aspriTool = tools.find((t) => t.def.name === "aspri_settings")!;
+    const resSet = JSON.parse(await aspriTool.run({ fast_alert_mode: "off", briefing_hours: "17:30" }, felixCtx));
+    expect(resSet).toMatchObject({ ok: true, scope: "628222", fast_alert_mode: "off", briefing_hours: ["17:30"] });
+    expect(effectiveWaAspri(a.cfg).fastAlertMode).toBe("all"); // global Evan tidak tersentuh!
+    expect(effectiveWaAspri(a.cfg).users["628222"]).toMatchObject({ fastAlertMode: "off", briefingHours: ["17:30"] });
+
+    // 5) Sekalipun Felix dihapus dari allowNumbers, DM-nya tetap dilayani lewat sandbox Aspri (tidak rejected!)
+    a.cfg.whatsapp.allowNumbers = ["628111"];
+    expect(a.isSecondaryAspriChat(felixChat)).toBe(true);
+    expect(a.chatItemScope(felixChat)).toEqual({ chat: felixChat });
+  });
+
+  test("Anti-nyamber pesan manual fromMe: quote-reply pesan manual (walau 2 jam kemudian) & cooldown non-owner bikin bot diam", async () => {
+    const { a, p, home } = makeAssistant(() => ({ text: "balasan bot" }), { allowNumbers: ["628111"] });
+    setWaAspri(home, { user: { phone: "628222", name: "Felix", triageEnabled: true } });
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    w.sock = sock;
+    a.waNotifier = w;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    // Pemilik mengetik manual dari HP akun bot ke Felix (bukan lewat w.send → tidak ada di sentByBotIds)
+    await w.handle({
+      key: { id: "manual_evan_1", remoteJid: "628222@s.whatsapp.net", fromMe: true },
+      messageTimestamp: nowSec - 7200, // 2 jam lalu
+      message: { conversation: "ko sry klo ganggu notifnya matikan dulu ya" },
+    });
+    // Felix membalas dengan quote-reply pesan manual tersebut 2 jam kemudian → bot HARUS diam!
+    await w.handle({
+      key: { id: "fx_rep_1", remoteJid: "628222@s.whatsapp.net", fromMe: false },
+      messageTimestamp: nowSec,
+      pushName: "Sil",
+      message: { extendedTextMessage: { text: "Oke2", contextInfo: { stanzaId: "manual_evan_1", quotedMessage: { conversation: "ko sry..." } } } },
+    });
+    expect(sent).toHaveLength(0);
+    expect(p.reqs).toHaveLength(0);
+
+    // Pesan lanjutan Felix 1 menit kemudian (dalam cooldown 5 menit pasca reply manual) → bot tetap diam
+    await w.handle({
+      key: { id: "fx_rep_2", remoteJid: "628222@s.whatsapp.net", fromMe: false },
+      messageTimestamp: nowSec + 60,
+      pushName: "Sil",
+      message: { conversation: "ini reminder mention ga perlu" },
+    });
+    expect(sent).toHaveLength(0);
+    expect(p.reqs).toHaveLength(0);
+  });
+
+  test("Judul proposal rapi (tanpa potong tengah kata & tanpa dobel PIC), deteksi PIC luar grup, & Tier 1 burst multi-bubble", async () => {
+    // 1) formatProposalTitle & clipWords tidak pernah memotong di tengah kata dan tidak dobel "[Pak Kiki] Pak Kiki..."
+    const longTitle = "Pak Kiki menyiapkan sampel warna coffee brown untuk KTb, dengan 2 opsi warna (dituakan dari warna pintu sekarang atau bleaching lalu dicat) sambil mempertimbangkan faktor budget";
+    const formatted = formatProposalTitle(longTitle, "Pak Kiki (luar grup)", true);
+    expect(formatted.startsWith("[Pak Kiki]")).toBe(false);
+    expect(formatted.endsWith("…")).toBe(true);
+    expect(formatted).not.toMatch(/sambil me$/);
+    expect(clipWords("halo dunia panjang sekali", 15)).toBe("halo dunia…");
+
+    // 2) Tier 1 burst multi-bubble (kasus Sil 07:29–07:30): "nanti" di bubble 1 + "Buat" di bubble 2 (selisih 5 detik) → HIT!
+    const t0 = 1_700_000_000_000;
+    const burstRows = [
+      { gid: G1, msg_id: "s1", at: t0, user: "628222", alt: null, name: "Sil", text: "Pak Kiki nanti mesti sampel juga warna yang coffee brown ya" },
+      { gid: G1, msg_id: "s2", at: t0 + 5_000, user: "628222", alt: null, name: "Sil", text: "Buat KTb" },
+      { gid: G1, msg_id: "s3", at: t0 + 10_000, user: "628222", alt: null, name: "Sil", text: "Mau ada 2 opsi" },
+    ];
+    const sig = detectFastTrackSignals(burstRows, { ownerIds: ["628222"], ownerAliases: ["Pak"] });
+    expect(sig.hit).toBe(true);
+    expect(sig.reasons).toContain("commitment");
+
+    // 3) deliverTriageOutcome: PIC di luar roster ditandai "(luar grup)", fastAlertMode="off" & "escalate_only" bekerja, auto-resolve mencoret needsOwner lama
+    const { a, home } = makeAssistant();
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    w.sock = sock;
+    a.waNotifier = w;
+    setGroupMeta(home, G1, { alias: "Okaeri!" });
+
+    const rows = [
+      { gid: G1, msg_id: "m1", at: t0, user: "628222", alt: null, name: "Sil", text: "Pak Kiki nanti sampel coffee brown", sender_jid: "628222@s.whatsapp.net" },
+      { gid: G1, msg_id: "q1", at: t0 + 10_000, user: "628333", alt: null, name: "Hans", text: "Lampu pakai timer atau saklar?", sender_jid: "628333@s.whatsapp.net" },
+    ];
+    // fastAlertMode="escalate_only" + pertanyaan baru 1 menit lalu → tidak kirim alert question, tapi tetap kirim proposal + catat buffer
+    const rEsc = await deliverTriageOutcome(a, {
+      gid: G1, rows, ownerChat: OWNER_CHAT, sendAlerts: true, fastAlertMode: "escalate_only",
+      roster: ["Sil", "Tia", "Hans", "Sheril"],
+      result: {
+        needs_owner: [{ kind: "question", msg_id: "q1", sender: "Hans", summary: "Lampu pakai timer atau saklar?" }],
+        owner_commitments: [],
+        owner_tasks: [{ msg_id: "m1", title: longTitle, pic: "Pak Kiki", due_iso: null, relation: "delegated_by_owner", quote: "Pak Kiki nanti sampel coffee brown" }],
+        decisions: [],
+      },
+      at: t0 + 60_000,
+    });
+    expect(rEsc.alertsSent).toBe(0); // question < 30 mnt tidak spam alert di mode escalate_only
+    expect(rEsc.proposalsSent).toBe(1);
+    expect(sent[0]!.text).toContain("PIC: Pak Kiki (luar grup)");
+    expect(sent[0]!.text).not.toContain("[Pak Kiki] Pak Kiki");
+
+    // Auto-resolve: batch berikutnya mengembalikan resolved_msg_ids: ["q1"] → q1 terhapus dari briefing:buf!
+    const dayKey = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(t0 + 60_000);
+    expect(readBriefingBuffer(a.h.db, G1, dayKey)?.needsOwner).toHaveLength(1);
+    await deliverTriageOutcome(a, {
+      gid: G1, rows, ownerChat: OWNER_CHAT, sendAlerts: true, fastAlertMode: "off",
+      result: { needs_owner: [], owner_commitments: [], owner_tasks: [], decisions: [{ msg_id: "q1", summary: "Pakai timer plus saklar" }], resolved_msg_ids: ["q1"] },
+      at: t0 + 120_000,
+    });
+    expect(readBriefingBuffer(a.h.db, G1, dayKey)?.needsOwner).toHaveLength(0);
+    expect(readBriefingBuffer(a.h.db, G1, dayKey)?.decisions).toHaveLength(1);
+  });
+
+  test("Sintesis Briefing 3 Status (🔴/🟡/🟢) + Carryover lintas hari, false-positive WA error, & Telegram setMyCommands retry", async () => {
+    const synthReport = [
+      "**Okaeri!**",
+      "• 🔴 **Belum di-follow up:** Admin tanya pilihan 4 opsi harga kursi BRS.",
+      "• 🟡 **Sedang jalan:** Pak Kiki (luar grup) siapkan 2 opsi sampel warna coffee brown.",
+      "• 🟢 **Sudah beres:** Lampu LED strip diputuskan pakai timer + saklar.",
+      "• ⏳ **Dari kemarin:** Tabel data Brussel belum ada update selesai.",
+    ].join("\n");
+
+    const at1800 = Date.parse("2099-03-10T18:00:00+07:00");
+    const { a, p, home } = makeAssistant(
+      (req) => {
+        if (String(req.system).includes("menulis rekap harian follow-up")) return { text: synthReport };
+        return {
+          text: JSON.stringify({
+            needs_owner: [{ kind: "approval", msg_id: "c1", sender: "Admin", summary: "Pilih 4 opsi harga kursi BRS" }],
+            owner_commitments: [],
+            owner_tasks: [{ msg_id: "c2", title: "Sampel warna coffee brown", pic: "Pak Kiki", due_iso: null, relation: "delegated_by_owner", quote: "sampel coffee brown" }],
+            decisions: [{ msg_id: "c3", summary: "Lampu LED strip pakai timer + saklar" }],
+          }),
+        };
+      },
+      { allowNumbers: ["628111"], triageEnabled: false, briefingHours: ["18:00"], aspriChannel: "whatsapp" },
+    );
+    setGroupSetting(home, G1, "observe");
+    setGroupMeta(home, G1, { alias: "Okaeri!", role: "Proyek interior" });
+    // simpan carryover dari hari kemarin (2099-03-09)
+    saveFollowupCarryover(a.h.db, G1, "2099-03-09", ["Tabel data Brussel belum selesai"], at1800 - 864e5);
+    logGroupMessage(a.h.db, { gid: G1, id: "c0", at: at1800 - 180_000, user: "628111", name: "Sil", text: "pakai timer + saklar" });
+    logGroupMessage(a.h.db, { gid: G1, id: "c1", at: at1800 - 60_000, user: "628333", name: "Admin", text: "opsi harga kursi BRS" });
+
+    const w = new WhatsApp(a);
+    w.sendGapMs = 0;
+    const { sock, sent } = fakeSock();
+    w.sock = sock;
+    a.waNotifier = w;
+
+    await w.triageTick(at1800);
+    const br = sent.find((s) => s.text.includes("Briefing Grup — 18:00"));
+    expect(br).toBeDefined();
+    expect(br!.text).toContain("Belum di-follow up");
+    expect(br!.text).toContain("Sedang jalan");
+    expect(br!.text).toContain("Sudah beres");
+    expect(br!.text).toContain("Dari kemarin");
+    // prompt sintesis harus menerima carryover kemarin & roster
+    const synthReq = p.reqs.find((r) => String(r.system).includes("menulis rekap harian follow-up"));
+    expect(String(synthReq?.messages[0]?.content)).toContain("CARRYOVER KEMARIN 2099-03-09");
+    expect(readFollowupCarryover(a.h.db, G1, "", at1800)?.day).toBe("2099-03-10");
+
+    // False-positive WA error: extendedTextMessage kosong, messageHistoryBundle, & messageHistoryNotice tidak boleh emit whatsapp.error
+    const waErrors: any[] = [];
+    a.h.bus.on((ev) => { if (ev.type === "whatsapp.error") waErrors.push(ev.data); });
+    await w.handle(gmsg(G1, { jid: "628333@s.whatsapp.net", name: "Admin" }, "", { id: "fp1", message: { extendedTextMessage: { text: "   " } } }));
+    await w.handle(gmsg(G1, { jid: "628333@s.whatsapp.net", name: "Admin" }, "", { id: "fp2", message: { messageHistoryBundle: {} } }));
+    await w.handle(gmsg(G1, { jid: "628333@s.whatsapp.net", name: "Admin" }, "", { id: "fp3", message: { messageHistoryNotice: {} } }));
+    expect(waErrors).toHaveLength(0);
+
+    // Telegram startup retry: gagal 1x (certificate is not yet valid), lalu berhasil pada percobaan ke-2!
+    let setCmdCalls = 0;
+    let getMeCalls = 0;
+    const tg = new Telegram(a, "fake-token", (async (url: string, init?: RequestInit) => {
+      if (url.includes("/getUpdates")) {
+        await new Promise<void>((_, rej) => {
+          if (init?.signal?.aborted) return rej(new DOMException("aborted", "AbortError"));
+          init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")), { once: true });
+        });
+      }
+      if (url.includes("/getMe")) {
+        getMeCalls++;
+        if (getMeCalls === 1) throw new Error("certificate is not yet valid");
+        return new Response(JSON.stringify({ ok: true, result: { username: "pralite_test_bot" } }));
+      }
+      if (url.includes("/setMyCommands")) {
+        setCmdCalls++;
+        if (setCmdCalls === 1) throw new Error("certificate is not yet valid");
+        return new Response(JSON.stringify({ ok: true, result: true }));
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }));
+    }) as unknown as typeof fetch);
+    tg.startupRetryDelaysMs = [15, 30];
+    tg.start();
+    await Bun.sleep(60);
+    tg.stop();
+    expect(getMeCalls).toBeGreaterThanOrEqual(2);
+    expect(setCmdCalls).toBeGreaterThanOrEqual(2);
   });
 });
